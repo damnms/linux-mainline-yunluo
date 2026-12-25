@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:17:43 +0100
+Subject: [PATCH 4/5] feat(video): decode hevc and vp9 on request api hardware
+
+- Offer HEVC and VP9 next to H.264 by default.
+- Each codec has a property to switch its hardware off.
+- Ask for the state of the hardware after receiving too: a packet of VP9
+  may have several pictures, and FFmpeg decodes the later ones there.
+---
+ C2FFMPEGComponentStore.cpp       |   8 +-
+ C2FFMPEGVideoDecodeComponent.cpp |  21 +++++-
+ ffmpeg_utils/ffmpeg_hwaccel.c    | 124 +++++++------------------------
+ 3 files changed, 48 insertions(+), 105 deletions(-)
+
+diff --git a/C2FFMPEGComponentStore.cpp b/C2FFMPEGComponentStore.cpp
+index 9806d9e..7bdc855 100644
+--- a/C2FFMPEGComponentStore.cpp
++++ b/C2FFMPEGComponentStore.cpp
+@@ -126,12 +126,12 @@ c2_status_t C2FFMPEGComponentStore::createInterface(
+     return C2_NOT_FOUND;
+ }
+ 
+-// The platform has its own software decoders, so by default only H.264 is
+-// offered, for which there may be hardware. The property takes a comma separated
+-// list of the middle parts of the names above, for example "h264,hevc,vp9".
++// The platform has its own software decoders, so by default only the codecs are
++// offered for which there may be hardware. The property takes a comma separated
++// list of the middle parts of the names above, for example "h264,hevc,vp9,av1".
+ static bool isListed(const char* name) {
+     static const std::vector<std::string> listed = ::android::base::Split(
+-            ::android::base::GetProperty("persist.vendor.ffmpeg_codec2.components", "h264"), ",");
++            ::android::base::GetProperty("persist.vendor.ffmpeg_codec2.components", "h264,hevc,vp9"), ",");
+ 
+     return std::any_of(listed.begin(), listed.end(), [name](const std::string& codec) {
+         return "c2.ffmpeg." + codec + ".decoder" == name;
+diff --git a/C2FFMPEGVideoDecodeComponent.cpp b/C2FFMPEGVideoDecodeComponent.cpp
+index 4b26697..a73cfdf 100644
+--- a/C2FFMPEGVideoDecodeComponent.cpp
++++ b/C2FFMPEGVideoDecodeComponent.cpp
+@@ -308,7 +308,7 @@ c2_status_t C2FFMPEGVideoDecodeComponent::getOutputBuffer(C2GraphicView* outBuff
+     if (av_v4l2request_is_frame(mFrame)) {
+         // Straight from the buffer of the hardware into the graphic block
+         int err = av_v4l2request_copy(mFrame, data, linesize,
+-                                      layout.planes[C2PlanarLayout::PLANE_U].colInc);
++                                      layout.planes[C2PlanarLayout::PLANE_U].colInc, 8);
+         if (err < 0) {
+             ALOGE("getOutputBuffer: copy failed: %s", av_err2str(err));
+             return C2_CORRUPTED;
+@@ -636,6 +636,9 @@ void C2FFMPEGVideoDecodeComponent::process(
+         bool inputConsumed = false;
+         bool outputAvailable = true;
+         bool hasPicture = false;
++        bool hadPicture = false;
++        // Keeps the packet for a second try in software
++        auto inputBuffers = work->input.buffers;
+ #if DEBUG_FRAMES
+         int outputFrameCount = 0;
+ #endif
+@@ -677,8 +680,9 @@ void C2FFMPEGVideoDecodeComponent::process(
+                         work->result = err;
+                         return;
+                     }
++                    hadPicture = true;
+ #if DEBUG_FRAMES
+-                    else {
++                    if (err == C2_OK) {
+                         outputFrameCount++;
+                     }
+ #endif
+@@ -690,6 +694,19 @@ void C2FFMPEGVideoDecodeComponent::process(
+                     }
+ #endif
+                     outputAvailable = false;
++
++                    // A packet of VP9 may have several pictures, and FFmpeg
++                    // decodes the ones behind the first while receiving.
++                    if (mHwRequested && inSize && !hadPicture &&
++                            ffmpeg_hwaccel_failed(mCtx, mHasOutput)) {
++                        err = fallbackToSoftware();
++                        if (err != C2_OK) {
++                            work->workletsProcessed = 1u;
++                            work->result = err;
++                            return;
++                        }
++                        inputConsumed = false;
++                    }
+                 }
+             }
+         }
+diff --git a/ffmpeg_utils/ffmpeg_hwaccel.c b/ffmpeg_utils/ffmpeg_hwaccel.c
+index 57fbdea..6ec03ef 100644
+--- a/ffmpeg_utils/ffmpeg_hwaccel.c
++++ b/ffmpeg_utils/ffmpeg_hwaccel.c
+@@ -1,28 +1,19 @@
+-#define DEBUG_HWACCEL 0
+ #define LOG_TAG "HWACCEL"
+ #include <cutils/log.h>
+ #include <cutils/properties.h>
+ 
+ #include "ffmpeg_hwaccel.h"
+ #include "libavcodec/v4l2_request_h264.h"
+-#include "libavutil/opt.h"
+ 
+-static int init_h264(AVCodecContext *avctx) {
+-    if (!property_get_bool("persist.vendor.ffmpeg_codec2.v4l2request.h264", 1))
+-        return 0;
+-    if (!av_v4l2request_available()) {
+-        ALOGW("ffmpeg_hwaccel_init: no H.264 request API decoder, using software");
+-        return 0;
+-    }
+-
+-    // FFmpeg finds and opens the device once it has seen the SPS. If it
+-    // refuses the stream, FFmpeg chooses its software decoder.
+-    avctx->get_format = av_v4l2request_get_format;
+-    avctx->thread_count = 1;
+-    if (property_get_bool("persist.vendor.ffmpeg_codec2.v4l2request.multislice", 0))
+-        avctx->hwaccel_flags |= AV_V4L2REQUEST_FLAG_MULTISLICE;
+-    return 1;
+-}
++// Codecs which the kernel driver may decode, each with its own switch
++static const struct {
++    enum AVCodecID id;
++    const char *property;
++} request_codecs[] = {
++    { AV_CODEC_ID_H264, "persist.vendor.ffmpeg_codec2.v4l2request.h264" },
++    { AV_CODEC_ID_HEVC, "persist.vendor.ffmpeg_codec2.v4l2request.hevc" },
++    { AV_CODEC_ID_VP9, "persist.vendor.ffmpeg_codec2.v4l2request.vp9" },
++};
+ 
+ int ffmpeg_hwaccel_failed(AVCodecContext *avctx, int has_output) {
+     switch (av_v4l2request_state(avctx)) {
+@@ -37,52 +28,26 @@ int ffmpeg_hwaccel_failed(AVCodecContext *avctx, int has_output) {
+ }
+ 
+ int ffmpeg_hwaccel_init(AVCodecContext *avctx) {
+-    if (avctx->codec_id == AV_CODEC_ID_H264)
+-        return init_h264(avctx);
++    const char *property = NULL;
+ 
+-    if (avctx->codec_id != AV_CODEC_ID_HEVC || !property_get_bool("persist.vendor.ffmpeg_codec2.v4l2.h265", 0))
++    for (size_t i = 0; i < FF_ARRAY_ELEMS(request_codecs); i++)
++        if (request_codecs[i].id == avctx->codec_id)
++            property = request_codecs[i].property;
++    if (!property || !property_get_bool(property, 1))
+         return 0;
+-
+-    // Find codec information. At this point, AVCodecContext.codec may not be
+-    // set yet, so retrieve our own version using AVCodecContext.codec_id.
+-    const AVCodec* codec = avcodec_find_decoder(avctx->codec_id);
+-    if (!codec) {
+-        ALOGE("ffmpeg_hwaccel_init: codec not found = %d", avctx->codec_id);
++    if (!av_v4l2request_available(avctx->codec_id)) {
++        ALOGW("ffmpeg_hwaccel_init: no %s request API decoder, using software",
++              avcodec_get_name(avctx->codec_id));
+         return 0;
+     }
+ 
+-    // Find a working HW configuration for this codec.
+-    for (int i = 0;; i++) {
+-        const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
+-        if (!config) {
+-            // No more HW configs available.
+-            break;
+-        }
+-
+-        // Try to initialize HW device.
+-        if (av_hwdevice_ctx_create(&avctx->hw_device_ctx, config->device_type, NULL, NULL, 0) < 0) {
+-            // Initialization failed, skip this HW config.
+-            ALOGD_IF(DEBUG_HWACCEL, "ffmpeg_hwaccel_init: failed to initialize HW device %s",
+-                     av_hwdevice_get_type_name(config->device_type));
+-            continue;
+-        }
+-
+-        // Use refcounted frames.
+-        av_opt_set_int(avctx, "refcounted_frames", 1, 0);
+-        // Don't use multithreading.
+-        avctx->thread_count = 1;
+-
+-        // HW device created, stop here.
+-        ALOGD("ffmpeg_hwaccel_init: %p [%s], hw device = %s", avctx, codec->name,
+-              av_hwdevice_get_type_name(config->device_type));
+-        break;
+-    }
+-
+-    if (!avctx->hw_device_ctx) {
+-        ALOGD("ffmpeg_hwaccel_init: no HW accel found for codec = %s", codec->name);
+-    }
+-
+-    return 0;
++    // FFmpeg finds and opens the device once it has seen the SPS. If it
++    // refuses the stream, FFmpeg chooses its software decoder.
++    avctx->get_format = av_v4l2request_get_format;
++    avctx->thread_count = 1;
++    if (property_get_bool("persist.vendor.ffmpeg_codec2.v4l2request.multislice", 0))
++        avctx->hwaccel_flags |= AV_V4L2REQUEST_FLAG_MULTISLICE;
++    return 1;
+ }
+ 
+ void ffmpeg_hwaccel_deinit(AVCodecContext *avctx __unused) {
+@@ -94,45 +59,6 @@ int ffmpeg_hwaccel_get_frame(AVCodecContext *avctx, AVFrame *frame) {
+         return av_v4l2request_finish(frame);
+     }
+ 
+-    if (!frame->hw_frames_ctx) {
+-        // Frame is not hw-accel
+-        return 0;
+-    }
+-
+-    AVFrame* output;
+-    int err;
+-
+-    output = av_frame_alloc();
+-    if (!output) {
+-        return AVERROR(ENOMEM);
+-    }
+-
+-    output->format = AV_PIX_FMT_YUV420P;
+-    if (avctx->profile == AV_PROFILE_HEVC_MAIN_10) {
+-        output->format = AV_PIX_FMT_NV12;
+-    }
+-
+-    err = av_hwframe_transfer_data(output, frame, 0);
+-    if (err < 0) {
+-        ALOGE("ffmpeg_hwaccel_get_frame failed to transfer data: %s (%08x)",
+-              av_err2str(err), err);
+-        goto fail;
+-    }
+-
+-    err = av_frame_copy_props(output, frame);
+-    if (err < 0) {
+-        ALOGE("ffmpeg_hwaccel_get_frame failed to copy frame properties: %s (%08x)",
+-              av_err2str(err), err);
+-        goto fail;
+-    }
+-
+-    av_frame_unref(frame);
+-    av_frame_move_ref(frame, output);
+-    av_frame_free(&output);
+-
++    // Frame is not hw-accel
+     return 0;
+-
+-fail:
+-    av_frame_free(&output);
+-    return err;
+ }

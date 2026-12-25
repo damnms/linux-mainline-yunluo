@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+import /vendor/etc/init/hw/init.mainline.rc
+
+on init
+    mkdir /dev/yunluo-funk 0750 root system
+    mkdir /dev/yunluo-waerme 0750 root system
+    # Der USB-Dienst bricht ohne den Namen des Anschlusses ab
+    setprop sys.usb.controller musb-hdrc.4.auto
+    write /dev/kmsg "rettung: init laeuft"
+    # Mindesttakt fuer die Bildaufbereitung der Kameras. Ohne ihn fehlt bei der Aufnahme mit dem Encoder in Hardware jedes 25. Bild
+    write /dev/cpuctl/camera-daemon/cpu.uclamp.min 50
+    # Warten, bis Bild, GPU und Touch da sind: SurfaceFlinger braucht sie
+    exec u:r:yunluo_start:s0 root system -- /vendor/bin/yunluo-module.sh
+
+# H.264-Encoder in Hardware, Schalter in der Bootconfig (bau/android-start.sh ... encoder). Ohne ihn nimmt die CPU auf
+on init && property:ro.boot.yunluo.encoder=1
+    setprop ro.vendor.v4l2_codec2.encoder.supported.h264 true
+
+# Startet den Thermal-Dienst, falls er eingebaut ist. Die Waermezonen und seine Datei hat yunluo-module.sh angelegt.
+# Er sucht die Datei ab /vendor/etc
+on boot
+    setprop vendor.thermal.config ../../dev/yunluo-waerme/config.json
+    setprop vendor.thermal.link_ready 1
+
+on fs
+    mount_all /vendor/etc/fstab.yunluo --early
+
+on late-fs
+    mount_all /vendor/etc/fstab.yunluo --late
+
+on post-fs-data
+    mkdir /data/vendor/firmware 0750 root system
+    mkdir /data/vendor/akku 0750 root system
+    start yunluo-akku
+    mkdir /data/vendor/kernellog 0700 root root
+    start yunluo-funk
+    start yunluo-kernellog
+
+on property:sys.boot_completed=1
+    write /dev/kmsg "rettung: bleib"
+    swapon_all /vendor/etc/fstab.yunluo
+
+# Vom internen Speicher: Slot B als gut eintragen, Zaehler der Fehlstarts zuruecksetzen
+on property:sys.boot_completed=1 && property:ro.boot.slot_suffix=_b
+    start yunluo-slotgut
+
+service yunluo-funk /vendor/bin/yunluo-funk.sh
+    user root
+    group root system
+    oneshot
+    disabled
+
+service yunluo-akku /vendor/bin/yunluo-module.sh akku
+    user root
+    group root system
+    oneshot
+    disabled
+
+service yunluo-slotgut /vendor/bin/yunluo-slotgut /dev/block/by-name/misc
+    user root
+    group root system
+    oneshot
+    disabled
+
+# Kernel-Log fuer die Zeit vor einem Absturz, wenn keine Karte mit der Partition kernellog steckt: sonst schreibt es die Vorstufe dorthin
+service yunluo-kernellog /vendor/bin/yunluo-module.sh kernellog
+    user root
+    group root system
+    capabilities SYSLOG
+    oneshot
+    disabled

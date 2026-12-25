@@ -1,0 +1,873 @@
+From f1dff27739e983204912f16201d4d7fd8f650c79 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 11/19] feat(ipa): let the image processing control the focus
+ motor
+
+The simple pipeline handler knew the lens of a sensor but never moved it.
+
+- Pass the controls of the lens to the IPA module and its positions back.
+- Power the motor only while the camera is streaming. The kernel does so
+  as long as the device node is open, so close it otherwise.
+- Keep the control IDs of a device valid when it is opened again.
+---
+ include/libcamera/internal/camera_lens.h      |   1 +
+ .../internal/software_isp/software_isp.h      |   5 +-
+ include/libcamera/ipa/soft.mojom              |   8 ++-
+ .../include/libcamera/ipa/soft.mojom-module   | Bin 21678 -> 22735 bytes
+ .../libcamera/ipa/soft_ipa_interface.h        |  19 ++++--
+ .../include/libcamera/ipa/soft_ipa_proxy.h    |   5 +-
+ .../libcamera/ipa/soft_ipa_serializer.h       |  63 ++++++++++++++++++
+ .../src/libcamera/proxy/soft_ipa_proxy.cpp    |  29 ++++++--
+ src/ipa/simple/ipa_context.h                  |  24 +++++++
+ src/ipa/simple/soft_simple.cpp                |  29 +++++++-
+ src/libcamera/camera_lens.cpp                 |  23 +++++++
+ src/libcamera/pipeline/simple/simple.cpp      |  24 ++++++-
+ src/libcamera/software_isp/software_isp.cpp   |   9 ++-
+ src/libcamera/v4l2_device.cpp                 |   6 +-
+ 14 files changed, 222 insertions(+), 23 deletions(-)
+
+diff --git a/include/libcamera/internal/camera_lens.h b/include/libcamera/internal/camera_lens.h
+index f347c5e..d364f6e 100644
+--- a/include/libcamera/internal/camera_lens.h
++++ b/include/libcamera/internal/camera_lens.h
+@@ -27,6 +27,7 @@ public:
+ 	~CameraLens();
+ 
+ 	int init();
++	int setPower(bool on);
+ 	int setFocusPosition(int32_t position);
+ 
+ 	const std::string &model() const { return model_; }
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index d30dac0..57719f6 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -88,11 +88,12 @@ public:
+ 	Signal<FrameBuffer *> outputBufferReady;
+ 	Signal<uint32_t, uint32_t> ispStatsReady;
+ 	Signal<uint32_t, const ControlList &> metadataReady;
+-	Signal<const ControlList &> setSensorControls;
++	Signal<const ControlList &, const ControlList &> setSensorControls;
+ 
+ private:
+ 	void saveIspParams();
+-	void setSensorCtrls(const ControlList &sensorControls);
++	void setSensorCtrls(const ControlList &sensorControls,
++			    const ControlList &lensControls);
+ 	void statsReady(uint32_t frame, uint32_t bufferId);
+ 	void inputReady(FrameBuffer *input);
+ 	void outputReady(FrameBuffer *output);
+diff --git a/include/libcamera/ipa/soft.mojom b/include/libcamera/ipa/soft.mojom
+index 77328c5..e693998 100644
+--- a/include/libcamera/ipa/soft.mojom
++++ b/include/libcamera/ipa/soft.mojom
+@@ -9,7 +9,9 @@ module ipa.soft;
+ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
++	libcamera.IPACameraSensorInfo sensorInfo;
+ 	libcamera.ControlInfoMap sensorControls;
++	libcamera.ControlInfoMap lensControls;
+ };
+ 
+ interface IPASoftInterface {
+@@ -17,7 +19,8 @@ interface IPASoftInterface {
+ 	     libcamera.SharedFD fdStats,
+ 	     libcamera.SharedFD fdParams,
+ 	     libcamera.IPACameraSensorInfo sensorInfo,
+-	     libcamera.ControlInfoMap sensorControls)
++	     libcamera.ControlInfoMap sensorControls,
++	     libcamera.ControlInfoMap lensControls)
+ 		=> (int32 ret, libcamera.ControlInfoMap ipaControls, bool ccmEnabled);
+ 	start() => (int32 ret);
+ 	stop();
+@@ -32,7 +35,8 @@ interface IPASoftInterface {
+ };
+ 
+ interface IPASoftEventInterface {
+-	setSensorControls(libcamera.ControlList sensorControls);
++	setSensorControls(libcamera.ControlList sensorControls,
++			  libcamera.ControlList lensControls);
+ 	setIspParams();
+ 	metadataReady(uint32 frame, libcamera.ControlList metadata);
+ };
+diff --git a/meson_generated/include/libcamera/ipa/soft.mojom-module b/meson_generated/include/libcamera/ipa/soft.mojom-module
+index 10c48396aedb0786e3ffd906cc5055098f82d422..738c1aca9cd933a0d74a0b828dead9529ad3b5b2 100644
+GIT binary patch
+literal 22735
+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
+
+literal 21678
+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
+A8~^|S
+
+diff --git a/meson_generated/include/libcamera/ipa/soft_ipa_interface.h b/meson_generated/include/libcamera/ipa/soft_ipa_interface.h
+index 4b0fbf1..fc3e908 100644
+--- a/meson_generated/include/libcamera/ipa/soft_ipa_interface.h
++++ b/meson_generated/include/libcamera/ipa/soft_ipa_interface.h
+@@ -59,17 +59,25 @@ public:
+ 	IPAConfigInfo() = default;
+ 
+ 	template<
+-		typename T1 = ControlInfoMap,
+-		std::enable_if_t<std::is_convertible_v<T1&&, ControlInfoMap>> * = nullptr
++		typename T1 = IPACameraSensorInfo,
++		typename T2 = ControlInfoMap,
++		typename T3 = ControlInfoMap,
++		std::enable_if_t<std::is_convertible_v<T1&&, IPACameraSensorInfo>> * = nullptr,
++		std::enable_if_t<std::is_convertible_v<T2&&, ControlInfoMap>> * = nullptr,
++		std::enable_if_t<std::is_convertible_v<T3&&, ControlInfoMap>> * = nullptr
+ 	>
+-	IPAConfigInfo(T1 &&_sensorControls)
+-		: sensorControls(std::forward<T1>(_sensorControls))
++	IPAConfigInfo(T1 &&_sensorInfo, T2 &&_sensorControls, T3 &&_lensControls)
++		: sensorInfo(std::forward<T1>(_sensorInfo))
++		, sensorControls(std::forward<T2>(_sensorControls))
++		, lensControls(std::forward<T3>(_lensControls))
+ 	{
+ 	}
+ #endif
+ 
+ 
++	IPACameraSensorInfo sensorInfo;
+ 	ControlInfoMap sensorControls;
++	ControlInfoMap lensControls;
+ };
+ 
+ class IPASoftInterface : public IPAInterface
+@@ -82,6 +90,7 @@ public:
+ 		const SharedFD &fdParams,
+ 		const IPACameraSensorInfo &sensorInfo,
+ 		const ControlInfoMap &sensorControls,
++		const ControlInfoMap &lensControls,
+ 		ControlInfoMap *ipaControls,
+ 		bool *ccmEnabled) = 0;
+ 
+@@ -104,7 +113,7 @@ public:
+ 		const uint32_t bufferId,
+ 		const ControlList &sensorControls) = 0;
+ 
+-	Signal<const ControlList &> setSensorControls;
++	Signal<const ControlList &, const ControlList &> setSensorControls;
+ 
+ 	Signal<> setIspParams;
+ 
+diff --git a/meson_generated/include/libcamera/ipa/soft_ipa_proxy.h b/meson_generated/include/libcamera/ipa/soft_ipa_proxy.h
+index 604b61e..9436370 100644
+--- a/meson_generated/include/libcamera/ipa/soft_ipa_proxy.h
++++ b/meson_generated/include/libcamera/ipa/soft_ipa_proxy.h
+@@ -54,6 +54,7 @@ public:
+         	const SharedFD &fdParams,
+         	const IPACameraSensorInfo &sensorInfo,
+         	const ControlInfoMap &sensorControls,
++        	const ControlInfoMap &lensControls,
+         	ControlInfoMap *ipaControls,
+         	bool *ccmEnabled) override;
+ 
+@@ -80,7 +81,8 @@ public:
+ private:
+ 
+         void setSensorControlsHandler(
+-        	const ControlList &sensorControls);
++        	const ControlList &sensorControls,
++        	const ControlList &lensControls);
+ 
+         void setIspParamsHandler();
+ 
+@@ -153,6 +155,7 @@ public:
+         	const SharedFD &fdParams,
+         	const IPACameraSensorInfo &sensorInfo,
+         	const ControlInfoMap &sensorControls,
++        	const ControlInfoMap &lensControls,
+         	ControlInfoMap *ipaControls,
+         	bool *ccmEnabled) override;
+ 
+diff --git a/meson_generated/include/libcamera/ipa/soft_ipa_serializer.h b/meson_generated/include/libcamera/ipa/soft_ipa_serializer.h
+index f42e609..05e92c0 100644
+--- a/meson_generated/include/libcamera/ipa/soft_ipa_serializer.h
++++ b/meson_generated/include/libcamera/ipa/soft_ipa_serializer.h
+@@ -32,6 +32,12 @@ public:
+ 	{
+ 		std::vector<uint8_t> retData;
+ 
++		std::vector<uint8_t> sensorInfo;
++		std::tie(sensorInfo, std::ignore) =
++			IPADataSerializer<libcamera::IPACameraSensorInfo>::serialize(data.sensorInfo, cs);
++		appendPOD<uint32_t>(retData, sensorInfo.size());
++		retData.insert(retData.end(), sensorInfo.begin(), sensorInfo.end());
++
+ 		if (data.sensorControls.size() > 0) {
+ 			std::vector<uint8_t> sensorControls;
+ 			std::tie(sensorControls, std::ignore) =
+@@ -42,6 +48,16 @@ public:
+ 			appendPOD<uint32_t>(retData, 0);
+ 		}
+ 
++		if (data.lensControls.size() > 0) {
++			std::vector<uint8_t> lensControls;
++			std::tie(lensControls, std::ignore) =
++				IPADataSerializer<ControlInfoMap>::serialize(data.lensControls, cs);
++			appendPOD<uint32_t>(retData, lensControls.size());
++			retData.insert(retData.end(), lensControls.begin(), lensControls.end());
++		} else {
++			appendPOD<uint32_t>(retData, 0);
++		}
++
+ 		return {retData, {}};
+ 	}
+ 
+@@ -63,6 +79,29 @@ public:
+ 
+ 		size_t dataSize = std::distance(dataBegin, dataEnd);
+ 
++		if (dataSize < 4) {
++			LOG(IPADataSerializer, Error)
++				<< "Failed to deserialize " << "sensorInfoSize"
++				<< ": not enough data, expected "
++				<< (4) << ", got " << (dataSize);
++			return ret;
++		}
++		const size_t sensorInfoSize = readPOD<uint32_t>(m, 0, dataEnd);
++		m += 4;
++		dataSize -= 4;
++		if (dataSize < sensorInfoSize) {
++			LOG(IPADataSerializer, Error)
++				<< "Failed to deserialize " << "sensorInfo"
++				<< ": not enough data, expected "
++				<< (sensorInfoSize) << ", got " << (dataSize);
++			return ret;
++		}
++		ret.sensorInfo =
++			IPADataSerializer<libcamera::IPACameraSensorInfo>::deserialize(m, m + sensorInfoSize, cs);
++		m += sensorInfoSize;
++		dataSize -= sensorInfoSize;
++
++
+ 		if (dataSize < 4) {
+ 			LOG(IPADataSerializer, Error)
+ 				<< "Failed to deserialize " << "sensorControlsSize"
+@@ -83,6 +122,30 @@ public:
+ 		if (sensorControlsSize > 0)
+ 			ret.sensorControls =
+ 				IPADataSerializer<ControlInfoMap>::deserialize(m, m + sensorControlsSize, cs);
++		m += sensorControlsSize;
++		dataSize -= sensorControlsSize;
++
++
++		if (dataSize < 4) {
++			LOG(IPADataSerializer, Error)
++				<< "Failed to deserialize " << "lensControlsSize"
++				<< ": not enough data, expected "
++				<< (4) << ", got " << (dataSize);
++			return ret;
++		}
++		const size_t lensControlsSize = readPOD<uint32_t>(m, 0, dataEnd);
++		m += 4;
++		dataSize -= 4;
++		if (dataSize < lensControlsSize) {
++			LOG(IPADataSerializer, Error)
++				<< "Failed to deserialize " << "lensControls"
++				<< ": not enough data, expected "
++				<< (lensControlsSize) << ", got " << (dataSize);
++			return ret;
++		}
++		if (lensControlsSize > 0)
++			ret.lensControls =
++				IPADataSerializer<ControlInfoMap>::deserialize(m, m + lensControlsSize, cs);
+ 
+ 		return ret;
+ 	}
+diff --git a/meson_generated/src/libcamera/proxy/soft_ipa_proxy.cpp b/meson_generated/src/libcamera/proxy/soft_ipa_proxy.cpp
+index 9f5e705..75b11d2 100644
+--- a/meson_generated/src/libcamera/proxy/soft_ipa_proxy.cpp
++++ b/meson_generated/src/libcamera/proxy/soft_ipa_proxy.cpp
+@@ -75,10 +75,11 @@ int32_t IPAProxySoftThreaded::init(
+ 	const SharedFD &fdParams,
+ 	const IPACameraSensorInfo &sensorInfo,
+ 	const ControlInfoMap &sensorControls,
++	const ControlInfoMap &lensControls,
+ 	ControlInfoMap *ipaControls,
+ 	bool *ccmEnabled)
+ {
+-	int32_t _ret = ipa_->init(settings, fdStats, fdParams, sensorInfo, sensorControls, ipaControls, ccmEnabled);
++	int32_t _ret = ipa_->init(settings, fdStats, fdParams, sensorInfo, sensorControls, lensControls, ipaControls, ccmEnabled);
+ 
+ 	proxy_.moveToThread(&thread_);
+ 
+@@ -145,10 +146,11 @@ void IPAProxySoftThreaded::processStats(
+ 
+ 
+ void IPAProxySoftThreaded::setSensorControlsHandler(
+-	const ControlList &sensorControls)
++	const ControlList &sensorControls,
++	const ControlList &lensControls)
+ {
+ 	ASSERT(state_ != ProxyStopped);
+-	setSensorControls.emit(sensorControls);
++	setSensorControls.emit(sensorControls, lensControls);
+ }
+ 
+ void IPAProxySoftThreaded::setIspParamsHandler()
+@@ -212,6 +214,7 @@ int32_t IPAProxySoftIsolated::init(
+ 	const SharedFD &fdParams,
+ 	const IPACameraSensorInfo &sensorInfo,
+ 	const ControlInfoMap &sensorControls,
++	const ControlInfoMap &lensControls,
+ 	ControlInfoMap *ipaControls,
+ 	bool *ccmEnabled)
+ {
+@@ -237,6 +240,9 @@ int32_t IPAProxySoftIsolated::init(
+ 	std::vector<uint8_t> sensorControlsBuf;
+ 	std::tie(sensorControlsBuf, std::ignore) =
+ 		IPADataSerializer<libcamera::ControlInfoMap>::serialize(sensorControls, &controlSerializer_);
++	std::vector<uint8_t> lensControlsBuf;
++	std::tie(lensControlsBuf, std::ignore) =
++		IPADataSerializer<libcamera::ControlInfoMap>::serialize(lensControls, &controlSerializer_);
+ 	appendPOD<uint32_t>(_ipcInputBuf.data(), settingsBuf.size());
+ 	appendPOD<uint32_t>(_ipcInputBuf.data(), fdStatsBuf.size());
+ 	appendPOD<uint32_t>(_ipcInputBuf.data(), fdStatsFds.size());
+@@ -244,11 +250,13 @@ int32_t IPAProxySoftIsolated::init(
+ 	appendPOD<uint32_t>(_ipcInputBuf.data(), fdParamsFds.size());
+ 	appendPOD<uint32_t>(_ipcInputBuf.data(), sensorInfoBuf.size());
+ 	appendPOD<uint32_t>(_ipcInputBuf.data(), sensorControlsBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), lensControlsBuf.size());
+ 	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), settingsBuf.begin(), settingsBuf.end());
+ 	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), fdStatsBuf.begin(), fdStatsBuf.end());
+ 	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), fdParamsBuf.begin(), fdParamsBuf.end());
+ 	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), sensorInfoBuf.begin(), sensorInfoBuf.end());
+ 	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), sensorControlsBuf.begin(), sensorControlsBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), lensControlsBuf.begin(), lensControlsBuf.end());
+ 	_ipcInputBuf.fds().insert(_ipcInputBuf.fds().end(), fdStatsFds.begin(), fdStatsFds.end());
+ 	_ipcInputBuf.fds().insert(_ipcInputBuf.fds().end(), fdParamsFds.begin(), fdParamsFds.end());
+ 
+@@ -480,17 +488,26 @@ void IPAProxySoftIsolated::setSensorControlsHandler(
+ 	[[maybe_unused]] const std::vector<SharedFD> &fds)
+ {
+ 
++	[[maybe_unused]] const size_t sensorControlsBufSize = readPOD<uint32_t>(data, 0, data + dataSize);
++	[[maybe_unused]] const size_t lensControlsBufSize = readPOD<uint32_t>(data, 4, data + dataSize);
+ 
+-	const size_t sensorControlsStart = 0;
++	const size_t sensorControlsStart = 8;
++	const size_t lensControlsStart = sensorControlsStart + sensorControlsBufSize;
+ 
+ 
+ 	ControlList sensorControls =
+         IPADataSerializer<libcamera::ControlList>::deserialize(
+         	data + sensorControlsStart,
+-        	data + dataSize,
++        	data + sensorControlsStart + sensorControlsBufSize,
++        	&controlSerializer_);
++
++	ControlList lensControls =
++        IPADataSerializer<libcamera::ControlList>::deserialize(
++        	data + lensControlsStart,
++        	data + lensControlsStart + lensControlsBufSize,
+         	&controlSerializer_);
+ 
+-	setSensorControls.emit(sensorControls);
++	setSensorControls.emit(sensorControls, lensControls);
+ }
+ 
+ void IPAProxySoftIsolated::setIspParamsHandler(
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index 8ccfacb..a8038e6 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -25,10 +25,13 @@ namespace libcamera {
+ namespace ipa::soft {
+ 
+ struct IPASessionConfiguration {
++	IPACameraSensorInfo sensorInfo;
+ 	struct {
+ 		int32_t exposureMin, exposureMax;
+ 		double againMin, againMax, again10, againMinStep;
+ 		utils::Duration lineDuration;
++		/* exposureMax belongs to vblankMin */
++		int32_t vblankMin, vblankMax;
+ 	} agc;
+ 	struct {
+ 		std::optional<uint8_t> level;
+@@ -39,9 +42,20 @@ struct IPAActiveState {
+ 	struct {
+ 		int32_t exposure;
+ 		double again;
++		/* Applied by the software ISP */
++		double digitalGain;
++		int32_t vblank;
+ 		bool valid;
++		/* The brightness is right or cannot get any closer to it */
++		bool settled;
+ 	} agc;
+ 
++	struct {
++		/* The exposure must not change while true */
++		bool scanning;
++		int32_t lensPosition;
++	} af;
++
+ 	struct {
+ 		uint8_t level;
+ 		int32_t lastExposure;
+@@ -69,6 +83,7 @@ struct IPAFrameContext : public FrameContext {
+ 	struct {
+ 		int32_t exposure;
+ 		double gain;
++		int32_t vblank;
+ 	} sensor;
+ 
+ 	RGB<float> gains;
+@@ -84,6 +99,15 @@ struct IPAContext {
+ 	{
+ 	}
+ 
++	struct {
++		bool present = false;
++		int32_t min;
++		int32_t max;
++	} lens;
++
++	/* The sensor can make its frames longer */
++	bool vblankSupported = false;
++
+ 	IPACameraSensorInfo sensorInfo;
+ 	IPASessionConfiguration configuration;
+ 	IPAActiveState activeState;
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 629e1a3..aaf3ad6 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -56,6 +56,7 @@ public:
+ 		 const SharedFD &fdParams,
+ 		 const IPACameraSensorInfo &sensorInfo,
+ 		 const ControlInfoMap &sensorControls,
++		 const ControlInfoMap &lensControls,
+ 		 ControlInfoMap *ipaControls,
+ 		 bool *ccmEnabled) override;
+ 	int configure(const IPAConfigInfo &configInfo) override;
+@@ -78,6 +79,9 @@ private:
+ 	SwIspStats *stats_;
+ 	std::unique_ptr<CameraSensorHelper> camHelper_;
+ 	ControlInfoMap sensorInfoMap_;
++	ControlInfoMap lensInfoMap_;
++	/* Last position sent to the lens */
++	std::optional<int32_t> lensPosition_;
+ 
+ 	/* Local parameter storage */
+ 	struct IPAContext context_;
+@@ -96,6 +100,7 @@ int IPASoftSimple::init(const IPASettings &settings,
+ 			const SharedFD &fdParams,
+ 			const IPACameraSensorInfo &sensorInfo,
+ 			const ControlInfoMap &sensorControls,
++			const ControlInfoMap &lensControls,
+ 			ControlInfoMap *ipaControls,
+ 			bool *ccmEnabled)
+ {
+@@ -108,6 +113,16 @@ int IPASoftSimple::init(const IPASettings &settings,
+ 
+ 	context_.sensorInfo = sensorInfo;
+ 
++	const auto focus = lensControls.find(V4L2_CID_FOCUS_ABSOLUTE);
++	if (focus != lensControls.end()) {
++		context_.lens.present = true;
++		context_.lens.min = focus->second.min().get<int32_t>();
++		context_.lens.max = focus->second.max().get<int32_t>();
++	}
++
++	context_.vblankSupported =
++		sensorControls.find(V4L2_CID_VBLANK) != sensorControls.end();
++
+ 	/* Load the tuning data file */
+ 	File file(settings.configurationFile);
+ 	if (!file.open(File::OpenModeFlag::ReadOnly)) {
+@@ -202,6 +217,8 @@ int IPASoftSimple::init(const IPASettings &settings,
+ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ {
+ 	sensorInfoMap_ = configInfo.sensorControls;
++	lensInfoMap_ = configInfo.lensControls;
++	lensPosition_.reset();
+ 
+ 	const ControlInfo &exposureInfo = sensorInfoMap_.find(V4L2_CID_EXPOSURE)->second;
+ 	const ControlInfo &gainInfo = sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN)->second;
+@@ -211,8 +228,9 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 	context_.activeState = {};
+ 	context_.frameContexts.clear();
+ 
++	context_.configuration.sensorInfo = configInfo.sensorInfo;
+ 	context_.configuration.agc.lineDuration =
+-		context_.sensorInfo.minLineLength * 1.0s / context_.sensorInfo.pixelRate;
++		configInfo.sensorInfo.minLineLength * 1.0s / configInfo.sensorInfo.pixelRate;
+ 	context_.configuration.agc.exposureMin = exposureInfo.min().get<int32_t>();
+ 	context_.configuration.agc.exposureMax = exposureInfo.max().get<int32_t>();
+ 	if (!context_.configuration.agc.exposureMin) {
+@@ -325,7 +343,14 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+ 		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
+ 
+-	setSensorControls.emit(ctrls);
++	ControlList lensCtrls(lensInfoMap_);
++	if (context_.lens.present &&
++	    lensPosition_ != context_.activeState.af.lensPosition) {
++		lensPosition_ = context_.activeState.af.lensPosition;
++		lensCtrls.set(V4L2_CID_FOCUS_ABSOLUTE, *lensPosition_);
++	}
++
++	setSensorControls.emit(ctrls, lensCtrls);
+ }
+ 
+ std::string IPASoftSimple::logPrefix() const
+diff --git a/src/libcamera/camera_lens.cpp b/src/libcamera/camera_lens.cpp
+index ccc2a6a..9d34285 100644
+--- a/src/libcamera/camera_lens.cpp
++++ b/src/libcamera/camera_lens.cpp
+@@ -76,6 +76,29 @@ int CameraLens::init()
+ 	return 0;
+ }
+ 
++/**
++ * \brief Open or close the device node of the lens
++ * \param[in] on True to open the device node
++ *
++ * The kernel drivers power the lens motor as long as the device node is open.
++ * Pipeline handlers may close it while the camera is not streaming. It is open
++ * after init().
++ *
++ * \return 0 on success or a negative error code otherwise
++ */
++int CameraLens::setPower(bool on)
++{
++	if (on == subdev_->isOpen())
++		return 0;
++
++	if (on)
++		return subdev_->open();
++
++	subdev_->close();
++
++	return 0;
++}
++
+ /**
+  * \brief This function sets the focal point of the lens to a specific position.
+  * \param[in] position The focal point of the lens
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index d5a5e6c..56dea35 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -34,6 +34,7 @@
+ #include <libcamera/stream.h>
+ 
+ #include "libcamera/internal/camera.h"
++#include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/camera_manager.h"
+ #include "libcamera/internal/camera_sensor.h"
+ #include "libcamera/internal/camera_sensor_properties.h"
+@@ -376,7 +377,8 @@ private:
+ 
+ 	void ispStatsReady(uint32_t frame, uint32_t bufferId);
+ 	void metadataReady(uint32_t frame, const ControlList &metadata);
+-	void setSensorControls(const ControlList &sensorControls);
++	void setSensorControls(const ControlList &sensorControls,
++			       const ControlList &lensControls);
+ };
+ 
+ class SimpleCameraConfiguration : public CameraConfiguration
+@@ -602,6 +604,10 @@ int SimpleCameraData::init()
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+ 	int ret;
+ 
++	/* The motor of the lens only needs power while the camera is running. */
++	if (sensor_->focusLens())
++		sensor_->focusLens()->setPower(false);
++
+ 	/* Open the converter, if any. */
+ 	std::shared_ptr<MediaDevice> converter = pipe->converter();
+ 	if (converter) {
+@@ -1053,8 +1059,13 @@ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata
+ 	tryCompleteRequest(info->request);
+ }
+ 
+-void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
++void SimpleCameraData::setSensorControls(const ControlList &sensorControls,
++					 const ControlList &lensControls)
+ {
++	CameraLens *lens = sensor_->focusLens();
++	if (lens && lensControls.contains(V4L2_CID_FOCUS_ABSOLUTE))
++		lens->setFocusPosition(lensControls.get(V4L2_CID_FOCUS_ABSOLUTE).get<int32_t>());
++
+ 	delayedCtrls_->push(sensorControls);
+ 	/*
+ 	 * Directly apply controls now if there is no frameStart signal.
+@@ -1651,6 +1662,8 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	} else {
+ 		ipa::soft::IPAConfigInfo configInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
++		if (data->sensor_->focusLens())
++			configInfo.lensControls = data->sensor_->focusLens()->controls();
+ 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
+ 	}
+ }
+@@ -1710,6 +1723,10 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
++	/* Without power the lens would only not move, the images are still fine. */
++	if (data->sensor_->focusLens())
++		data->sensor_->focusLens()->setPower(true);
++
+ 	data->delayedCtrls_->reset();
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);
+@@ -1773,6 +1790,9 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 
+ 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+ 
++	if (data->sensor_->focusLens())
++		data->sensor_->focusLens()->setPower(false);
++
+ 	data->frameInfo_.clear();
+ 	data->clearIncompleteRequests();
+ 	data->conversionBuffers_.clear();
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index d3c176f..852a05f 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -5,6 +5,7 @@
+  * Simple software ISP implementation
+  */
+ 
++#include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+ 
+ #include <memory>
+@@ -157,11 +158,14 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 		return;
+ 	}
+ 
++	const CameraLens *lens = const_cast<CameraSensor *>(sensor)->focusLens();
++
+ 	ret = ipa_->init(IPASettings{ ipaTuningFile, sensor->model() },
+ 			 debayer_->getStatsFD(),
+ 			 sharedParams_.fd(),
+ 			 sensorInfo,
+ 			 sensor->controls(),
++			 lens ? lens->controls() : ControlInfoMap(),
+ 			 ipaControls,
+ 			 &ccmEnabled_);
+ 	if (ret) {
+@@ -487,9 +491,10 @@ void SoftwareIsp::saveIspParams()
+ 	debayerParams_ = *sharedParams_;
+ }
+ 
+-void SoftwareIsp::setSensorCtrls(const ControlList &sensorControls)
++void SoftwareIsp::setSensorCtrls(const ControlList &sensorControls,
++				 const ControlList &lensControls)
+ {
+-	setSensorControls.emit(sensorControls);
++	setSensorControls.emit(sensorControls, lensControls);
+ }
+ 
+ void SoftwareIsp::statsReady(uint32_t frame, uint32_t bufferId)
+diff --git a/src/libcamera/v4l2_device.cpp b/src/libcamera/v4l2_device.cpp
+index 786c385..6ffe022 100644
+--- a/src/libcamera/v4l2_device.cpp
++++ b/src/libcamera/v4l2_device.cpp
+@@ -128,7 +128,11 @@ int V4L2Device::setFd(UniqueFD fd)
+ 	fdEventNotifier_->activated.connect(this, &V4L2Device::eventAvailable);
+ 	fdEventNotifier_->setEnabled(false);
+ 
+-	listControls();
++	/* The IDs of the controls have to stay valid when opened again. */
++	if (controls_.empty())
++		listControls();
++	else
++		updateControlInfo();
+ 
+ 	return 0;
+ }
+-- 
+2.47.3
+

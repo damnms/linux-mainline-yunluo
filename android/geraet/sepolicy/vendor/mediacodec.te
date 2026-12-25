@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# libcodec2_vndk fragt ro.com.android.media.swcodec.ion.* ab. Hier gibt es sie nicht, es gilt so oder so die Vorgabe
+dontaudit mediacodec default_prop:file r_file_perms;
+
+# Beide oeffnen Bildspeicher ueber den Mapper von minigbm, wie surfaceflinger
+get_prop({ mediaserver cameraserver }, vendor_minigbm_prop)
+
+# Nachrichtenschlangen (FMQ) der Apps liegen in memfd, wie bei mediaswcodec
+allow mediacodec appdomain:memfd_file { getattr read write map };

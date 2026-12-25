@@ -1,0 +1,22 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// AIDL-Gatekeeper vor gatekeeper.beanpod.so. Startdatei: tee.rc, Manifest: tee.xml
+cc_binary {
+    name: "android.hardware.gatekeeper-service.beanpod",
+    srcs: ["gatekeeper/service.cpp"],
+    relative_install_path: "hw",
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    shared_libs: [
+        "android.hardware.gatekeeper-V1-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "libhardware",
+        "liblog",
+    ],
+    vendor: true,
+}

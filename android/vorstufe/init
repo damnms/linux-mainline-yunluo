@@ -1,0 +1,11 @@
+#!/rettung/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Vorstufe vor Androids init: startet die Rettung in einem eigenen Mount-Namensraum und uebergibt an Android.
+B=/rettung/busybox
+$B mkfifo /rettung/bereit
+# ash oeffnet fuer Hintergrundprozesse /dev/null; Android legt spaeter sein eigenes /dev darueber
+$B mkdir -p /dev; $B mknod /dev/null c 1 3
+$B setsid $B unshare -m $B sh /rettung/start &
+# Warten, bis die Rettung ohne die Ramdisk auskommt, hoechstens 30 s (der interne Speicher meldet sich spaeter)
+read -t 30 x <>/rettung/bereit
+exec /init.android "$@"

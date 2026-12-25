@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+configuration:
+  software_isp:
+    copy_input_buffer: true
+    threads: 6

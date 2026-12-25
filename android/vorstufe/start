@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Eigenes tmpfs: Androids init loescht die Ramdisk. Wird dabei ein Einhaengepunkt geloescht, haengt der Kernel
+# ihn ueberall aus. Deshalb zieht das tmpfs auf / um, das kann niemand loeschen.
+B=/rettung/busybox; R=/rettung/r
+exec 3<>/rettung/bereit
+$B mkdir -p $R; $B mount -t tmpfs tmpfs $R
+$B mkdir -p $R/bin $R/dev $R/proc $R/sys
+$B cp $B /rettung/neustart /rettung/kmsglog /rettung/wechsel /rettung/vorlauf /rettung/rettung $R/bin/
+# Alltagsversion: keine Konsole ueber USB, kein debugfs, nur Fehler melden
+[ ! -e /rettung/alltag ] || $B cp /rettung/alltag $R/
+$B mknod -m 600 $R/dev/null c 1 3; $B mknod -m 600 $R/dev/kmsg c 1 11
+exec <$R/dev/null >$R/dev/kmsg 2>&1; $B mount -t proc proc $R/proc; $B mount -t sysfs sysfs $R/sys
+# Interner Speicher: Androids erste Stufe braucht super sofort, deshalb hier einbinden, bevor init laeuft
+! $B grep -q '^yunluo.speicher = "intern"' $R/proc/bootconfig || $B sh /rettung/intern $R
+$B mount -t configfs configfs $R/sys/kernel/config
+[ -e /rettung/alltag ] || $B mount -t debugfs debugfs $R/sys/kernel/debug
+cd $R; ./bin/busybox mount --move . /
+exec ./bin/busybox chroot . /bin/busybox sh /bin/vorlauf

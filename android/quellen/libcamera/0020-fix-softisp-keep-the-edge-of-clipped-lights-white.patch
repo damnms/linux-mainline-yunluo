@@ -1,0 +1,71 @@
+From ac5ac65924f84cbcdcde398366c28ddf0dd32a7c Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 17:46:02 +0100
+Subject: [PATCH 20/20] fix(softisp): keep the edge of clipped lights white
+
+Around a lamp, red is often a little below white while green and blue
+are cut off there. The colour matrix turned that into a cyan rim. Move
+such pixels to white before the matrix is applied.
+
+It takes 1.4 ms more for 1632x1224 on a small core, and 3.9 ms for an
+image with clipped lights everywhere.
+---
+ src/libcamera/software_isp/debayer_neon.h | 34 +++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+index 5b910bf..34d3ea0 100644
+--- a/src/libcamera/software_isp/debayer_neon.h
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -220,6 +220,32 @@ private:
+ 		return vqshlq_n_s16(sum, kMatrixShift);
+ 	}
+ 
++	/*
++	 * Around a light source, one colour is often a little below white while
++	 * the others are cut off there. That difference is not a colour, and the
++	 * matrix would make it larger. Move such pixels to white: the more, the
++	 * higher the largest and the smallest value are. A coloured light has a
++	 * small value and stays as it is.
++	 */
++	static inline void fade(int16x8_t &r, int16x8_t &g, int16x8_t &b)
++	{
++		const int16x8_t largest = vmaxq_s16(vmaxq_s16(r, g), b);
++		const int16x8_t smallest = vminq_s16(vminq_s16(r, g), b);
++		/* From 0 at 7/8 to 1.0 at white */
++		const int16x8_t bright =
++			vqshlq_n_s16(vqsubq_s16(vmaxq_s16(largest, vdupq_n_s16(28672)),
++						vdupq_n_s16(28672)), 3);
++		/* From 0 at a half to 1.0 at three quarters */
++		const int16x8_t even =
++			vqshlq_n_s16(vqsubq_s16(vmaxq_s16(smallest, vdupq_n_s16(16384)),
++						vdupq_n_s16(16384)), 2);
++		const int16x8_t weight = vqrdmulhq_s16(bright, even);
++
++		r = vqrdmlahq_s16(r, vsubq_s16(largest, r), weight);
++		g = vqrdmlahq_s16(g, vsubq_s16(largest, g), weight);
++		b = vqrdmlahq_s16(b, vsubq_s16(largest, b), weight);
++	}
++
+ 	static inline uint8x16_t curve(const Constants &c, const int16x8_t in[2])
+ 	{
+ 		int16x8_t normalised[2];
+@@ -266,7 +292,15 @@ private:
+ 			r[i] = balance(c, 0, red[i]);
+ 			g[i] = balance(c, 1, green[i]);
+ 			b[i] = balance(c, 2, blue[i]);
++		}
++
++		/* Most of an image is darker, one test for all pixels is faster */
++		if (useMatrix && vmaxvq_s16(vmaxq_s16(g[0], g[1])) > 16384) {
++			fade(r[0], g[0], b[0]);
++			fade(r[1], g[1], b[1]);
++		}
+ 
++		for (unsigned int i = 0; i < 2; i++) {
+ 			if constexpr (useMatrix) {
+ 				const int16x8_t r0 = r[i], g0 = g[i], b0 = b[i];
+ 				r[i] = row(c, 0, r0, g0, b0);
+-- 
+2.47.3
+

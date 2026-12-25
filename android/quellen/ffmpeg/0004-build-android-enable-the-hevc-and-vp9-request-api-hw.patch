@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:17:43 +0100
+Subject: [PATCH 4/4] build(android): enable the hevc and vp9 request api
+ hwaccels
+
+---
+ config_components.h   | 3 ++-
+ libavcodec/Android.bp | 3 +++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/config_components.h b/config_components.h
+index 9e010cc..1226f3f 100644
+--- a/config_components.h
++++ b/config_components.h
+@@ -954,7 +954,7 @@
+ #define CONFIG_HEVC_D3D12VA_HWACCEL 0
+ #define CONFIG_HEVC_DXVA2_HWACCEL 0
+ #define CONFIG_HEVC_NVDEC_HWACCEL 0
+-#define CONFIG_HEVC_V4L2REQUEST_HWACCEL 0
++#define CONFIG_HEVC_V4L2REQUEST_HWACCEL 1
+ #define CONFIG_HEVC_VAAPI_HWACCEL 0
+ #define CONFIG_HEVC_VDPAU_HWACCEL 0
+ #define CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL 0
+@@ -994,6 +994,7 @@
+ #define CONFIG_VP9_D3D12VA_HWACCEL 0
+ #define CONFIG_VP9_DXVA2_HWACCEL 0
+ #define CONFIG_VP9_NVDEC_HWACCEL 0
++#define CONFIG_VP9_V4L2REQUEST_HWACCEL 1
+ #define CONFIG_VP9_VAAPI_HWACCEL 0
+ #define CONFIG_VP9_VDPAU_HWACCEL 0
+ #define CONFIG_VP9_VIDEOTOOLBOX_HWACCEL 0
+diff --git a/libavcodec/Android.bp b/libavcodec/Android.bp
+index 13f4ee6..9a4acb4 100644
+--- a/libavcodec/Android.bp
++++ b/libavcodec/Android.bp
+@@ -948,6 +948,9 @@ cc_library_shared {
+         "v4l2_m2m_enc.c",
+         "v4l2_req_dmabufs.c",
+         "v4l2_request_h264.c",
++        "v4l2_request_hevc_frame.c",
++        "v4l2_request_session.c",
++        "v4l2_request_vp9.c",
+         "v210dec.c",
+         "v210enc.c",
+         "v210x.c",

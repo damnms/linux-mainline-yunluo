@@ -1,0 +1,698 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:44:28 +0100
+Subject: [PATCH 5/6] feat(android): encode and copy with the real buffer
+ layout
+
+- read strides and offsets from the minigbm handle
+- take internal buffers from memfd instead of the allocator stub
+- expand limited range to full range for JPEG
+- configure the camera with its mounting orientation
+---
+ src/android/camera_device.cpp                 |  17 ++-
+ src/android/camera_stream.cpp                 |   4 +-
+ src/android/jpeg/encoder_libjpeg.cpp          |  40 ++++++-
+ src/android/jpeg/encoder_libjpeg.h            |   9 ++
+ src/android/jpeg/post_processor_jpeg.cpp      |   7 +-
+ src/android/jpeg/post_processor_jpeg.h        |   4 +
+ src/android/jpeg/thumbnailer.cpp              |  14 +--
+ src/android/jpeg/thumbnailer.h                |   3 +-
+ src/android/meson.build                       |   2 +-
+ src/android/mm/generic_camera_buffer.cpp      |  62 ++++++++++-
+ .../mm/generic_frame_buffer_allocator.cpp     | 101 ++++++------------
+ .../mm/graphic_buffer_allocator_stub.cpp      |  53 ---------
+ src/android/mm/meson.build                    |   7 --
+ src/android/yuv/post_processor_yuv.cpp        |  12 ++-
+ 14 files changed, 187 insertions(+), 148 deletions(-)
+ delete mode 100644 src/android/mm/graphic_buffer_allocator_stub.cpp
+
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 3b56bd2..510731f 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -547,6 +547,19 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * Android rotates the images itself, based on the sensor orientation
++	 * from the static metadata. Ask for images as they come from the sensor,
++	 * a different orientation would make the configuration invalid.
++	 */
++	const auto &rotation = camera_->properties().get(properties::Rotation);
++	if (rotation) {
++		bool success;
++		Orientation native = orientationFromRotation(*rotation, &success);
++		if (success)
++			config->orientation = native;
++	}
++
+ 	/*
+ 	 * Clear and remove any existing configuration from previous calls, and
+ 	 * ensure the required entries are available without further
+@@ -783,7 +796,9 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
+ 
+ 	std::vector<FrameBuffer::Plane> planes(buf.numPlanes());
+ 	for (size_t i = 0; i < buf.numPlanes(); ++i) {
+-		SharedFD fd{ camera3buffer->data[i] };
++		/* All planes are in one buffer, with one or several descriptors. */
++		const bool multiFd = camera3buffer->numFds >= static_cast<int>(buf.numPlanes());
++		SharedFD fd{ camera3buffer->data[multiFd ? i : 0] };
+ 		if (!fd.isValid()) {
+ 			LOG(HAL, Fatal) << "No valid fd";
+ 			return nullptr;
+diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
+index 1501631..95a58f7 100644
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -190,8 +190,10 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 	}
+ 
+ 	const StreamConfiguration &output = configuration();
++	const PixelFormat dstFormat = camera3Stream_->format == HAL_PIXEL_FORMAT_BLOB
++				    ? formats::MJPEG : output.pixelFormat;
+ 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
+-		*streamBuffer->camera3Buffer, output.pixelFormat, output.size,
++		*streamBuffer->camera3Buffer, dstFormat, output.size,
+ 		PROT_READ | PROT_WRITE);
+ 	if (!streamBuffer->dstBuffer->isValid()) {
+ 		LOG(HAL, Error) << "Failed to create destination buffer";
+diff --git a/src/android/jpeg/encoder_libjpeg.cpp b/src/android/jpeg/encoder_libjpeg.cpp
+index cb242b5..14d4531 100644
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -7,10 +7,13 @@
+ 
+ #include "encoder_libjpeg.h"
+ 
++#include <algorithm>
++#include <errno.h>
+ #include <fcntl.h>
+ #include <iomanip>
+ #include <iostream>
+ #include <sstream>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include <vector>
+@@ -101,6 +104,14 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
+ 
+ 	nv_ = pixelFormatInfo_->numPlanes() == 2;
+ 	nvSwap_ = info.nvSwap;
++	stride_ = cfg.stride;
++
++	limitedRange_ = nv_ && cfg.colorSpace &&
++			cfg.colorSpace->range == ColorSpace::Range::Limited;
++	for (int i = 0; i < 256; i++) {
++		lumaTable_[i] = std::clamp(((i - 16) * 255 + 109) / 219, 0, 255);
++		chromaTable_[i] = std::clamp((i * 255 - 128 * 31 + 112) / 224, 0, 255);
++	}
+ 
+ 	return 0;
+ }
+@@ -109,7 +120,7 @@ void EncoderLibJpeg::compressRGB(const std::vector<Span<uint8_t>> &planes)
+ {
+ 	unsigned char *src = const_cast<unsigned char *>(planes[0].data());
+ 	/* \todo Stride information should come from buffer configuration. */
+-	unsigned int stride = pixelFormatInfo_->stride(compress_.image_width, 0);
++	unsigned int stride = stride_ ? stride_ : pixelFormatInfo_->stride(compress_.image_width, 0);
+ 
+ 	JSAMPROW row_pointer[1];
+ 
+@@ -145,6 +156,11 @@ void EncoderLibJpeg::compressNV(const std::vector<Span<uint8_t>> &planes)
+ 	unsigned int cb_pos = nvSwap_ ? 1 : 0;
+ 	unsigned int cr_pos = nvSwap_ ? 0 : 1;
+ 
++	if (stride_) {
++		c_stride = c_stride * stride_ / y_stride;
++		y_stride = stride_;
++	}
++
+ 	const unsigned char *src = planes[0].data();
+ 	const unsigned char *src_c = planes[1].data();
+ 
+@@ -176,6 +192,14 @@ void EncoderLibJpeg::compressNV(const std::vector<Span<uint8_t>> &planes)
+ 			dst += 3;
+ 		}
+ 
++		if (limitedRange_) {
++			for (size_t i = 0; i + 2 < tmprowbuf.size(); i += 3) {
++				tmprowbuf[i] = lumaTable_[tmprowbuf[i]];
++				tmprowbuf[i + 1] = chromaTable_[tmprowbuf[i + 1]];
++				tmprowbuf[i + 2] = chromaTable_[tmprowbuf[i + 2]];
++			}
++		}
++
+ 		jpeg_write_scanlines(&compress_, row_pointer, 1);
+ 	}
+ }
+@@ -192,7 +216,13 @@ int EncoderLibJpeg::encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 		return frame.error();
+ 	}
+ 
+-	return encode(frame.planes(), buffer->dstBuffer->plane(0),
++	/* Keep the blob header at the end of the buffer free. */
++	Span<uint8_t> dest = buffer->dstBuffer->plane(0);
++	if (dest.size() <= sizeof(struct camera3_jpeg_blob))
++		return -ENOSPC;
++
++	return encode(frame.planes(),
++		      dest.first(dest.size() - sizeof(struct camera3_jpeg_blob)),
+ 		      exifData, quality);
+ }
+ 
+@@ -235,5 +265,11 @@ int EncoderLibJpeg::encode(const std::vector<Span<uint8_t>> &src,
+ 
+ 	jpeg_finish_compress(&compress_);
+ 
++	if (destination != dest.data()) {
++		LOG(JPEG, Error) << "JPEG image is larger than the buffer";
++		free(destination);
++		return -ENOSPC;
++	}
++
+ 	return size;
+ }
+diff --git a/src/android/jpeg/encoder_libjpeg.h b/src/android/jpeg/encoder_libjpeg.h
+index 4ac85c2..c0bdb0a 100644
+--- a/src/android/jpeg/encoder_libjpeg.h
++++ b/src/android/jpeg/encoder_libjpeg.h
+@@ -9,6 +9,7 @@
+ 
+ #include "encoder.h"
+ 
++#include <array>
+ #include <vector>
+ 
+ #include "libcamera/internal/formats.h"
+@@ -41,4 +42,12 @@ private:
+ 
+ 	bool nv_;
+ 	bool nvSwap_;
++
++	/* Stride of the first plane, 0 for the default of the format */
++	unsigned int stride_;
++
++	/* Limited to full range conversion, JPEG is always full range */
++	bool limitedRange_;
++	std::array<uint8_t, 256> lumaTable_;
++	std::array<uint8_t, 256> chromaTable_;
+ };
+diff --git a/src/android/jpeg/post_processor_jpeg.cpp b/src/android/jpeg/post_processor_jpeg.cpp
+index 89b8a40..4568742 100644
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -48,7 +48,9 @@ int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
+ 
+ 	streamSize_ = outCfg.size;
+ 
+-	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat);
++	colorSpace_ = inCfg.colorSpace;
++
++	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat, inCfg.stride);
+ 
+ #if defined(OS_CHROMEOS)
+ 	encoder_ = std::make_unique<EncoderJea>();
+@@ -72,6 +74,7 @@ void PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
+ 	StreamConfiguration thCfg;
+ 	thCfg.size = targetSize;
+ 	thCfg.pixelFormat = thumbnailer_.pixelFormat();
++	thCfg.colorSpace = colorSpace_;
+ 	int ret = thumbnailEncoder_.configure(thCfg);
+ 
+ 	if (!rawThumbnail.empty() && !ret) {
+@@ -98,7 +101,7 @@ void PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
+ 
+ 		int jpeg_size = thumbnailEncoder_.encode(thumbnailPlanes,
+ 							 *thumbnail, {}, quality);
+-		thumbnail->resize(jpeg_size);
++		thumbnail->resize(std::max(jpeg_size, 0));
+ 
+ 		LOG(JPEG, Debug)
+ 			<< "Thumbnail compress returned "
+diff --git a/src/android/jpeg/post_processor_jpeg.h b/src/android/jpeg/post_processor_jpeg.h
+index 6fe2145..a29cf61 100644
+--- a/src/android/jpeg/post_processor_jpeg.h
++++ b/src/android/jpeg/post_processor_jpeg.h
+@@ -11,6 +11,9 @@
+ #include "encoder_libjpeg.h"
+ #include "thumbnailer.h"
+ 
++#include <optional>
++
++#include <libcamera/color_space.h>
+ #include <libcamera/geometry.h>
+ 
+ class CameraDevice;
+@@ -33,6 +36,7 @@ private:
+ 	CameraDevice *const cameraDevice_;
+ 	std::unique_ptr<Encoder> encoder_;
+ 	libcamera::Size streamSize_;
++	std::optional<libcamera::ColorSpace> colorSpace_;
+ 	EncoderLibJpeg thumbnailEncoder_;
+ 	Thumbnailer thumbnailer_;
+ };
+diff --git a/src/android/jpeg/thumbnailer.cpp b/src/android/jpeg/thumbnailer.cpp
+index adafc46..2f026ed 100644
+--- a/src/android/jpeg/thumbnailer.cpp
++++ b/src/android/jpeg/thumbnailer.cpp
+@@ -22,9 +22,11 @@ Thumbnailer::Thumbnailer()
+ {
+ }
+ 
+-void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat)
++void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat,
++			    unsigned int stride)
+ {
+ 	sourceSize_ = sourceSize;
++	stride_ = stride ? stride : sourceSize.width;
+ 	pixelFormat_ = pixelFormat;
+ 
+ 	if (pixelFormat_ != formats::NV12) {
+@@ -77,17 +79,17 @@ void Thumbnailer::createThumbnail(const FrameBuffer &source,
+ 		unsigned int sourceY = (sh * y + th / 2) / th;
+ 
+ 		dstY = dst + y * tw;
+-		srcY = src + sw * sourceY;
+-		srcCb = srcC + (sourceY / 2) * sw + 0;
+-		srcCr = srcC + (sourceY / 2) * sw + 1;
++		srcY = src + stride_ * sourceY;
++		srcCb = srcC + (sourceY / 2) * stride_ + 0;
++		srcCr = srcC + (sourceY / 2) * stride_ + 1;
+ 
+ 		for (unsigned int x = 0; x < tw; x += 2) {
+ 			unsigned int sourceX = (sw * x + tw / 2) / tw;
+ 
+ 			dstY[x] = srcY[sourceX];
+-			dstY[tw + x] = srcY[sw + sourceX];
++			dstY[tw + x] = srcY[stride_ + sourceX];
+ 			dstY[x + 1] = srcY[sourceX + 1];
+-			dstY[tw + x + 1] = srcY[sw + sourceX + 1];
++			dstY[tw + x + 1] = srcY[stride_ + sourceX + 1];
+ 
+ 			dstC[(y / 2) * tw + x + 0] = srcCb[(sourceX / 2) * 2];
+ 			dstC[(y / 2) * tw + x + 1] = srcCr[(sourceX / 2) * 2];
+diff --git a/src/android/jpeg/thumbnailer.h b/src/android/jpeg/thumbnailer.h
+index 1b836e5..233ceab 100644
+--- a/src/android/jpeg/thumbnailer.h
++++ b/src/android/jpeg/thumbnailer.h
+@@ -18,7 +18,7 @@ public:
+ 	Thumbnailer();
+ 
+ 	void configure(const libcamera::Size &sourceSize,
+-		       libcamera::PixelFormat pixelFormat);
++		       libcamera::PixelFormat pixelFormat, unsigned int stride);
+ 	void createThumbnail(const libcamera::FrameBuffer &source,
+ 			     const libcamera::Size &targetSize,
+ 			     std::vector<unsigned char> *dest);
+@@ -27,6 +27,7 @@ public:
+ private:
+ 	libcamera::PixelFormat pixelFormat_;
+ 	libcamera::Size sourceSize_;
++	unsigned int stride_;
+ 
+ 	bool valid_;
+ };
+diff --git a/src/android/meson.build b/src/android/meson.build
+index f2c0314..1fa90d0 100644
+--- a/src/android/meson.build
++++ b/src/android/meson.build
+@@ -22,7 +22,7 @@ endforeach
+ libjpeg_dep = dependency('libjpeg', required : false)
+ if libjpeg_dep.found()
+     config_h.set('HAVE_LIBJPEG', 1)
+-    dependency('libexif', required : true)
++    android_deps += [libjpeg_dep, dependency('libexif', required : true)]
+ endif
+ 
+ android_hal_sources = files([
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index 072d118..f697b91 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -11,6 +11,9 @@
+ #include <unistd.h>
+ 
+ #include <libcamera/base/log.h>
++#include <libcamera/base/utils.h>
++
++#include <libcamera/formats.h>
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
+@@ -47,6 +50,7 @@ private:
+ 	};
+ 
+ 	void map();
++	bool setLayoutFromHandle(const native_handle_t *handle, bool blob);
+ 
+ 	int fd_;
+ 	int flags_;
+@@ -85,9 +89,20 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 		return;
+ 	}
+ 
+-	const unsigned int numPlanes = info.numPlanes();
++	const unsigned int numPlanes = pixelFormat == formats::MJPEG ? 1 : info.numPlanes();
+ 	planeInfo_.resize(numPlanes);
+ 
++	if (setLayoutFromHandle(camera3Buffer, pixelFormat == formats::MJPEG))
++		return;
++
++	/* A blob is one plane that spans the whole buffer. */
++	if (pixelFormat == formats::MJPEG) {
++		planeInfo_[0].stride = bufferLength_;
++		planeInfo_[0].offset = 0;
++		planeInfo_[0].size = bufferLength_;
++		return;
++	}
++
+ 	unsigned int offset = 0;
+ 	for (unsigned int i = 0; i < numPlanes; ++i) {
+ 		const unsigned int planeSize = info.planeSize(size, i);
+@@ -112,6 +127,49 @@ CameraBuffer::Private::~Private()
+ {
+ }
+ 
++/*
++ * minigbm aligns the stride, which can't be told from the size of the buffer.
++ * Read the layout from its handle, see external/minigbm-upstream/cros_gralloc/
++ * cros_gralloc_handle.h. The file descriptors that aren't in use are counted as
++ * integers, so that all fields have a fixed position in native_handle_t::data.
++ */
++bool CameraBuffer::Private::setLayoutFromHandle(const native_handle_t *handle, bool blob)
++{
++	constexpr int kStrides = 5;
++	constexpr int kOffsets = 9;
++	constexpr int kSizes = 13;
++	constexpr int kWidth = 18;
++	constexpr int kMagic = 26;
++	constexpr int kNumPlanes = 31;
++	constexpr uint32_t kMagicValue = 0xabcddcba;
++
++	if (handle->numFds + handle->numInts <= kNumPlanes ||
++	    static_cast<uint32_t>(handle->data[kMagic]) != kMagicValue ||
++	    static_cast<uint32_t>(handle->data[kNumPlanes]) != planeInfo_.size())
++		return false;
++
++	for (auto [i, plane] : utils::enumerate(planeInfo_)) {
++		plane.stride = handle->data[kStrides + i];
++		plane.offset = handle->data[kOffsets + i];
++		plane.size = handle->data[kSizes + i];
++
++		/*
++		 * The framework looks for the JPEG blob header at the end of
++		 * the width it asked for, the allocation may be larger.
++		 */
++		if (blob)
++			plane.size = handle->data[kWidth];
++
++		if (static_cast<uint64_t>(plane.offset) + plane.size >
++		    static_cast<uint64_t>(bufferLength_)) {
++			LOG(HAL, Error) << "Plane " << i << " is out of buffer";
++			return false;
++		}
++	}
++
++	return true;
++}
++
+ unsigned int CameraBuffer::Private::numPlanes() const
+ {
+ 	return planeInfo_.size();
+@@ -155,7 +213,7 @@ size_t CameraBuffer::Private::jpegBufferSize(size_t maxJpegBufferSize) const
+ {
+ 	ASSERT(bufferLength_ >= 0);
+ 
+-	return std::min<unsigned int>(bufferLength_, maxJpegBufferSize);
++	return std::min<size_t>(planeInfo_[0].size, maxJpegBufferSize);
+ }
+ 
+ void CameraBuffer::Private::map()
+diff --git a/src/android/mm/generic_frame_buffer_allocator.cpp b/src/android/mm/generic_frame_buffer_allocator.cpp
+index 5cb2d15..709441f 100644
+--- a/src/android/mm/generic_frame_buffer_allocator.cpp
++++ b/src/android/mm/generic_frame_buffer_allocator.cpp
+@@ -2,25 +2,21 @@
+ /*
+  * Copyright (C) 2021, Google Inc.
+  *
+- * Allocate FrameBuffer using gralloc API
++ * Allocate FrameBuffer for use inside of the HAL
+  */
+ 
+-#include <dlfcn.h>
+ #include <memory>
+ #include <vector>
+ 
+ #include <libcamera/base/log.h>
++#include <libcamera/base/memfd.h>
+ #include <libcamera/base/shared_fd.h>
++#include <libcamera/base/utils.h>
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/framebuffer.h"
+ 
+ #include <hardware/camera3.h>
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wextra-semi"
+-#include <ui/GraphicBufferAllocator.h>
+-#pragma GCC diagnostic pop
+-#include <utils/Errors.h>
+ 
+ #include "../camera_device.h"
+ #include "../frame_buffer_allocator.h"
+@@ -30,46 +26,19 @@ using namespace libcamera;
+ 
+ LOG_DECLARE_CATEGORY(HAL)
+ 
+-namespace {
+-class GenericFrameBufferData : public FrameBuffer::Private
+-{
+-	LIBCAMERA_DECLARE_PUBLIC(FrameBuffer)
+-
+-public:
+-	GenericFrameBufferData(android::GraphicBufferAllocator &allocDevice,
+-			       buffer_handle_t handle,
+-			       Span<const FrameBuffer::Plane> planes)
+-		: FrameBuffer::Private(planes), allocDevice_(allocDevice),
+-		  handle_(handle)
+-	{
+-		ASSERT(handle_);
+-	}
+-
+-	~GenericFrameBufferData() override
+-	{
+-		/*
+-		 * \todo Thread safety against alloc_device_t is not documented.
+-		 * Is it no problem to call alloc/free in parallel?
+-		 */
+-		android::status_t status = allocDevice_.free(handle_);
+-		if (status != android::NO_ERROR)
+-			LOG(HAL, Error) << "Error freeing framebuffer: " << status;
+-	}
+-
+-private:
+-	android::GraphicBufferAllocator &allocDevice_;
+-	const buffer_handle_t handle_;
+-};
+-} /* namespace */
+-
++/*
++ * These buffers are written and read by the CPU only: the software ISP fills
++ * them and the post-processors read them. They come from a memfd, which is
++ * cached, unlike most of the buffers from gralloc, and takes no dependency on
++ * libui.
++ */
+ class PlatformFrameBufferAllocator::Private : public Extensible::Private
+ {
+ 	LIBCAMERA_DECLARE_PUBLIC(PlatformFrameBufferAllocator)
+ 
+ public:
+ 	Private(CameraDevice *const cameraDevice)
+-		: cameraDevice_(cameraDevice),
+-		  allocDevice_(android::GraphicBufferAllocator::get())
++		: cameraDevice_(cameraDevice)
+ 	{
+ 	}
+ 
+@@ -79,51 +48,43 @@ public:
+ 	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
+ 
+ private:
++	/* As the software ISP and minigbm */
++	static constexpr unsigned int kStrideAlign = 64;
++
+ 	const CameraDevice *const cameraDevice_;
+-	android::GraphicBufferAllocator &allocDevice_;
+ };
+ 
+ std::unique_ptr<HALFrameBuffer>
+ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 						const libcamera::Size &size,
+-						uint32_t usage)
++						[[maybe_unused]] uint32_t usage)
+ {
+-	uint32_t stride = 0;
+-	buffer_handle_t handle = nullptr;
+-
+-	android::status_t status = allocDevice_.allocate(size.width, size.height, halPixelFormat,
+-							 1 /*layerCount*/, usage, &handle, &stride,
+-							 "libcameraHAL");
+-	if (status != android::NO_ERROR) {
+-		LOG(HAL, Error) << "failed buffer allocation: " << status;
+-		return nullptr;
+-	}
+-	if (!handle) {
+-		LOG(HAL, Fatal) << "invalid buffer_handle_t";
+-		return nullptr;
+-	}
+-
+-	/* This code assumes the planes are mapped consecutively. */
+ 	const libcamera::PixelFormat pixelFormat =
+ 		cameraDevice_->capabilities()->toPixelFormat(halPixelFormat);
+ 	const auto &info = PixelFormatInfo::info(pixelFormat);
++	if (!info.isValid())
++		return nullptr;
++
+ 	std::vector<FrameBuffer::Plane> planes(info.numPlanes());
++	size_t length = 0;
+ 
+-	SharedFD fd{ handle->data[0] };
+-	size_t offset = 0;
+ 	for (auto [i, plane] : utils::enumerate(planes)) {
+-		const size_t planeSize = info.planeSize(size.height, i, stride);
++		plane.offset = length;
++		plane.length = info.planeSize(size.height, i,
++					      info.stride(size.width, i, kStrideAlign));
++		length += plane.length;
++	}
+ 
+-		plane.fd = fd;
+-		plane.offset = offset;
+-		plane.length = planeSize;
+-		offset += planeSize;
++	SharedFD fd{ MemFd::create("libcamera-hal", length) };
++	if (!fd.isValid()) {
++		LOG(HAL, Error) << "failed buffer allocation";
++		return nullptr;
+ 	}
+ 
+-	return std::make_unique<HALFrameBuffer>(
+-		std::make_unique<GenericFrameBufferData>(
+-			allocDevice_, handle, planes),
+-		handle);
++	for (FrameBuffer::Plane &plane : planes)
++		plane.fd = fd;
++
++	return std::make_unique<HALFrameBuffer>(planes, nullptr);
+ }
+ 
+ PUBLIC_FRAME_BUFFER_ALLOCATOR_IMPLEMENTATION
+diff --git a/src/android/mm/graphic_buffer_allocator_stub.cpp b/src/android/mm/graphic_buffer_allocator_stub.cpp
+deleted file mode 100644
+index 814b3d0..0000000
+--- a/src/android/mm/graphic_buffer_allocator_stub.cpp
++++ /dev/null
+@@ -1,53 +0,0 @@
+-/* SPDX-License-Identifier: Apache-2.0 */
+-/*
+- * Copyright (C) 2023, Ideas on Board
+- * Copyright (C) 2023, BayLibre
+- *
+- * graphic_buffer_allocator_stub.cpp - Android GraphicBufferAllocator
+- * stub for compile-testing
+- */
+-
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wextra-semi"
+-#include <ui/GraphicBufferAllocator.h>
+-#pragma GCC diagnostic pop
+-
+-namespace android {
+-
+-ANDROID_SINGLETON_STATIC_INSTANCE(GraphicBufferAllocator)
+-
+-GraphicBufferAllocator::GraphicBufferAllocator()
+-{
+-}
+-GraphicBufferAllocator::~GraphicBufferAllocator()
+-{
+-}
+-
+-uint64_t GraphicBufferAllocator::getTotalSize() const
+-{
+-	return 0;
+-}
+-
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wunused-parameter"
+-status_t GraphicBufferAllocator::allocate(uint32_t width,
+-					  uint32_t height,
+-					  PixelFormat format,
+-					  uint32_t layerCount,
+-					  uint64_t usage,
+-					  buffer_handle_t *handle,
+-					  uint32_t *stride,
+-					  std::string requestorName)
+-{
+-	*handle = nullptr;
+-	*stride = 0;
+-	return INVALID_OPERATION;
+-}
+-
+-status_t GraphicBufferAllocator::free(buffer_handle_t handle)
+-{
+-	return INVALID_OPERATION;
+-}
+-#pragma GCC diagnostic pop
+-
+-} // namespace android
+diff --git a/src/android/mm/meson.build b/src/android/mm/meson.build
+index 203b8c3..d40a3b0 100644
+--- a/src/android/mm/meson.build
++++ b/src/android/mm/meson.build
+@@ -4,13 +4,6 @@ platform = get_option('android_platform')
+ if platform == 'generic'
+     android_hal_sources += files(['generic_camera_buffer.cpp',
+                                   'generic_frame_buffer_allocator.cpp'])
+-
+-    libui = dependency('libui', required : false)
+-    if libui.found()
+-        android_deps += [libui]
+-    else
+-        android_hal_sources += files(['graphic_buffer_allocator_stub.cpp'])
+-    endif
+ elif platform == 'cros'
+     android_hal_sources += files(['cros_camera_buffer.cpp',
+                                   'cros_frame_buffer_allocator.cpp'])
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index c998807..79b3621 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -54,6 +54,14 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	const FrameBuffer &source = *streamBuffer->srcBuffer;
+ 	CameraBuffer *destination = streamBuffer->dstBuffer.get();
+ 
++	/* The allocator decides about the stride. */
++	const PixelFormatInfo &nv12Info = PixelFormatInfo::info(formats::NV12);
++	for (unsigned int i = 0; i < 2 && i < destination->numPlanes(); i++) {
++		destinationStride_[i] = destination->stride(i);
++		destinationLength_[i] = nv12Info.planeSize(destinationSize_.height, i,
++							   destinationStride_[i]);
++	}
++
+ 	if (!isValidBuffers(source, *destination)) {
+ 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
+ 		return;
+@@ -119,8 +127,8 @@ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
+ 			<< destination.plane(0).size() << ", "
+ 			<< destination.plane(1).size()
+ 			<< "}, expected size: {"
+-			<< sourceLength_[0] << ", "
+-			<< sourceLength_[1] << "}";
++			<< destinationLength_[0] << ", "
++			<< destinationLength_[1] << "}";
+ 		return false;
+ 	}
+ 

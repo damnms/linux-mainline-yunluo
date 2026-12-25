@@ -1,0 +1,15 @@
+resize.f2fs: nicht hinter die SSA schreiben. migrate_ssa zaehlte alle Segmente statt nur die des Datenbereichs und
+nullte so den Anfang der Nutzdaten (hier 111 Bloecke), fsck.f2fs merkt das nicht.
+Im Original ist das behoben (migrate_ssa rechnet dort mit main_blkaddr), im Android-Baum noch nicht.
+
+--- a/fsck/resize.c
++++ b/fsck/resize.c
+@@ -258,7 +258,7 @@
+ 	block_t old_sum_blkaddr = get_sb(ssa_blkaddr);
+ 	block_t new_sum_blkaddr = get_newsb(ssa_blkaddr);
+ 	unsigned int expand_segno = MAIN_SEGS(sbi) - offset;
+-	unsigned int new_seg_total = get_newsb(segment_count);
++	unsigned int new_seg_total = get_newsb(segment_count_main);
+ 	int new_segno;
+ 	int ret = 0;
+ 	void *zero_block = calloc(F2FS_SUM_BLKSIZE, 1);

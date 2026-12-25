@@ -1,0 +1,351 @@
+From 72d45f5e0080699a138b140b49fd251325f15ca4 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 15/19] feat(android): offer autofocus and exposure states
+
+- Report the focus modes, one focus region and the closest distance if the
+  camera has a motor. Translate triggers and regions, and report the
+  focus and lens states.
+- Take the exposure state from the camera and pass the range of frame
+  rates to it.
+- Keep the last settings while the camera is running, repeated requests
+  come without any.
+---
+ src/android/camera_capabilities.cpp |  29 +++++-
+ src/android/camera_capabilities.h   |   1 +
+ src/android/camera_device.cpp       | 153 ++++++++++++++++++++++++++--
+ src/android/camera_device.h         |   3 +
+ 4 files changed, 175 insertions(+), 11 deletions(-)
+
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 734ff57..fcc09b3 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -798,6 +798,9 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	const ControlInfoMap &controlsInfo = camera_->controls();
+ 	const ControlList &properties = camera_->properties();
+ 
++	autoFocusSupported_ = controlsInfo.find(&controls::AfMode) != controlsInfo.end() &&
++			      controlsInfo.find(&controls::LensPosition) != controlsInfo.end();
++
+ 	availableCharacteristicsKeys_ = {
+ 		ANDROID_COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+ 		ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
+@@ -928,6 +931,13 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		ANDROID_STATISTICS_SCENE_FLICKER,
+ 	};
+ 
++	if (autoFocusSupported_) {
++		availableRequestKeys_.insert(ANDROID_CONTROL_AF_REGIONS);
++		availableRequestKeys_.insert(ANDROID_LENS_FOCUS_DISTANCE);
++		availableResultKeys_.insert(ANDROID_CONTROL_AF_REGIONS);
++		availableResultKeys_.insert(ANDROID_LENS_FOCUS_DISTANCE);
++	}
++
+ 	/* Color correction static metadata. */
+ 	{
+ 		std::vector<uint8_t> data;
+@@ -974,6 +984,11 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	std::vector<uint8_t> availableAfModes = {
+ 		ANDROID_CONTROL_AF_MODE_OFF,
+ 	};
++	if (autoFocusSupported_) {
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_AUTO);
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO);
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
++	}
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AF_AVAILABLE_MODES,
+ 				  availableAfModes);
+ 
+@@ -1005,8 +1020,9 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AWB_AVAILABLE_MODES,
+ 				  availableAwbModes);
+ 
++	/* For auto exposure, white balance and focus, in this order */
+ 	std::vector<int32_t> availableMaxRegions = {
+-		0, 0, 0,
++		0, 0, autoFocusSupported_ ? 1 : 0,
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_MAX_REGIONS,
+ 				  availableMaxRegions);
+@@ -1293,7 +1309,10 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
+ 				  hypeFocalDistance);
+ 
++	/* In dioptres, 0 for a lens that cannot be moved */
+ 	float minFocusDistance = 0;
++	if (autoFocusSupported_)
++		minFocusDistance = controlsInfo.at(&controls::LensPosition).max().get<float>();
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+ 				  minFocusDistance);
+ 
+@@ -1576,7 +1595,8 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AE_ANTIBANDING_MODE,
+ 				  aeAntibandingMode);
+ 
+-	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
++	uint8_t afMode = autoFocusSupported_ ? ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE
++					     : ANDROID_CONTROL_AF_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
+ 
+ 	uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+@@ -1650,5 +1670,10 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplateVideo() const
+ 	previewTemplate->updateEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
+ 				     entry.data.i32 + 2, 2);
+ 
++	if (autoFocusSupported_) {
++		uint8_t afMode = ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
++		previewTemplate->updateEntry(ANDROID_CONTROL_AF_MODE, afMode);
++	}
++
+ 	return previewTemplate;
+ }
+diff --git a/src/android/camera_capabilities.h b/src/android/camera_capabilities.h
+index 56ac1ef..c76e1ed 100644
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -71,6 +71,7 @@ private:
+ 	int facing_;
+ 	int orientation_;
+ 	bool rawStreamAvailable_;
++	bool autoFocusSupported_ = false;
+ 	int64_t maxFrameDuration_;
+ 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;
+ 	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 510731f..df7b3b1 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -443,6 +443,7 @@ void CameraDevice::stop()
+ 	}
+ 
+ 	streams_.clear();
++	lastSettings_ = {};
+ 
+ 	state_ = State::Stopped;
+ }
+@@ -812,6 +813,74 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
+ 	return std::make_unique<HALFrameBuffer>(planes, camera3buffer);
+ }
+ 
++void CameraDevice::processFocusControls(const CameraMetadata &settings,
++					ControlList &controls) const
++{
++	const ControlInfoMap &supported = camera_->controls();
++	if (supported.find(controls::AfMode.id()) == supported.end())
++		return;
++
++	camera_metadata_ro_entry_t entry;
++	uint8_t mode = ANDROID_CONTROL_AF_MODE_OFF;
++	if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry))
++		mode = *entry.data.u8;
++
++	uint8_t trigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
++	if (settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry))
++		trigger = *entry.data.u8;
++
++	switch (mode) {
++	case ANDROID_CONTROL_AF_MODE_AUTO:
++		controls.set(controls::AfMode, controls::AfModeAuto);
++		if (trigger == ANDROID_CONTROL_AF_TRIGGER_START)
++			controls.set(controls::AfTrigger, controls::AfTriggerStart);
++		else if (trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL)
++			controls.set(controls::AfTrigger, controls::AfTriggerCancel);
++		break;
++
++	case ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO:
++	case ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE:
++		/*
++		 * The trigger locks the focus. For pictures, a scan that is
++		 * running may finish first.
++		 */
++		controls.set(controls::AfMode, controls::AfModeContinuous);
++		if (trigger == ANDROID_CONTROL_AF_TRIGGER_START)
++			controls.set(controls::AfPause,
++				     mode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE
++					     ? controls::AfPauseDeferred
++					     : controls::AfPauseImmediate);
++		else if (trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL)
++			controls.set(controls::AfPause, controls::AfPauseResume);
++		break;
++
++	default:
++		controls.set(controls::AfMode, controls::AfModeManual);
++		if (settings.getEntry(ANDROID_LENS_FOCUS_DISTANCE, &entry))
++			controls.set(controls::LensPosition, *entry.data.f);
++		break;
++	}
++
++	/* Each region has its left, top, right and bottom edge and a weight. */
++	std::vector<Rectangle> windows;
++	if (settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry)) {
++		for (size_t i = 0; i + 5 <= entry.count; i += 5) {
++			const int32_t *r = entry.data.i32 + i;
++			if (r[4] > 0 && r[2] > r[0] && r[3] > r[1])
++				windows.emplace_back(r[0], r[1],
++						     static_cast<unsigned int>(r[2] - r[0]),
++						     static_cast<unsigned int>(r[3] - r[1]));
++		}
++	}
++
++	if (windows.empty()) {
++		controls.set(controls::AfMetering, controls::AfMeteringAuto);
++	} else {
++		controls.set(controls::AfMetering, controls::AfMeteringWindows);
++		controls.set(controls::AfWindows, windows);
++	}
++}
++
+ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ {
+ 	const CameraMetadata &settings = descriptor->settings_;
+@@ -833,6 +902,19 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 		}
+ 	}
+ 
++	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry) &&
++	    entry.data.i32[0] > 0 && entry.data.i32[1] > 0) {
++		auto iter = camera_->controls().find(controls::FrameDurationLimits.id());
++		if (iter != camera_->controls().end()) {
++			const int64_t min = 1000000 / entry.data.i32[1];
++			const int64_t max = 1000000 / entry.data.i32[0];
++			controls.set(controls::FrameDurationLimits,
++				     Span<const int64_t, 2>({ min, max }));
++		}
++	}
++
++	processFocusControls(settings, controls);
++
+ 	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
+ 		/* Only set the control if the camera supports it */
+ 		auto iter = camera_->controls().find(controls::draft::FaceDetectMode.id());
+@@ -1135,8 +1217,6 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
+ 	}
+ 
+ 	if (state_ == State::Stopped) {
+-		lastSettings_ = {};
+-
+ 		ret = camera_->start();
+ 		if (ret) {
+ 			LOG(HAL, Error) << "Failed to start camera";
+@@ -1440,6 +1520,43 @@ void CameraDevice::notifyError(uint32_t frameNumber, camera3_stream_t *stream,
+ 	callbacks_->notify(callbacks_, &notify);
+ }
+ 
++uint8_t CameraDevice::focusState(const ControlList &metadata) const
++{
++	const auto mode = metadata.get(controls::AfMode);
++	const auto state = metadata.get(controls::AfState);
++	if (!mode || !state || *mode == controls::AfModeManual)
++		return ANDROID_CONTROL_AF_STATE_INACTIVE;
++
++	if (*mode == controls::AfModeAuto) {
++		switch (*state) {
++		case controls::AfStateScanning:
++			return ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
++		case controls::AfStateFocused:
++			return ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
++		case controls::AfStateFailed:
++			return ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
++		default:
++			return ANDROID_CONTROL_AF_STATE_INACTIVE;
++		}
++	}
++
++	if (metadata.get(controls::AfPauseState) == controls::AfPauseStatePaused)
++		return *state == controls::AfStateFocused
++			       ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
++			       : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
++
++	switch (*state) {
++	case controls::AfStateScanning:
++		return ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN;
++	case controls::AfStateFocused:
++		return ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED;
++	case controls::AfStateFailed:
++		return ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
++	default:
++		return ANDROID_CONTROL_AF_STATE_INACTIVE;
++	}
++}
++
+ /*
+  * Produce a set of fixed result metadata.
+  */
+@@ -1468,7 +1585,7 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	 * Total bytes for JPEG metadata: 82
+ 	 */
+ 	std::unique_ptr<CameraMetadata> resultMetadata =
+-		std::make_unique<CameraMetadata>(88, 166);
++		std::make_unique<CameraMetadata>(90, 190);
+ 	if (!resultMetadata->isValid()) {
+ 		LOG(HAL, Error) << "Failed to allocate result metadata";
+ 		return nullptr;
+@@ -1511,18 +1628,33 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
+ 
+-	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
++	const auto &aeState = metadata.get(controls::AeState);
++	value = aeState == controls::AeStateSearching
++			? ANDROID_CONTROL_AE_STATE_SEARCHING
++			: ANDROID_CONTROL_AE_STATE_CONVERGED;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
+ 
+-	value = ANDROID_CONTROL_AF_MODE_OFF;
++	const uint8_t afState = focusState(metadata);
++	const bool hasFocus = metadata.get(controls::AfMode).has_value();
++
++	found = hasFocus && settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry);
++	value = found ? *entry.data.u8 : (uint8_t)ANDROID_CONTROL_AF_MODE_OFF;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, value);
+ 
+-	value = ANDROID_CONTROL_AF_STATE_INACTIVE;
+-	resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, value);
++	resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, afState);
+ 
+-	value = ANDROID_CONTROL_AF_TRIGGER_IDLE;
++	found = hasFocus && settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry);
++	value = found ? *entry.data.u8 : (uint8_t)ANDROID_CONTROL_AF_TRIGGER_IDLE;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
+ 
++	if (hasFocus && settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry))
++		resultMetadata->addEntry(ANDROID_CONTROL_AF_REGIONS,
++					 entry.data.i32, entry.count);
++
++	const auto &lensPosition = metadata.get(controls::LensPosition);
++	if (lensPosition)
++		resultMetadata->addEntry(ANDROID_LENS_FOCUS_DISTANCE, *lensPosition);
++
+ 	value = ANDROID_CONTROL_AWB_MODE_AUTO;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_MODE, value);
+ 
+@@ -1559,7 +1691,10 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	float focal_length = 1.0;
+ 	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
+ 
+-	value = ANDROID_LENS_STATE_STATIONARY;
++	value = afState == ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN ||
++				afState == ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN
++			? ANDROID_LENS_STATE_MOVING
++			: ANDROID_LENS_STATE_STATIONARY;
+ 	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
+ 
+ 	value = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
+diff --git a/src/android/camera_device.h b/src/android/camera_device.h
+index 194ca30..3049da9 100644
+--- a/src/android/camera_device.h
++++ b/src/android/camera_device.h
+@@ -94,6 +94,9 @@ private:
+ 	void notifyError(uint32_t frameNumber, camera3_stream_t *stream,
+ 			 camera3_error_msg_code code) const;
+ 	int processControls(Camera3RequestDescriptor *descriptor);
++	void processFocusControls(const CameraMetadata &settings,
++				  libcamera::ControlList &controls) const;
++	uint8_t focusState(const libcamera::ControlList &metadata) const;
+ 	void completeDescriptor(Camera3RequestDescriptor *descriptor)
+ 		LIBCAMERA_TSA_EXCLUDES(descriptorsMutex_);
+ 	void sendCaptureResults() LIBCAMERA_TSA_REQUIRES(descriptorsMutex_);
+-- 
+2.47.3
+

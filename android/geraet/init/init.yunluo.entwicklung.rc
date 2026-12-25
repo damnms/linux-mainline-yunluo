@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Nur in der Entwicklungsversion (userdebug, eng), siehe device.mk
+
+on post-fs-data
+    # "adb root" ohne Schalter in den Einstellungen
+    exec u:r:su:s0 root root -- /system/bin/sh -c "echo 1 >/data/adbroot/enabled"
+    start yunluo-logcat
+
+on property:sys.usb.ffs.ready=1
+    restart yunluo-usb
+
+# USB-Anschluss zwischen der Konsole der Vorstufe und adb umschalten. configfs gehoert system
+service yunluo-usb /vendor/bin/yunluo-entwicklung.sh usb
+    user system
+    group system
+    oneshot
+    disabled
+
+service yunluo-logcat /vendor/bin/yunluo-entwicklung.sh logcat
+    class late_start
+    user root
+    group root log readproc
+    seclabel u:r:su:s0
+    oneshot
+    disabled

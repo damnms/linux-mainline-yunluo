@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: Apache-2.0
+# yunluo-module.sh und yunluo-funk.sh: Treiber laden, Laden freigeben, Funk einschalten
+type yunluo_start, domain;
+type yunluo_start_exec, exec_type, vendor_file_type, file_type;
+type yunluo_funk_device, dev_type;
+type yunluo_funk_data_file, file_type, data_file_type;
+
+init_daemon_domain(yunluo_start)
+
+allow yunluo_start yunluo_start_exec:file execute_no_trans;
+allow yunluo_start vendor_shell_exec:file rx_file_perms;
+allow yunluo_start vendor_toolbox_exec:file rx_file_perms;
+
+# Module
+allow yunluo_start self:capability { chown fowner fsetid sys_module };
+allow yunluo_start self:key write;
+# drm_file_alloc() fragt es beim Laden von mediatek-drm fuer die Textkonsole ab, die das Ergebnis nicht benutzt.
+# Laeuft das im Kernel-Thread statt in insmod, trifft es kernel, dort steht dieselbe Regel
+dontaudit yunluo_start self:capability sys_admin;
+allow yunluo_start vendor_file:system module_load;
+r_dir_file(yunluo_start, vendor_file)
+allow yunluo_start kmsg_device:chr_file w_file_perms;
+allow yunluo_start proc_modules:file r_file_perms;
+
+# Lagesensor und Lichtsensor: Faktor des Deckglases. Die Dateien gehoeren system, das Skript laeuft mit dieser Gruppe
+r_dir_file(yunluo_start, vendor_sysfs_iio)
+allow yunluo_start vendor_sysfs_iio:file w_file_perms;
+
+# Laden, Licht, Stromsparen der Bildeinheit
+allow yunluo_start sysfs:dir r_dir_perms;
+allow yunluo_start sysfs:file rw_file_perms;
+r_dir_file(yunluo_start, sysfs_batteryinfo)
+allow yunluo_start sysfs_batteryinfo:file w_file_perms;
+r_dir_file(yunluo_start, vendor_sysfs_backlight)
+allow yunluo_start vendor_sysfs_backlight:file { w_file_perms setattr };
+r_dir_file(yunluo_start, sysfs_udc)
+r_dir_file(hal_usb_gadget_default, sysfs_udc)
+# USB-Anschluss zwischen der Konsole der Vorstufe und adb umschalten, nur in der Entwicklungsversion
+r_dir_file(yunluo_start, configfs)
+allow yunluo_start configfs:file w_file_perms;
+allow yunluo_start gpu_device:dir r_dir_perms;
+allow yunluo_start gpu_device:chr_file getattr;
+
+# Gelernte Kapazitaet des Akkus sichern
+type yunluo_akku_data_file, file_type, data_file_type;
+allow yunluo_start yunluo_akku_data_file:dir rw_dir_perms;
+allow yunluo_start yunluo_akku_data_file:file create_file_perms;
+
+# Funk
+allow yunluo_start yunluo_funk_device:chr_file rw_file_perms;
+r_dir_file(yunluo_start, yunluo_funk_data_file)
+# Kopie fuer den Kernel, der nicht aus /data lesen darf
+type yunluo_funk_dev_file, dev_type;
+allow yunluo_start yunluo_funk_dev_file:dir rw_dir_perms;
+allow yunluo_start yunluo_funk_dev_file:file create_file_perms;
+allow yunluo_start vendor_data_file:dir search;
+r_dir_file(yunluo_start, vendor_firmware_file)
+r_dir_file(yunluo_start, sysfs_net)
+allow yunluo_start sysfs_bluetooth_writable:file rw_file_perms;
+
+# yunluo-module.sh wartet auf die Grafikgeraete
+r_dir_file(yunluo_start, sysfs_gpu)
+
+# yunluo-module.sh wartet auf die Soundkarte und meldet sie
+r_dir_file(yunluo_start, proc_asound)
+allow yunluo_start audio_device:dir search;
+allow yunluo_start audio_device:chr_file getattr;
+
+# Datei des Thermal-Dienstes ohne fehlende Waermezonen
+type yunluo_thermal_dev_file, dev_type;
+r_dir_file(yunluo_start, sysfs_thermal)
+allow yunluo_start yunluo_thermal_dev_file:dir rw_dir_perms;
+allow yunluo_start yunluo_thermal_dev_file:file create_file_perms;
+
+# Kernel-Log nach /data schreiben (yunluo-kmsglog), wenn keine Karte dafuer steckt. Eigene Domaene: sie darf sonst nichts
+r_dir_file(yunluo_start, sysfs_block)
+r_dir_file(yunluo_start, sysfs_devices_block)
+type yunluo_kernellog, domain;
+type yunluo_kernellog_exec, exec_type, vendor_file_type, file_type;
+type yunluo_kernellog_data_file, file_type, data_file_type;
+domain_auto_trans(yunluo_start, yunluo_kernellog_exec, yunluo_kernellog)
+allow yunluo_kernellog kmsg_device:chr_file r_file_perms;
+allow yunluo_kernellog self:capability2 syslog;
+allow yunluo_kernellog kernel:system syslog_read;
+allow yunluo_kernellog vendor_data_file:dir search;
+allow yunluo_kernellog yunluo_kernellog_data_file:dir rw_dir_perms;
+allow yunluo_kernellog yunluo_kernellog_data_file:file create_file_perms;

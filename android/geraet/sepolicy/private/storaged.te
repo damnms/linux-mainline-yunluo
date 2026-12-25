@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# Zaehler der microSD und des internen Speichers
+r_dir_file(storaged, sysfs_devices_block)

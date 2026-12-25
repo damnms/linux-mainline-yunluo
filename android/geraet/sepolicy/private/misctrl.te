@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Vorstufe (android/vorstufe): laeuft vor dem Laden der Regeln an und wechselt danach in eine eigene Domaene.
+# Ihr tmpfs hat da noch keine Beschriftung. kernel holt sie nach und wechselt, mehr darf es nicht. Vorbild: snapuserd.
+# Steht hier, weil jede neue Datei eine Soong-Analyse ausloest, und in private, weil kernel nichts vom Hersteller starten darf
+type yunluo_rettung, domain, coredomain;
+type yunluo_rettung_exec, exec_type, system_file_type, file_type;
+# ttyGS0 (Konsole ueber USB) und die Partition kernellog der microSD
+type yunluo_rettung_device, dev_type;
+allow yunluo_rettung_exec tmpfs:filesystem associate;
+domain_auto_trans(kernel, yunluo_rettung_exec, yunluo_rettung)
+allow kernel tmpfs:dir search;
+allow kernel tmpfs:file relabelfrom;
+allow kernel yunluo_rettung_exec:file relabelto;
+allow kernel { yunluo_rettung_device watchdog_device }:{ chr_file blk_file } relabelto;
+# kmsglog liest und schreibt bis zum Wechsel weiter, das wiederholt es danach
+dontaudit kernel { tmpfs kmsg_device yunluo_rettung_device }:{ chr_file blk_file } { read write };
+# kmsglog fragt alle 50 ms, ob es schon beschriftet ist
+dontaudit kernel tmpfs:file getattr;
+
+allow yunluo_rettung kernel:fd use;
+allow yunluo_rettung tmpfs:dir r_dir_perms;
+allow yunluo_rettung tmpfs:lnk_file r_file_perms;
+allow yunluo_rettung yunluo_rettung_exec:file execute_no_trans;
+allow yunluo_rettung { kmsg_device watchdog_device yunluo_rettung_device }:chr_file rw_file_perms;
+allow yunluo_rettung yunluo_rettung_device:blk_file rw_file_perms;
+# Kernel-Log lesen, Neustart in den Bootloader, 15-Minuten-Frist
+allow yunluo_rettung self:capability2 syslog;
+allow yunluo_rettung self:capability sys_boot;
+allow yunluo_rettung kernel:system syslog_read;
+allow yunluo_rettung proc_uptime:file r_file_perms;

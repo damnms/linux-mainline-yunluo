@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:30:47 +0100
+Subject: [PATCH 2/3] feat(store): offer only the codecs named in a property
+
+AOSP has good software decoders for most formats. By default only H.264
+is offered; persist.vendor.ffmpeg_codec2.components names others.
+---
+ C2FFMPEGComponentStore.cpp | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/C2FFMPEGComponentStore.cpp b/C2FFMPEGComponentStore.cpp
+index 55ba1ea..9806d9e 100644
+--- a/C2FFMPEGComponentStore.cpp
++++ b/C2FFMPEGComponentStore.cpp
+@@ -17,6 +17,9 @@
+ 
+ #define LOG_TAG "C2FFMPEGComponentStore"
+ #include <android-base/properties.h>
++#include <android-base/strings.h>
++
++#include <algorithm>
+ 
+ #include "C2FFMPEGCommon.h"
+ #include "C2FFMPEGAudioDecodeComponent.h"
+@@ -123,6 +126,18 @@ c2_status_t C2FFMPEGComponentStore::createInterface(
+     return C2_NOT_FOUND;
+ }
+ 
++// The platform has its own software decoders, so by default only H.264 is
++// offered, for which there may be hardware. The property takes a comma separated
++// list of the middle parts of the names above, for example "h264,hevc,vp9".
++static bool isListed(const char* name) {
++    static const std::vector<std::string> listed = ::android::base::Split(
++            ::android::base::GetProperty("persist.vendor.ffmpeg_codec2.components", "h264"), ",");
++
++    return std::any_of(listed.begin(), listed.end(), [name](const std::string& codec) {
++        return "c2.ffmpeg." + codec + ".decoder" == name;
++    });
++}
++
+ std::vector<std::shared_ptr<const C2Component::Traits>>
+         C2FFMPEGComponentStore::listComponents() {
+     std::vector<std::shared_ptr<const C2Component::Traits>> ret;
+@@ -135,6 +150,9 @@ std::vector<std::shared_ptr<const C2Component::Traits>>
+     if (defaultRank != RANK_DISABLED) {
+         if (defaultRankAudio != RANK_DISABLED) {
+             for (int i = 0; i < kNumAudioComponents; i++) {
++                if (!isListed(kFFMPEGAudioComponents[i].name)) {
++                    continue;
++                }
+                 auto traits = std::make_shared<C2Component::Traits>();
+                 traits->name = kFFMPEGAudioComponents[i].name;
+                 traits->domain = C2Component::DOMAIN_AUDIO;
+@@ -146,6 +164,9 @@ std::vector<std::shared_ptr<const C2Component::Traits>>
+         }
+         if (defaultRankVideo != RANK_DISABLED) {
+             for (int i = 0; i < kNumVideoComponents; i++) {
++                if (!isListed(kFFMPEGVideoComponents[i].name)) {
++                    continue;
++                }
+                 auto traits = std::make_shared<C2Component::Traits>();
+                 traits->name = kFFMPEGVideoComponents[i].name;
+                 traits->domain = C2Component::DOMAIN_VIDEO;

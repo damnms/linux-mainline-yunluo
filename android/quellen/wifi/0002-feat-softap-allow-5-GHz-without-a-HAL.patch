@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:49:57 +0100
+Subject: [PATCH] feat(softap): allow 5 GHz without a HAL
+
+Without a vendor HAL softap always runs on channel 6. Use the 5 GHz
+channels which the driver reports for its country, if the user asks for
+5 GHz. DFS channels are not in this list. The driver keeps its own
+country, so a missing HAL is no reason to refuse the start.
+---
+ .../android/server/wifi/SoftApManager.java    |  4 +++-
+ .../server/wifi/util/ApConfigUtil.java        | 11 ++++++++--
+ .../server/wifi/SoftApManagerTest.java        |  2 ++
+ .../server/wifi/util/ApConfigUtilTest.java    | 20 +++++++++++++++++++
+ 4 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/service/java/com/android/server/wifi/SoftApManager.java b/service/java/com/android/server/wifi/SoftApManager.java
+index 79b0743627..4be52c0a0a 100644
+--- a/service/java/com/android/server/wifi/SoftApManager.java
++++ b/service/java/com/android/server/wifi/SoftApManager.java
+@@ -894,7 +894,9 @@ public class SoftApManager implements ActiveModeManager {
+         }
+         if (!mWifiNative.setApCountryCode(
+                 mApInterfaceName, mCountryCode.toUpperCase(Locale.ROOT))) {
+-            if (band == SoftApConfiguration.BAND_5GHZ || band == SoftApConfiguration.BAND_6GHZ) {
++            // Without a HAL the driver keeps its own country, the channels come from there.
++            if (mWifiNative.isHalSupported() && (band == SoftApConfiguration.BAND_5GHZ
++                    || band == SoftApConfiguration.BAND_6GHZ)) {
+                 // Return an error if failed to set country code when AP is configured for
+                 // 5GHz/6GHz band.
+                 Log.e(getTag(), "Failed to set country code, "
+diff --git a/service/java/com/android/server/wifi/util/ApConfigUtil.java b/service/java/com/android/server/wifi/util/ApConfigUtil.java
+index 32ec5ad996..853b26fc81 100644
+--- a/service/java/com/android/server/wifi/util/ApConfigUtil.java
++++ b/service/java/com/android/server/wifi/util/ApConfigUtil.java
+@@ -1021,8 +1021,15 @@ public class ApConfigUtil {
+             SoftApConfiguration.Builder configBuilder,
+             SoftApConfiguration config,
+             SoftApCapability capability) {
+-        /* Use default band and channel for device without HAL. */
+-        if (!wifiNative.isHalStarted()) {
++        /*
++         * Use default band and channel for device without HAL, unless 5GHz is requested and the
++         * driver reported 5GHz channels for its country.
++         */
++        if (!wifiNative.isHalStarted()
++                && ((config.getBand() & SoftApConfiguration.BAND_5GHZ) == 0
++                || TextUtils.isEmpty(countryCode)
++                || capability.getSupportedChannelList(
++                        SoftApConfiguration.BAND_5GHZ).length == 0)) {
+             configBuilder.setChannel(DEFAULT_AP_CHANNEL, DEFAULT_AP_BAND);
+             return SoftApManager.START_RESULT_SUCCESS;
+         }
+diff --git a/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java b/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java
+index b6664d9829..a281594560 100644
+--- a/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java
++++ b/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java
+@@ -862,6 +862,7 @@ public class SoftApManagerTest extends WifiBaseTest {
+                 WifiManager.IFACE_IP_MODE_TETHERED, configBuilder.build(),
+                 mTestSoftApCapability, TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST);
+ 
++        when(mWifiNative.isHalSupported()).thenReturn(true);
+         when(mWifiNative.setApCountryCode(
+                 TEST_INTERFACE_NAME, TEST_COUNTRY_CODE.toUpperCase(Locale.ROOT)))
+                 .thenReturn(false);
+@@ -898,6 +899,7 @@ public class SoftApManagerTest extends WifiBaseTest {
+                 WifiManager.IFACE_IP_MODE_TETHERED, configBuilder.build(),
+                 mTestSoftApCapability, TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST);
+ 
++        when(mWifiNative.isHalSupported()).thenReturn(true);
+         when(mWifiNative.setApCountryCode(
+                 TEST_INTERFACE_NAME, TEST_COUNTRY_CODE.toUpperCase(Locale.ROOT)))
+                 .thenReturn(false);
+diff --git a/service/tests/wifitests/src/com/android/server/wifi/util/ApConfigUtilTest.java b/service/tests/wifitests/src/com/android/server/wifi/util/ApConfigUtilTest.java
+index 2b814e799a..bed879658a 100644
+--- a/service/tests/wifitests/src/com/android/server/wifi/util/ApConfigUtilTest.java
++++ b/service/tests/wifitests/src/com/android/server/wifi/util/ApConfigUtilTest.java
+@@ -800,6 +800,8 @@ public class ApConfigUtilTest extends WifiBaseTest {
+         Builder configBuilder = new SoftApConfiguration.Builder();
+         configBuilder.setChannel(36, SoftApConfiguration.BAND_5GHZ);
+ 
++        /* The driver did not report any 5GHz channel. */
++        mCapability.setSupportedChannelList(SoftApConfiguration.BAND_5GHZ, new int[0]);
+         when(mWifiNative.isHalStarted()).thenReturn(false);
+         assertEquals(SoftApManager.START_RESULT_SUCCESS,
+                 ApConfigUtil.updateApChannelConfig(mWifiNative, mCoexManager, mResources,
+@@ -809,6 +811,24 @@ public class ApConfigUtilTest extends WifiBaseTest {
+         assertEquals(ApConfigUtil.DEFAULT_AP_CHANNEL, configBuilder.build().getChannel());
+     }
+ 
++    /**
++     * Verify a 5GHz channel of the driver is used when 5GHz is requested and HAL support is
++     * not available.
++     */
++    @Test
++    public void updateApChannelConfigWithoutHalUses5GhzOfDriver() throws Exception {
++        Builder configBuilder = new SoftApConfiguration.Builder();
++        configBuilder.setBand(SoftApConfiguration.BAND_2GHZ | SoftApConfiguration.BAND_5GHZ);
++
++        when(mWifiNative.isHalStarted()).thenReturn(false);
++        assertEquals(SoftApManager.START_RESULT_SUCCESS,
++                ApConfigUtil.updateApChannelConfig(mWifiNative, mCoexManager, mResources,
++                        TEST_COUNTRY_CODE, configBuilder, configBuilder.build(), mCapability));
++        assertEquals(SoftApConfiguration.BAND_5GHZ, configBuilder.build().getBand());
++        final int channel = configBuilder.build().getChannel();
++        assertTrue(Arrays.stream(ALLOWED_5G_CHANS).anyMatch(c -> c == channel));
++    }
++
+     /**
+      * Verify updateApChannelConfig will return an error when selecting channel
+      * for 5GHz band without country code.
+-- 
+2.47.3
+

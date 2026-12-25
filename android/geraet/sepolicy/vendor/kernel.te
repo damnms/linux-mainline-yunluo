@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Kalibrierung und Bluetooth-Adresse des Geraets, /vendor/firmware zeigt auf die Kopie in /dev/yunluo-funk
+allow kernel yunluo_funk_dev_file:dir search;
+allow kernel yunluo_funk_dev_file:file r_file_perms;
+allow kernel yunluo_funk_dev_file:system firmware_load;
+# Beim Laden der Module, wie dlkm_loader in device/mainline/common
+allow kernel yunluo_start:key search;
+
+# Regeln der Vorstufe: private/misctrl.te

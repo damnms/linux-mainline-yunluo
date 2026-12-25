@@ -1,0 +1,324 @@
+From ac7bfc64c5f4cda0f6dce8491f699e7ca6e22cc9 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 19/19] feat(softisp): reduce the noise at high gain
+
+Average neighbouring pixels whose difference is as small as the noise is.
+The limit grows with the gain. Two threads process luma and chroma, which
+takes about 6 ms for 1632x1224 on small cores.
+---
+ .../internal/software_isp/debayer_params.h    |  6 ++
+ src/ipa/simple/algorithms/adjust.cpp          | 16 ++++
+ src/libcamera/software_isp/debayer_cpu.cpp    | 61 ++++++++++++-
+ src/libcamera/software_isp/debayer_cpu.h      |  3 +
+ src/libcamera/software_isp/debayer_neon.h     | 90 ++++++++++++++++++-
+ 5 files changed, 171 insertions(+), 5 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 6c32cdf..bca5ab2 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -27,6 +27,12 @@ struct DebayerParams {
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
+ 	RGB<float> gains = RGB<float>({ 1.0, 1.0, 1.0 });
++	/*
++	 * Largest differences to smooth as noise, in steps of the 8-bit output.
++	 * Zero turns the noise reduction off.
++	 */
++	uint8_t lumaNoise = 0;
++	uint8_t chromaNoise = 0;
+ 	/* Part of the image to measure the contrast in, empty to skip it */
+ 	Rectangle focusWindow;
+ };
+diff --git a/src/ipa/simple/algorithms/adjust.cpp b/src/ipa/simple/algorithms/adjust.cpp
+index 8bf39c4..2dcffa2 100644
+--- a/src/ipa/simple/algorithms/adjust.cpp
++++ b/src/ipa/simple/algorithms/adjust.cpp
+@@ -8,6 +8,9 @@
+ 
+ #include "adjust.h"
+ 
++#include <algorithm>
++#include <cmath>
++
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/utils.h>
+ 
+@@ -22,6 +25,10 @@ namespace ipa::soft::algorithms {
+ constexpr float kDefaultContrast = 1.0f;
+ constexpr float kDefaultSaturation = 1.0f;
+ 
++/* Noise reduction for each doubling of the gain beyond 2 */
++constexpr double kLumaNoise = 1.5;
++constexpr double kChromaNoise = 4.0;
++
+ LOG_DEFINE_CATEGORY(IPASoftAdjust)
+ 
+ int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
+@@ -106,6 +113,15 @@ void Adjust::prepare(IPAContext &context,
+ 		frameContext.saturation = saturation;
+ 	}
+ 
++	/*
++	 * Smooth the noise, which grows with the gain. The eye misses fine
++	 * colours less than fine structures.
++	 */
++	const auto &agc = context.activeState.agc;
++	const double noise = std::log2(std::max(agc.again * agc.digitalGain / 2, 1.0));
++	params->lumaNoise = std::min(std::lround(kLumaNoise * noise), 32L);
++	params->chromaNoise = std::min(std::lround(kChromaNoise * noise), 32L);
++
+ 	params->gamma = 1.0 / context.activeState.knobs.gamma;
+ 	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
+ 	params->contrastExp = tan(std::clamp(contrast * M_PI_4, 0.0, M_PI_2 - 0.00001));
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 4bdd7d0..23b16d2 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -48,6 +48,7 @@ public:
+ 
+ 	void configure(unsigned int yStart, unsigned int yEnd);
+ 	void process(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void smoothPlanes(bool luma, bool chroma);
+ 
+ private:
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+@@ -57,6 +58,7 @@ private:
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void processNv12(uint32_t frame, const uint8_t *src);
+ 	void copyLine(std::vector<uint8_t> &buffer, const uint8_t *src);
++	void finish();
+ 
+ 	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
+ 	static constexpr unsigned int kMaxLineBuffers = 5;
+@@ -71,6 +73,9 @@ private:
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
+ 	/* Two lines of XRGB8888, only used for NV12 output */
+ 	std::vector<uint8_t> rgbLines_;
++#ifdef LIBCAMERA_DEBAYER_NEON
++	SmootherNeon smoother_;
++#endif
+ 	unsigned int leftPadding_;
+ 	unsigned int rightPadding_;
+ 	bool enableInputMemcpy_;
+@@ -1101,6 +1106,12 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	else
+ 		process4(frame, src, dst);
+ 
++	finish();
++}
++
++/* Tell the debayer that this thread has done its work */
++void DebayerCpuThread::finish()
++{
+ 	debayer_->workPendingMutex_.lock();
+ 	debayer_->workPending_ &= ~(1 << threadIndex_);
+ 	debayer_->workPendingMutex_.unlock();
+@@ -1440,14 +1451,21 @@ void DebayerCpu::runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	stats_->setFocusWindow(params_.focusWindow);
+ 	stats_->startFrame(frame);
+ 
+-	workPendingMutex_.lock();
+-	workPending_ = (1 << threads_.size()) - 1;
+-	workPendingMutex_.unlock();
+-
++	startThreads();
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame, src, dst);
++	waitForThreads();
++}
+ 
++void DebayerCpu::startThreads()
++{
++	MutexLocker locker(workPendingMutex_);
++	workPending_ = (1 << threads_.size()) - 1;
++}
++
++void DebayerCpu::waitForThreads()
++{
+ 	MutexLocker locker(workPendingMutex_);
+ 	workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
+ 		return workPending_ == 0;
+@@ -1496,6 +1514,39 @@ bool DebayerCpu::nv12FromBuffer(const FrameBuffer *buffer,
+ }
+ 
+ /* Scale to the size of dst, cropping src to its aspect ratio. */
++void DebayerCpuThread::smoothPlanes([[maybe_unused]] bool luma,
++				    [[maybe_unused]] bool chroma)
++{
++#ifdef LIBCAMERA_DEBAYER_NEON
++	const DebayerCpu::Nv12Image &image = debayer_->nv12Target_;
++	const DebayerParams &params = debayer_->params_;
++
++	if (luma && params.lumaNoise)
++		smoother_.smooth<1>(image.y, image.yStride, image.size.width,
++				    image.size.height, params.lumaNoise);
++	if (chroma && params.chromaNoise)
++		smoother_.smooth<2>(image.uv, image.uvStride, image.size.width,
++				    image.size.height / 2, params.chromaNoise);
++#endif
++
++	finish();
++}
++
++void DebayerCpu::reduceNoise(const DebayerParams &params)
++{
++	/* It is only fast enough with NEON. */
++	if (!useNeon_ || (!params.lumaNoise && !params.chromaNoise))
++		return;
++
++	/* One thread for each plane, as far as there are enough */
++	startThreads();
++	for (unsigned int i = 0; i < threads_.size(); i++)
++		threads_[i]->invokeMethod(&DebayerCpuThread::smoothPlanes,
++					  ConnectionTypeQueued, i == 0,
++					  i == 1 || threads_.size() == 1);
++	waitForThreads();
++}
++
+ bool DebayerCpu::scaleNv12(const Nv12Image &src, const Nv12Image &dst)
+ {
+ 	Size crop = src.size.boundedToAspectRatio(dst.size).alignedDownTo(2, 2);
+@@ -1577,6 +1628,8 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		nv12Target_ = direct >= 0 ? images[direct] : tempImage(size);
+ 		runThreads(frame, in.planes()[0].data(), nullptr);
+ 
++		reduceNoise(params);
++
+ 		for (unsigned int i = 0; i < outputs.size(); i++) {
+ 			if (outputs[i] && static_cast<int>(i) != direct)
+ 				valid &= scaleNv12(nv12Target_, images[i]);
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 0f46311..0ab396d 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -154,7 +154,10 @@ private:
+ 				   const Size &size, unsigned int defaultStride,
+ 				   Nv12Image *image);
+ 	static bool scaleNv12(const Nv12Image &src, const Nv12Image &dst);
++	void startThreads();
++	void waitForThreads();
+ 	void runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void reduceNoise(const DebayerParams &params);
+ 
+ 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
+ 	static int getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config);
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+index 5e519f1..5b910bf 100644
+--- a/src/libcamera/software_isp/debayer_neon.h
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -1,6 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ /*
+- * Debayering of unpacked 10-bit data with NEON
++ * Debayering of unpacked 10-bit data and noise reduction with NEON
+  *
+  * The colours are computed with 15 bits instead of lookup tables with 8 bits.
+  * This keeps the precision of the sensor in dark parts of the image, and makes
+@@ -16,6 +16,9 @@
+ #include <array>
+ #include <cmath>
+ #include <stdint.h>
++#include <string.h>
++#include <utility>
++#include <vector>
+ 
+ #include <arm_neon.h>
+ 
+@@ -287,6 +290,91 @@ private:
+ 	std::array<uint8_t, kSegments> slopeHigh_{};
+ };
+ 
++class SmootherNeon
++{
++public:
++	/*
++	 * Average each value with two neighbours on every side, first vertically
++	 * and then horizontally. A neighbour counts with at most the given
++	 * difference, so that edges stay. The distance of the neighbours is
++	 * step, 2 for interleaved chroma. The stride has to be a multiple of 16.
++	 */
++	template<unsigned int step>
++	void smooth(uint8_t *data, unsigned int stride, unsigned int width,
++		    unsigned int height, uint8_t limit)
++	{
++		const uint8x16_t difference = vdupq_n_u8(limit);
++		constexpr unsigned int margin = 2 * step;
++		const unsigned int aligned = (width + 15) & ~15;
++		const unsigned int length = aligned + 2 * margin;
++
++		/* The unchanged lines above, and the line being processed */
++		lines_.resize(3 * length);
++		uint8_t *far = &lines_[0];
++		uint8_t *near = &lines_[length];
++		uint8_t *temp = &lines_[2 * length];
++		memcpy(far, data, aligned);
++		memcpy(near, data, aligned);
++
++		for (unsigned int y = 0; y < height; y++) {
++			uint8_t *line = data + y * stride;
++			const uint8_t *below = y + 1 < height ? line + stride : line;
++			const uint8_t *below2 = y + 2 < height ? below + stride : below;
++
++			for (unsigned int x = 0; x < aligned; x += 16) {
++				const uint8x16_t centre = vld1q_u8(line + x);
++				vst1q_u8(temp + margin + x,
++					 average(centre, difference,
++						 vld1q_u8(far + x), vld1q_u8(near + x),
++						 vld1q_u8(below + x), vld1q_u8(below2 + x)));
++				vst1q_u8(far + x, centre);
++			}
++			std::swap(far, near);
++
++			for (unsigned int x = 0; x < margin; x++) {
++				temp[x] = temp[margin + x % step];
++				temp[margin + width + x] =
++					temp[margin + width - step + x % step];
++			}
++
++			for (unsigned int x = 0; x < aligned; x += 16) {
++				const uint8_t *t = temp + x;
++				vst1q_u8(line + x,
++					 average(vld1q_u8(t + 2 * step), difference,
++						 vld1q_u8(t), vld1q_u8(t + step),
++						 vld1q_u8(t + 3 * step),
++						 vld1q_u8(t + 4 * step)));
++			}
++		}
++	}
++
++private:
++	static inline uint8x16_t average(uint8x16_t centre, uint8x16_t difference,
++					 uint8x16_t a, uint8x16_t b,
++					 uint8x16_t c, uint8x16_t d)
++	{
++		const uint8x16_t low = vqsubq_u8(centre, difference);
++		const uint8x16_t high = vqaddq_u8(centre, difference);
++		a = vminq_u8(vmaxq_u8(a, low), high);
++		b = vminq_u8(vmaxq_u8(b, low), high);
++		c = vminq_u8(vmaxq_u8(c, low), high);
++		d = vminq_u8(vmaxq_u8(d, low), high);
++
++		uint16x8_t sumLow = vaddl_u8(vget_low_u8(a), vget_low_u8(b));
++		uint16x8_t sumHigh = vaddl_high_u8(a, b);
++		sumLow = vaddq_u16(vaddw_u8(sumLow, vget_low_u8(centre)),
++				   vaddl_u8(vget_low_u8(c), vget_low_u8(d)));
++		sumHigh = vaddq_u16(vaddw_high_u8(sumHigh, centre), vaddl_high_u8(c, d));
++
++		/* A fifth with rounding */
++		const int16x8_t fifth = vdupq_n_s16(6554);
++		return vuzp1q_u8(vreinterpretq_u8_s16(vqrdmulhq_s16(vreinterpretq_s16_u16(sumLow), fifth)),
++				 vreinterpretq_u8_s16(vqrdmulhq_s16(vreinterpretq_s16_u16(sumHigh), fifth)));
++	}
++
++	std::vector<uint8_t> lines_;
++};
++
+ } /* namespace libcamera */
+ 
+ #endif
+-- 
+2.47.3
+

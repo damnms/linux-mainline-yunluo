@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:30:47 +0100
+Subject: [PATCH 2/2] build(android): enable the h264 request api hwaccel
+
+Drop libudev-zero and the HEVC request code which needs it.
+---
+ config.h              | 4 ++--
+ config_components.h   | 3 ++-
+ libavcodec/Android.bp | 8 +-------
+ 3 files changed, 5 insertions(+), 10 deletions(-)
+
+diff --git a/config.h b/config.h
+index 3dfbb60..4ec9a25 100644
+--- a/config.h
++++ b/config.h
+@@ -636,7 +636,7 @@
+ #define CONFIG_COREIMAGE 0
+ #define CONFIG_EPOXY 0
+ #define CONFIG_ICONV 1
+-#define CONFIG_LIBUDEV 1
++#define CONFIG_LIBUDEV 0
+ #define CONFIG_LIBXCB 0
+ #define CONFIG_LIBXCB_SHM 0
+ #define CONFIG_LIBXCB_SHAPE 0
+@@ -656,7 +656,7 @@
+ #define CONFIG_LIBVPL 0
+ #define CONFIG_MMAL 0
+ #define CONFIG_OPENCL 0
+-#define CONFIG_V4L2_REQUEST 1
++#define CONFIG_V4L2_REQUEST 0
+ #define CONFIG_AMF 0
+ #define CONFIG_AUDIOTOOLBOX 0
+ #define CONFIG_CUDA 0
+diff --git a/config_components.h b/config_components.h
+index f050409..9e010cc 100644
+--- a/config_components.h
++++ b/config_components.h
+@@ -944,6 +944,7 @@
+ #define CONFIG_H264_D3D12VA_HWACCEL 0
+ #define CONFIG_H264_DXVA2_HWACCEL 0
+ #define CONFIG_H264_NVDEC_HWACCEL 0
++#define CONFIG_H264_V4L2REQUEST_HWACCEL 1
+ #define CONFIG_H264_VAAPI_HWACCEL 0
+ #define CONFIG_H264_VDPAU_HWACCEL 0
+ #define CONFIG_H264_VIDEOTOOLBOX_HWACCEL 0
+@@ -953,7 +954,7 @@
+ #define CONFIG_HEVC_D3D12VA_HWACCEL 0
+ #define CONFIG_HEVC_DXVA2_HWACCEL 0
+ #define CONFIG_HEVC_NVDEC_HWACCEL 0
+-#define CONFIG_HEVC_V4L2REQUEST_HWACCEL 1
++#define CONFIG_HEVC_V4L2REQUEST_HWACCEL 0
+ #define CONFIG_HEVC_VAAPI_HWACCEL 0
+ #define CONFIG_HEVC_VDPAU_HWACCEL 0
+ #define CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL 0
+diff --git a/libavcodec/Android.bp b/libavcodec/Android.bp
+index 3b9f272..13f4ee6 100644
+--- a/libavcodec/Android.bp
++++ b/libavcodec/Android.bp
+@@ -14,7 +14,6 @@ cc_library_shared {
+         "libavutil",
+         "libdrm",
+         "libswresample",
+-        "libudev-zero",
+         "libz",
+     ],
+     srcs: [
+@@ -947,13 +946,8 @@ cc_library_shared {
+         "v4l2_m2m.c",
+         "v4l2_m2m_dec.c",
+         "v4l2_m2m_enc.c",
+-        "v4l2_req_decode_q.c",
+-        "v4l2_req_devscan.c",
+         "v4l2_req_dmabufs.c",
+-        "v4l2_req_hevc_v4.c",
+-        "v4l2_req_media.c",
+-        "v4l2_req_pollqueue.c",
+-        "v4l2_request_hevc.c",
++        "v4l2_request_h264.c",
+         "v210dec.c",
+         "v210enc.c",
+         "v210x.c",

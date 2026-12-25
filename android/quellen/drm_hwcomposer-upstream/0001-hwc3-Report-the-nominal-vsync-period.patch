@@ -1,0 +1,61 @@
+Subject: [PATCH] hwc3: Report the nominal vsync period
+
+The panel runs at 90.36 and 60.26 Hz. Android compares refresh rates with
+limits like 90 and 60 Hz, so it took the first mode for more than 90 Hz and
+never used it.
+---
+diff --git a/drm/DrmMode.h b/drm/DrmMode.h
+index aadce6c..0d87319 100644
+--- a/drm/DrmMode.h
++++ b/drm/DrmMode.h
+@@ -18,6 +18,7 @@
+ 
+ #include <xf86drmMode.h>
+ 
++#include <cmath>
+ #include <cstdint>
+ #include <string>
+ 
+@@ -55,6 +56,20 @@ class DrmMode {
+                                 double(1 / GetVRefresh()));
+   }
+ 
++  /*
++   * The period for the framework. It compares refresh rates with limits like
++   * 60 and 90 Hz, so a mode with 90.36 Hz must not count as more than 90 Hz.
++   * SurfaceFlinger measures the real period on its own.
++   */
++  auto GetNominalVSyncPeriodNs() const {
++    static const double kNanosecondsPerSecond = 1E9;
++    const double rate = GetVRefresh();
++    const double nominal = std::round(rate);
++    return static_cast<int32_t>(
++        kNanosecondsPerSecond /
++        (rate > nominal && rate < nominal * 1.005 ? nominal : rate));
++  }
++
+   auto GetName() const {
+     return std::string(mode_.name) + "@" + std::to_string(GetVRefresh());
+   }
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index 790ed60..4958cb1 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -126,7 +126,7 @@ DisplayConfiguration HwcDisplayConfigToAidlConfiguration(
+        .width = config.mode.GetRawMode().hdisplay,
+        .height = config.mode.GetRawMode().vdisplay,
+        .configGroup = static_cast<int32_t>(config.group_id),
+-       .vsyncPeriod = config.mode.GetVSyncPeriodNs()};
++       .vsyncPeriod = config.mode.GetNominalVSyncPeriodNs()};
+ 
+ #if __ANDROID_API__ >= 36
+   aidl_configuration.hdrOutputType = OutputTypeToAidl(config.output_type);
+@@ -485,7 +485,7 @@ ndk::ScopedAStatus ComposerClient::getDisplayVsyncPeriod(
+     return ToBinderStatus(hwc3::Error::kBadConfig);
+   }
+ 
+-  *vsync_period = config->mode.GetVSyncPeriodNs();
++  *vsync_period = config->mode.GetNominalVSyncPeriodNs();
+   return ndk::ScopedAStatus::ok();
+ }
+ 

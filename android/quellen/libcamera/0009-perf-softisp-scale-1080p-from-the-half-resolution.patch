@@ -1,0 +1,104 @@
+From 2667f7807939b104b0e6c7da796e395cd355804e Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 14:50:42 +0100
+Subject: [PATCH 09/10] perf(softisp): scale 1080p from the half resolution
+
+An output larger than half the sensor size made the software ISP debayer
+all pixels and scale them down in one thread. For 1080p from 3264x2448
+this took more than half of the CPU.
+
+- Use the half resolution for outputs up to 1.2 times its size. Each of
+  its pixels has all colours, so that little sharpness is lost.
+- Read its lines in place. They are needed once and without a border.
+---
+ src/libcamera/software_isp/debayer_cpu.cpp | 30 +++++++++++++++-------
+ src/libcamera/software_isp/debayer_cpu.h   |  6 +++++
+ 2 files changed, 27 insertions(+), 9 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 5224e90..bc359b9 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1134,11 +1134,17 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 	linePointers[1] = window.y + yStart_ ? src - inputStride : src + inputStride;
+ 	linePointers[2] = src;
+ 
+-	setupInputMemcpy(linePointers);
++	/*
++	 * The half resolution reads each line once and needs no border, a copy
++	 * would only cost time.
++	 */
++	if (!half)
++		setupInputMemcpy(linePointers);
+ 
+ 	for (unsigned int y = yStart_; y < yEnd_; y += 2) {
+ 		shiftLinePointers(linePointers, src);
+-		memcpyNextLine(linePointers);
++		if (!half)
++			memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+ 
+ 		if (half)
+@@ -1150,13 +1156,14 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 		src += inputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+-		if (window.y + y + 2 < inputHeight)
+-			memcpyNextLine(linePointers);
+-		else
+-			linePointers[2] = linePointers[0];
++		if (!half) {
++			if (window.y + y + 2 < inputHeight)
++				memcpyNextLine(linePointers);
++			else
++				linePointers[2] = linePointers[0];
+ 
+-		if (!half)
+ 			debayer_->debayer1(rgb + rgbStride, linePointers);
++		}
+ 		src += inputStride;
+ 
+ 		if (half && !(y & 2))
+@@ -1452,7 +1459,12 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 	std::array<Nv12Image, kMaxOutputs> images = {};
+ 	bool valid = in.isValid();
+ 
+-	/* The cheap half resolution will do if no output is larger than that. */
++	/*
++	 * The cheap half resolution will do if no output is much larger. It has
++	 * all colours of each pixel, so that a slight upscaling costs little
++	 * sharpness.
++	 */
++	const Size maxFromHalf = upscaled(halfSize);
+ 	nv12Half_ = true;
+ 
+ 	maps.reserve(outputs.size());
+@@ -1469,7 +1481,7 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		if (!nv12FromBuffer(output, maps.back(), cfg.size, cfg.stride, &images[i]))
+ 			valid = false;
+ 
+-		if (cfg.size.width > halfSize.width || cfg.size.height > halfSize.height)
++		if (cfg.size.width > maxFromHalf.width || cfg.size.height > maxFromHalf.height)
+ 			nv12Half_ = false;
+ 	}
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index fa4dacf..a6f4135 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -129,6 +129,12 @@ private:
+ 	template<typename pixel_t, unsigned int shift, bool ccmEnabled>
+ 	void debayerHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *line1);
+ 
++	/* The largest output to scale from an image, enough for 1080p from 1632x1224 */
++	static Size upscaled(const Size &size)
++	{
++		return { size.width * 6 / 5, size.height * 6 / 5 };
++	}
++
+ 	/* An NV12 image in memory */
+ 	struct Nv12Image {
+ 		uint8_t *y;
+-- 
+2.47.3
+

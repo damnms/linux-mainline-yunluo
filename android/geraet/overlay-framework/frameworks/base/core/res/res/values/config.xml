@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- Huelle zu: Bildschirm aus. Gilt fuer neue Daten, sonst "settings put global lid_behavior 1" -->
+    <bool name="config_lidControlsSleep">true</bool>
+
+    <!-- Das Panel kann 90 und 60 Hz. Mit Androids Vorgabe bliebe es bei 60 Hz -->
+    <integer name="config_defaultRefreshRate">0</integer>
+    <integer name="config_defaultPeakRefreshRate">90</integer>
+
+    <!-- 0,1 Grad. Xiaomi und der Kernel schalten bei 60 Grad im Akku ab, Android faehrt knapp davor herunter -->
+    <integer name="config_shutdownBatteryTemperature">590</integer>
+
+    <!-- Lichtsensor bu27030, Umrechnung des Deckglases in yunluo-module.sh -->
+    <bool name="config_automatic_brightness_available">true</bool>
+
+    <!-- Xiaomis Kurve. Helligkeit: Stufen von Xiaomi * 255 / 1900 (max_brightness) -->
+    <integer-array name="config_autoBrightnessLevels">
+        <item>1</item>
+        <item>2</item>
+        <item>4</item>
+        <item>6</item>
+        <item>8</item>
+        <item>10</item>
+        <item>15</item>
+        <item>20</item>
+        <item>25</item>
+        <item>30</item>
+        <item>35</item>
+        <item>40</item>
+        <item>45</item>
+        <item>50</item>
+        <item>55</item>
+        <item>60</item>
+        <item>65</item>
+        <item>70</item>
+        <item>75</item>
+        <item>80</item>
+        <item>85</item>
+        <item>90</item>
+        <item>95</item>
+        <item>100</item>
+        <item>120</item>
+        <item>140</item>
+        <item>160</item>
+        <item>180</item>
+        <item>200</item>
+        <item>220</item>
+        <item>240</item>
+        <item>260</item>
+        <item>280</item>
+        <item>300</item>
+        <item>320</item>
+        <item>340</item>
+        <item>360</item>
+        <item>380</item>
+        <item>400</item>
+        <item>420</item>
+        <item>440</item>
+        <item>460</item>
+        <item>480</item>
+        <item>500</item>
+        <item>700</item>
+        <item>900</item>
+        <item>1100</item>
+        <item>1300</item>
+        <item>1500</item>
+        <item>1700</item>
+        <item>1900</item>
+        <item>2000</item>
+        <item>2500</item>
+        <item>3000</item>
+        <item>3500</item>
+        <item>4000</item>
+        <item>4500</item>
+        <item>5000</item>
+        <item>5500</item>
+    </integer-array>
+    <integer-array name="config_autoBrightnessLcdBacklightValues">
+        <item>3</item>
+        <item>5</item>
+        <item>10</item>
+        <item>15</item>
+        <item>18</item>
+        <item>23</item>
+        <item>33</item>
+        <item>41</item>
+        <item>43</item>
+        <item>48</item>
+        <item>51</item>
+        <item>54</item>
+        <item>54</item>
+        <item>55</item>
+        <item>55</item>
+        <item>55</item>
+        <item>55</item>
+        <item>56</item>
+        <item>56</item>
+        <item>56</item>
+        <item>56</item>
+        <item>56</item>
+        <item>57</item>
+        <item>57</item>
+        <item>57</item>
+        <item>58</item>
+        <item>59</item>
+        <item>60</item>
+        <item>61</item>
+        <item>61</item>
+        <item>63</item>
+        <item>63</item>
+        <item>64</item>
+        <item>65</item>
+        <item>66</item>
+        <item>67</item>
+        <item>68</item>
+        <item>69</item>
+        <item>70</item>
+        <item>71</item>
+        <item>72</item>
+        <item>73</item>
+        <item>74</item>
+        <item>75</item>
+        <item>76</item>
+        <item>90</item>
+        <item>105</item>
+        <item>121</item>
+        <item>138</item>
+        <item>155</item>
+        <item>172</item>
+        <item>190</item>
+        <item>215</item>
+        <item>236</item>
+        <item>255</item>
+        <item>255</item>
+        <item>255</item>
+        <item>255</item>
+        <item>255</item>
+        <item>255</item>
+    </integer-array>
+</resources>

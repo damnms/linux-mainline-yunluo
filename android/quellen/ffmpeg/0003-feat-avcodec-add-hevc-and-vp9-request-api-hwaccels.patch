@@ -1,0 +1,3300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:17:43 +0100
+Subject: [PATCH 3/4] feat(avcodec): add hevc and vp9 request api hwaccels
+
+Move the device, the buffers and the queue out of the H.264 hwaccel into
+a session of its own, and add HEVC and VP9 on top of it.
+
+- Pictures of 10 bit come as MT2110T and are copied out with 8 or 10
+  bit.
+- VP9 keeps its session when the picture gets smaller, because the
+  references stay in use. A stream that grows without a key frame goes
+  to the software decoder.
+- The size, the bit depth and the profile decide in advance whether the
+  hardware takes the stream.
+---
+ configure                            |    6 +-
+ libavcodec/Makefile                  |    5 +-
+ libavcodec/hevc/hevcdec.c            |    3 +-
+ libavcodec/hwaccels.h                |    1 +
+ libavcodec/v4l2_request_h264.c       | 1067 +----------------------
+ libavcodec/v4l2_request_h264.h       |   14 +-
+ libavcodec/v4l2_request_hevc_frame.c |  378 ++++++++
+ libavcodec/v4l2_request_session.c    | 1192 ++++++++++++++++++++++++++
+ libavcodec/v4l2_request_session.h    |   72 ++
+ libavcodec/v4l2_request_vp9.c        |  227 +++++
+ libavcodec/vp9.c                     |   20 +
+ libavcodec/vp9shared.h               |    1 +
+ 12 files changed, 1943 insertions(+), 1043 deletions(-)
+ create mode 100644 libavcodec/v4l2_request_hevc_frame.c
+ create mode 100644 libavcodec/v4l2_request_session.c
+ create mode 100644 libavcodec/v4l2_request_session.h
+ create mode 100644 libavcodec/v4l2_request_vp9.c
+
+diff --git a/configure b/configure
+index f342eb3..43ca36f 100755
+--- a/configure
++++ b/configure
+@@ -3478,7 +3478,7 @@ hevc_dxva2_hwaccel_deps="dxva2 DXVA_PicParams_HEVC"
+ hevc_dxva2_hwaccel_select="hevc_decoder"
+ hevc_nvdec_hwaccel_deps="nvdec"
+ hevc_nvdec_hwaccel_select="hevc_decoder"
+-hevc_v4l2request_hwaccel_deps="v4l2_request"
++hevc_v4l2request_hwaccel_deps="linux_videodev2_h linux_media_h pthreads"
+ hevc_v4l2request_hwaccel_select="hevc_decoder"
+ hevc_vaapi_hwaccel_deps="vaapi VAPictureParameterBufferHEVC"
+ hevc_vaapi_hwaccel_select="hevc_decoder"
+@@ -3558,6 +3558,8 @@ vp9_dxva2_hwaccel_deps="dxva2 DXVA_PicParams_VP9"
+ vp9_dxva2_hwaccel_select="vp9_decoder"
+ vp9_nvdec_hwaccel_deps="nvdec"
+ vp9_nvdec_hwaccel_select="vp9_decoder"
++vp9_v4l2request_hwaccel_deps="linux_videodev2_h linux_media_h pthreads"
++vp9_v4l2request_hwaccel_select="vp9_decoder"
+ vp9_vaapi_hwaccel_deps="vaapi VADecPictureParameterBufferVP9_bit_depth"
+ vp9_vaapi_hwaccel_select="vp9_decoder"
+ vp9_vdpau_hwaccel_deps="vdpau VdpPictureInfoVP9"
+@@ -8327,8 +8329,6 @@ enabled threads || warn \
+     "that the libraries from this build MUST NOT be used in a multi-threaded"\
+     "environment."
+ 
+-# Sub-feature of hevc_v4l2request_hwaccel - can only be set once deps are done
+-enabled hevc_v4l2request_hwaccel && disabled hevc_v4l2_request && enable v4l2_req_hevc_vx
+ 
+ case $target_os in
+ *-dos|freedos|opendos)
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+index accdf1c..3a8b47a 100644
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -1064,7 +1064,7 @@ OBJS-$(CONFIG_H264_DXVA2_HWACCEL)         += dxva2_h264.o
+ OBJS-$(CONFIG_H264_D3D12VA_HWACCEL)       += dxva2_h264.o d3d12va_h264.o
+ OBJS-$(CONFIG_H264_NVDEC_HWACCEL)         += nvdec_h264.o
+ OBJS-$(CONFIG_H264_QSV_HWACCEL)           += qsvdec.o
+-OBJS-$(CONFIG_H264_V4L2REQUEST_HWACCEL)   += v4l2_request_h264.o
++OBJS-$(CONFIG_H264_V4L2REQUEST_HWACCEL)   += v4l2_request_h264.o v4l2_request_session.o
+ OBJS-$(CONFIG_H264_VAAPI_HWACCEL)         += vaapi_h264.o
+ OBJS-$(CONFIG_H264_VDPAU_HWACCEL)         += vdpau_h264.o
+ OBJS-$(CONFIG_H264_VIDEOTOOLBOX_HWACCEL)  += videotoolbox.o
+@@ -1074,7 +1074,7 @@ OBJS-$(CONFIG_HEVC_DXVA2_HWACCEL)         += dxva2_hevc.o
+ OBJS-$(CONFIG_HEVC_D3D12VA_HWACCEL)       += dxva2_hevc.o d3d12va_hevc.o
+ OBJS-$(CONFIG_HEVC_NVDEC_HWACCEL)         += nvdec_hevc.o
+ OBJS-$(CONFIG_HEVC_QSV_HWACCEL)           += qsvdec.o
+-OBJS-$(CONFIG_HEVC_V4L2REQUEST_HWACCEL)   += v4l2_request_hevc.o v4l2_req_decode_q.o v4l2_req_hevc_v4.o
++OBJS-$(CONFIG_HEVC_V4L2REQUEST_HWACCEL)   += v4l2_request_hevc_frame.o v4l2_request_session.o
+ OBJS-$(CONFIG_V4L2_REQ_HEVC_VX)           += v4l2_req_hevc_v1.o v4l2_req_hevc_v2.o v4l2_req_hevc_v3.o
+ OBJS-$(CONFIG_HEVC_VAAPI_HWACCEL)         += vaapi_hevc.o h265_profile_level.o
+ OBJS-$(CONFIG_HEVC_VDPAU_HWACCEL)         += vdpau_hevc.o h265_profile_level.o
+@@ -1109,6 +1109,7 @@ OBJS-$(CONFIG_VP9_D3D11VA_HWACCEL)        += dxva2_vp9.o
+ OBJS-$(CONFIG_VP9_DXVA2_HWACCEL)          += dxva2_vp9.o
+ OBJS-$(CONFIG_VP9_D3D12VA_HWACCEL)        += dxva2_vp9.o d3d12va_vp9.o
+ OBJS-$(CONFIG_VP9_NVDEC_HWACCEL)          += nvdec_vp9.o
++OBJS-$(CONFIG_VP9_V4L2REQUEST_HWACCEL)    += v4l2_request_vp9.o v4l2_request_session.o
+ OBJS-$(CONFIG_VP9_VAAPI_HWACCEL)          += vaapi_vp9.o
+ OBJS-$(CONFIG_VP9_VDPAU_HWACCEL)          += vdpau_vp9.o
+ OBJS-$(CONFIG_VP9_VIDEOTOOLBOX_HWACCEL)   += videotoolbox_vp9.o
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index 8c40d42..d7adc2a 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -4323,7 +4323,8 @@ const FFCodec ff_hevc_decoder = {
+                                HWACCEL_NVDEC(hevc),
+ #endif
+ #if CONFIG_HEVC_V4L2REQUEST_HWACCEL
+-                               HWACCEL_V4L2REQUEST(hevc),
++                               /* finds and opens the device itself */
++                               HW_CONFIG_HWACCEL(0, 0, 1, DRM_PRIME, NONE, ff_hevc_v4l2request_hwaccel),
+ #endif
+ #if CONFIG_HEVC_VAAPI_HWACCEL
+                                HWACCEL_VAAPI(hevc),
+diff --git a/libavcodec/hwaccels.h b/libavcodec/hwaccels.h
+index 874378f..804279d 100644
+--- a/libavcodec/hwaccels.h
++++ b/libavcodec/hwaccels.h
+@@ -88,6 +88,7 @@ extern const struct FFHWAccel ff_vp9_d3d11va2_hwaccel;
+ extern const struct FFHWAccel ff_vp9_d3d12va_hwaccel;
+ extern const struct FFHWAccel ff_vp9_dxva2_hwaccel;
+ extern const struct FFHWAccel ff_vp9_nvdec_hwaccel;
++extern const struct FFHWAccel ff_vp9_v4l2request_hwaccel;
+ extern const struct FFHWAccel ff_vp9_vaapi_hwaccel;
+ extern const struct FFHWAccel ff_vp9_vdpau_hwaccel;
+ extern const struct FFHWAccel ff_vp9_videotoolbox_hwaccel;
+diff --git a/libavcodec/v4l2_request_h264.c b/libavcodec/v4l2_request_h264.c
+index 5da3a53..bc22b7f 100644
+--- a/libavcodec/v4l2_request_h264.c
++++ b/libavcodec/v4l2_request_h264.c
+@@ -1,9 +1,6 @@
+ /*
+  * H.264 decoding on stateless V4L2 decoders (Media Request API)
+  *
+- * Self-contained: no libudev, no libdrm, no hwcontext. Made for frame based
+- * decoders which take Annex B and write MM21 (NV12 in 16x32 tiles).
+- *
+  * The translation of the H.264 state into V4L2 controls is taken from the
+  * v4l2-request series by Jernej Skrabec, Jonas Karlman and others,
+  * https://github.com/Kwiboo/FFmpeg, branch v4l2-request-n8.1.
+@@ -25,555 +22,23 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
+-#define _GNU_SOURCE     /* O_CLOEXEC */
+-#include "config.h"
+-
+-#include <errno.h>
+-#include <fcntl.h>
+-#include <limits.h>
+-#include <poll.h>
+-#include <pthread.h>
+-#include <stdio.h>
+ #include <string.h>
+-#include <sys/ioctl.h>
+-#include <sys/mman.h>
+-#include <sys/stat.h>
+-#include <sys/sysmacros.h>
+-#include <unistd.h>
+ 
+-#include <linux/media.h>
+ #include <linux/videodev2.h>
+ 
+-#if defined(__aarch64__)
+-#include <arm_neon.h>
+-#endif
+-
+-#include "libavutil/avassert.h"
+-#include "libavutil/buffer.h"
+-#include "libavutil/error.h"
+-#include "libavutil/log.h"
+-#include "libavutil/mem.h"
+-#include "libavutil/refstruct.h"
+-
+-#include "decode.h"
+ #include "h264dec.h"
+ #include "hwaccel_internal.h"
+-#include "hwconfig.h"
+ #include "internal.h"
+-#include "v4l2_request_h264.h"
+-
+-#define NB_OUTPUT       4       /* pictures which may be under way */
+-#define MAX_CAPTURE     32      /* VIDEO_MAX_FRAME */
+-#define MAX_NODES       64
+-#define WAIT_MS         3000    /* the watchdogs of the drivers fire after 1 to 2 s */
+-#define MAX_ERRORS      3       /* in a row, then the hardware counts as broken */
+-
+-/* Older headers lack these */
+-#ifndef V4L2_MEMORY_FLAG_NON_COHERENT
+-#define V4L2_MEMORY_FLAG_NON_COHERENT (1 << 0)
+-#endif
+-#ifndef V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS
+-#define V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS (1 << 6)
+-#endif
+-
+-enum SlotState {
+-    SLOT_EMPTY,         /* nothing decoded into it since it was handed out */
+-    SLOT_QUEUED,
+-    SLOT_DONE,
+-    SLOT_ERROR,
+-};
+-
+-typedef struct Slot {
+-    struct Session *session;    /* not a reference, the AVBufferRef holds it */
+-    int      index;
+-    uint8_t *map[2];
+-    size_t   size[2];
+-    int      in_use;            /* FFmpeg or the user holds a frame */
+-    enum SlotState state;
+-    uint64_t seq;               /* of the picture in it, 0: none */
+-    uint64_t release_seq;       /* pictures up to here may still refer to it */
+-} Slot;
+-
+-typedef struct Output {
+-    uint8_t *map;
+-    size_t   size;
+-    size_t   used;
+-    int      request_fd;
+-} Output;
+-
+-typedef struct Session {
+-    pthread_mutex_t lock;
+-    int      video_fd;
+-    int      media_fd;
+-
+-    int      width, height;     /* of the CAPTURE format */
+-    int      stride[2];
+-    int      cached;            /* CPU cached CAPTURE buffers */
+-
+-    Output   out[NB_OUTPUT];
+-    int      nb_out;
+-    Slot     slot[MAX_CAPTURE];
+-    int      nb_slot;
+-
+-    /* Pictures are numbered from 1 and finish in order */
+-    uint64_t submitted;
+-    uint64_t completed;
+-    uint8_t  slot_of[NB_OUTPUT];/* picture n uses out[n % nb_out] */
+-
+-    int      errors;            /* in a row */
+-    int      failed;
+-
+-    uint8_t *strip;             /* one row of tiles in linear order */
+-    pthread_mutex_t strip_lock;
+-} Session;
++#include "v4l2_request_session.h"
+ 
+ typedef struct V4L2RequestH264 {
+-    Session *s;                 /* RefStruct */
+-    int      slices;
+-    int      skip;              /* current picture cannot be submitted */
++    V4L2RequestBase base;
+     struct v4l2_ctrl_h264_sps            sps;
+     struct v4l2_ctrl_h264_pps            pps;
+     struct v4l2_ctrl_h264_scaling_matrix scaling_matrix;
+     struct v4l2_ctrl_h264_decode_params  decode_params;
+ } V4L2RequestH264;
+ 
+-static int xioctl(int fd, unsigned long request, void *arg)
+-{
+-    int ret;
+-
+-    do {
+-        ret = ioctl(fd, request, arg);
+-    } while (ret < 0 && errno == EINTR);
+-
+-    return ret < 0 ? AVERROR(errno) : 0;
+-}
+-
+-/* ---------------- Finding the device ---------------- */
+-
+-static int has_format(int fd, uint32_t type, uint32_t pixelformat)
+-{
+-    struct v4l2_fmtdesc desc = { .type = type };
+-
+-    for (; !xioctl(fd, VIDIOC_ENUM_FMT, &desc); desc.index++)
+-        if (desc.pixelformat == pixelformat)
+-            return 1;
+-    return 0;
+-}
+-
+-static int is_decoder(int fd)
+-{
+-    struct v4l2_capability cap = { 0 };
+-    uint32_t caps;
+-
+-    if (xioctl(fd, VIDIOC_QUERYCAP, &cap) < 0)
+-        return 0;
+-    caps = cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps
+-                                                   : cap.capabilities;
+-    return (caps & V4L2_CAP_VIDEO_M2M_MPLANE) && (caps & V4L2_CAP_STREAMING) &&
+-           has_format(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+-                      V4L2_PIX_FMT_H264_SLICE) &&
+-           has_format(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+-                      V4L2_PIX_FMT_MM21);
+-}
+-
+-/* The media device which has the video node as one of its interfaces */
+-static int open_media(int video_fd)
+-{
+-    struct stat st;
+-
+-    if (fstat(video_fd, &st) < 0)
+-        return AVERROR(errno);
+-
+-    for (int i = 0; i < MAX_NODES; i++) {
+-        struct media_v2_topology topology = { 0 };
+-        struct media_v2_interface *interfaces;
+-        char path[32];
+-        int fd, found = 0;
+-
+-        snprintf(path, sizeof(path), "/dev/media%d", i);
+-        fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+-        if (fd < 0)
+-            continue;
+-
+-        if (!xioctl(fd, MEDIA_IOC_G_TOPOLOGY, &topology) &&
+-            topology.num_interfaces &&
+-            (interfaces = av_calloc(topology.num_interfaces, sizeof(*interfaces)))) {
+-            uint32_t nb = topology.num_interfaces;
+-
+-            memset(&topology, 0, sizeof(topology));
+-            topology.num_interfaces = nb;
+-            topology.ptr_interfaces = (uintptr_t)interfaces;
+-            if (!xioctl(fd, MEDIA_IOC_G_TOPOLOGY, &topology))
+-                for (uint32_t j = 0; j < FFMIN(nb, topology.num_interfaces); j++)
+-                    found |= interfaces[j].devnode.major == major(st.st_rdev) &&
+-                             interfaces[j].devnode.minor == minor(st.st_rdev);
+-            av_free(interfaces);
+-        }
+-        if (found)
+-            return fd;
+-        close(fd);
+-    }
+-
+-    return AVERROR(ENODEV);
+-}
+-
+-static int open_device(int *video_fd, int *media_fd)
+-{
+-    int ret = AVERROR(ENODEV);
+-
+-    for (int i = 0; i < MAX_NODES; i++) {
+-        char path[32];
+-        int fd;
+-
+-        snprintf(path, sizeof(path), "/dev/video%d", i);
+-        fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+-        if (fd < 0) {
+-            if (errno != ENOENT)
+-                ret = AVERROR(errno);
+-            continue;
+-        }
+-        if (is_decoder(fd)) {
+-            ret = open_media(fd);
+-            if (ret >= 0) {
+-                *video_fd = fd;
+-                *media_fd = ret;
+-                return 0;
+-            }
+-        }
+-        close(fd);
+-    }
+-
+-    return ret;
+-}
+-
+-int av_v4l2request_available(void)
+-{
+-    int video_fd, media_fd;
+-    int ret = open_device(&video_fd, &media_fd);
+-
+-    if (ret < 0) {
+-        av_log(NULL, AV_LOG_INFO, "v4l2request: no H.264 decoder: %s\n",
+-               av_err2str(ret));
+-        return 0;
+-    }
+-    close(video_fd);
+-    close(media_fd);
+-    return 1;
+-}
+-
+-/* ---------------- Buffers ---------------- */
+-
+-static int map_buffer(Session *s, uint32_t type, int index,
+-                      uint8_t **map, size_t *size, int nb_planes)
+-{
+-    struct v4l2_plane planes[VIDEO_MAX_PLANES] = { 0 };
+-    struct v4l2_buffer buf = {
+-        .type     = type,
+-        .memory   = V4L2_MEMORY_MMAP,
+-        .index    = index,
+-        .length   = nb_planes,
+-        .m.planes = planes,
+-    };
+-    int ret = xioctl(s->video_fd, VIDIOC_QUERYBUF, &buf);
+-
+-    if (ret < 0)
+-        return ret;
+-
+-    for (int i = 0; i < nb_planes; i++) {
+-        void *p = mmap(NULL, planes[i].length, PROT_READ | PROT_WRITE,
+-                       MAP_SHARED, s->video_fd, planes[i].m.mem_offset);
+-        if (p == MAP_FAILED)
+-            return AVERROR(errno);
+-        map[i]  = p;
+-        size[i] = planes[i].length;
+-    }
+-    return 0;
+-}
+-
+-static int map_slots(Session *s, int first, int count)
+-{
+-    for (int i = first; i < first + count; i++) {
+-        Slot *slot = &s->slot[i];
+-        int ret;
+-
+-        slot->session = s;
+-        slot->index   = i;
+-        s->nb_slot    = i + 1;
+-        ret = map_buffer(s, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, i,
+-                         slot->map, slot->size, 2);
+-        if (ret < 0) {
+-            s->nb_slot = i;
+-            for (int j = 0; j < 2; j++)
+-                if (slot->map[j])
+-                    munmap(slot->map[j], slot->size[j]);
+-            memset(slot, 0, sizeof(*slot));
+-            return ret;
+-        }
+-    }
+-    return 0;
+-}
+-
+-/* CPU cached buffers read much faster, but the driver has to allow them */
+-static uint32_t cache_flag(Session *s)
+-{
+-    return s->cached ? V4L2_MEMORY_FLAG_NON_COHERENT : 0;
+-}
+-
+-static int alloc_slots(Session *s, int count)
+-{
+-    struct v4l2_requestbuffers req = {
+-        .type   = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+-        .memory = V4L2_MEMORY_MMAP,
+-    };
+-    int ret;
+-
+-    /* count 0 allocates nothing and reports the capabilities */
+-    ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
+-    if (ret < 0)
+-        return ret;
+-    s->cached = !!(req.capabilities & V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS);
+-
+-    req.count = count;
+-    req.flags = cache_flag(s);
+-    ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
+-    if (ret < 0 && s->cached) {
+-        /* the queue offers the flag, but its allocator refuses it */
+-        s->cached = 0;
+-        req.count = count;
+-        req.flags = 0;
+-        ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
+-    }
+-    if (ret < 0)
+-        return ret;
+-
+-    return map_slots(s, 0, FFMIN(req.count, MAX_CAPTURE));
+-}
+-
+-static int grow_slots(Session *s)
+-{
+-    struct v4l2_create_buffers create = {
+-        .count       = 1,
+-        .memory      = V4L2_MEMORY_MMAP,
+-        .format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+-        .flags       = cache_flag(s),
+-    };
+-    int ret;
+-
+-    if (s->nb_slot >= MAX_CAPTURE)
+-        return AVERROR(ENOBUFS);
+-    ret = xioctl(s->video_fd, VIDIOC_G_FMT, &create.format);
+-    if (ret < 0)
+-        return ret;
+-    ret = xioctl(s->video_fd, VIDIOC_CREATE_BUFS, &create);
+-    if (ret < 0)
+-        return ret;
+-    if (create.count != 1 || create.index != s->nb_slot)
+-        return AVERROR(ENOBUFS);
+-    return map_slots(s, create.index, 1);
+-}
+-
+-static int alloc_outputs(Session *s)
+-{
+-    struct v4l2_requestbuffers req = {
+-        .type   = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+-        .memory = V4L2_MEMORY_MMAP,
+-        .count  = NB_OUTPUT,
+-    };
+-    int ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
+-
+-    if (ret < 0)
+-        return ret;
+-    if (!(req.capabilities & V4L2_BUF_CAP_SUPPORTS_REQUESTS))
+-        return AVERROR(ENOSYS);
+-
+-    for (int i = 0; i < FFMIN(req.count, NB_OUTPUT); i++) {
+-        Output *out = &s->out[i];
+-
+-        ret = map_buffer(s, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, i,
+-                         &out->map, &out->size, 1);
+-        if (ret < 0)
+-            return ret;
+-        ret = xioctl(s->media_fd, MEDIA_IOC_REQUEST_ALLOC, &out->request_fd);
+-        if (ret < 0) {
+-            out->request_fd = -1;
+-            return ret;
+-        }
+-        s->nb_out = i + 1;
+-    }
+-    return s->nb_out ? 0 : AVERROR(ENOMEM);
+-}
+-
+-static void session_free(AVRefStructOpaque unused, void *obj)
+-{
+-    Session *s = obj;
+-    int type;
+-
+-    if (s->video_fd >= 0) {
+-        /* Waits for the running picture */
+-        type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+-        xioctl(s->video_fd, VIDIOC_STREAMOFF, &type);
+-        type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-        xioctl(s->video_fd, VIDIOC_STREAMOFF, &type);
+-    }
+-    for (int i = 0; i < NB_OUTPUT; i++) {
+-        if (s->out[i].map)
+-            munmap(s->out[i].map, s->out[i].size);
+-        if (s->out[i].request_fd >= 0)
+-            close(s->out[i].request_fd);
+-    }
+-    for (int i = 0; i < s->nb_slot; i++)
+-        for (int j = 0; j < 2; j++)
+-            if (s->slot[i].map[j])
+-                munmap(s->slot[i].map[j], s->slot[i].size[j]);
+-    if (s->video_fd >= 0)
+-        close(s->video_fd);
+-    if (s->media_fd >= 0)
+-        close(s->media_fd);
+-    av_freep(&s->strip);
+-    pthread_mutex_destroy(&s->strip_lock);
+-    pthread_mutex_destroy(&s->lock);
+-}
+-
+-/* ---------------- Queueing, all with the lock held ---------------- */
+-
+-static void session_fail(Session *s, const char *what, int err)
+-{
+-    if (!s->failed)
+-        av_log(NULL, AV_LOG_ERROR, "v4l2request: %s: %s, giving up\n",
+-               what, av_err2str(err));
+-    s->failed = 1;
+-    /* Nobody waits for these any more */
+-    for (int i = 0; i < s->nb_slot; i++)
+-        if (s->slot[i].state == SLOT_QUEUED)
+-            s->slot[i].state = SLOT_ERROR;
+-}
+-
+-static int wait_fd(int fd, short events)
+-{
+-    struct pollfd pfd = { .fd = fd, .events = events };
+-    int ret;
+-
+-    do {
+-        ret = poll(&pfd, 1, WAIT_MS);
+-    } while (ret < 0 && errno == EINTR);
+-
+-    if (ret < 0)
+-        return AVERROR(errno);
+-    return ret ? 0 : AVERROR(ETIMEDOUT);
+-}
+-
+-static int dequeue(Session *s, uint32_t type, int nb_planes, struct v4l2_buffer *buf,
+-                   struct v4l2_plane *planes)
+-{
+-    int ret;
+-
+-    for (int i = 0; i < 2; i++) {
+-        memset(buf, 0, sizeof(*buf));
+-        memset(planes, 0, nb_planes * sizeof(*planes));
+-        buf->type     = type;
+-        buf->memory   = V4L2_MEMORY_MMAP;
+-        buf->length   = nb_planes;
+-        buf->m.planes = planes;
+-        ret = xioctl(s->video_fd, VIDIOC_DQBUF, buf);
+-        if (ret != AVERROR(EAGAIN))
+-            return ret;
+-        ret = wait_fd(s->video_fd, type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ?
+-                                   POLLIN : POLLOUT);
+-        if (ret < 0)
+-            return ret;
+-    }
+-    return AVERROR(EAGAIN);
+-}
+-
+-/* Wait for the oldest picture under way */
+-static int complete_one(Session *s)
+-{
+-    struct v4l2_plane planes[VIDEO_MAX_PLANES];
+-    struct v4l2_buffer buf;
+-    uint64_t seq = s->completed + 1;
+-    Output *out  = &s->out[seq % s->nb_out];
+-    Slot *slot   = &s->slot[s->slot_of[seq % s->nb_out]];
+-    const char *what;
+-    int ret;
+-
+-    if (s->failed)
+-        return AVERROR_EXTERNAL;
+-    av_assert0(s->completed < s->submitted);
+-
+-    what = "request";
+-    ret  = wait_fd(out->request_fd, POLLPRI);
+-    if (ret < 0)
+-        goto fail;
+-
+-    what = "dequeue picture";
+-    ret  = dequeue(s, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, 2, &buf, planes);
+-    if (ret < 0)
+-        goto fail;
+-    if (buf.index != slot->index) {
+-        ret = AVERROR_BUG;
+-        goto fail;
+-    }
+-    slot->state = buf.flags & V4L2_BUF_FLAG_ERROR ? SLOT_ERROR : SLOT_DONE;
+-
+-    what = "dequeue bitstream";
+-    ret  = dequeue(s, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, 1, &buf, planes);
+-    if (ret < 0)
+-        goto fail;
+-
+-    what = "reinit request";
+-    ret  = xioctl(out->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
+-    if (ret < 0)
+-        goto fail;
+-
+-    s->completed = seq;
+-    if (slot->state == SLOT_ERROR) {
+-        av_log(NULL, AV_LOG_WARNING, "v4l2request: picture %"PRIu64" is damaged\n", seq);
+-        if (++s->errors >= MAX_ERRORS)
+-            session_fail(s, "too many errors", AVERROR_EXTERNAL);
+-    } else {
+-        s->errors = 0;
+-    }
+-    return 0;
+-
+-fail:
+-    session_fail(s, what, ret);
+-    return ret;
+-}
+-
+-static Slot *find_slot(Session *s)
+-{
+-    for (int i = 0; i < s->nb_slot; i++) {
+-        Slot *slot = &s->slot[i];
+-
+-        /* Queueing a buffer invalidates it as a reference, even for pictures
+-         * which were submitted earlier. */
+-        if (!slot->in_use && slot->state != SLOT_QUEUED &&
+-            slot->release_seq <= s->completed)
+-            return slot;
+-    }
+-    return NULL;
+-}
+-
+-static void release_slot(void *opaque, uint8_t *data)
+-{
+-    Session *s = opaque;
+-    Slot *slot = (Slot *)data;
+-
+-    pthread_mutex_lock(&s->lock);
+-    slot->in_use      = 0;
+-    slot->release_seq = s->submitted;
+-    pthread_mutex_unlock(&s->lock);
+-    av_refstruct_unref(&s);
+-}
+-
+-/* ---------------- Controls ---------------- */
+-
+-static uint64_t slot_timestamp(const AVFrame *frame)
+-{
+-    /* The kernel sees microseconds and compares nanoseconds */
+-    return frame->data[0] ? ((const Slot *)frame->data[0])->seq * 1000 : 0;
+-}
+-
+ /* FFmpeg starts with a POC of 65536 for type 0. MT6789 only takes 18 bits,
+  * signed, so give it the values of the standard. */
+ static int picture_poc(const H264Context *h, const H264Picture *pic, int field)
+@@ -586,7 +51,7 @@ static int picture_poc(const H264Context *h, const H264Picture *pic, int field)
+ static void fill_dpb_entry(struct v4l2_h264_dpb_entry *entry, const H264Context *h,
+                            const H264Picture *pic, int long_idx)
+ {
+-    entry->reference_ts = slot_timestamp(pic->f);
++    entry->reference_ts = ff_v4l2_request_timestamp(pic->f);
+     if (pic->long_ref) {
+         entry->pic_num   = long_idx;
+         entry->frame_num = long_idx;
+@@ -754,106 +219,27 @@ static void fill_picture(V4L2RequestH264 *ctx, const H264Context *h)
+     fill_dpb(&ctx->decode_params, h);
+ }
+ 
+-/* ---------------- hwaccel ---------------- */
+-
+-static int check_size(Session *s, int width, int height)
+-{
+-    struct v4l2_frmsizeenum size = { .pixel_format = V4L2_PIX_FMT_H264_SLICE };
+-
+-    if (xioctl(s->video_fd, VIDIOC_ENUM_FRAMESIZES, &size) < 0 ||
+-        size.type == V4L2_FRMSIZE_TYPE_DISCRETE)
+-        return 0;
+-    if (width  < size.stepwise.min_width  || width  > size.stepwise.max_width ||
+-        height < size.stepwise.min_height || height > size.stepwise.max_height)
+-        return AVERROR(ENOTSUP);
+-    return 0;
+-}
+-
+-static int set_formats(Session *s, int width, int height)
+-{
+-    struct v4l2_format fmt = {
+-        .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+-        .fmt.pix_mp = {
+-            .width       = width,
+-            .height      = height,
+-            .pixelformat = V4L2_PIX_FMT_H264_SLICE,
+-            .field       = V4L2_FIELD_NONE,
+-            .num_planes  = 1,
+-        },
+-    };
+-    struct v4l2_pix_format_mplane *pix = &fmt.fmt.pix_mp;
+-    int ret = xioctl(s->video_fd, VIDIOC_S_FMT, &fmt);
+-
+-    if (ret < 0)
+-        return ret;
+-    if (pix->pixelformat != V4L2_PIX_FMT_H264_SLICE ||
+-        pix->width < width || pix->height < height)
+-        return AVERROR(ENOTSUP);
+-
+-    memset(&fmt, 0, sizeof(fmt));
+-    fmt.type         = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-    pix->width       = width;
+-    pix->height      = height;
+-    pix->pixelformat = V4L2_PIX_FMT_MM21;
+-    pix->field       = V4L2_FIELD_NONE;
+-    pix->num_planes  = 2;
+-    ret = xioctl(s->video_fd, VIDIOC_S_FMT, &fmt);
+-    if (ret < 0)
+-        return ret;
+-
+-    s->width     = pix->width;
+-    s->height    = pix->height;
+-    s->stride[0] = pix->plane_fmt[0].bytesperline;
+-    s->stride[1] = pix->plane_fmt[1].bytesperline;
+-    if (pix->pixelformat != V4L2_PIX_FMT_MM21 || pix->num_planes != 2 ||
+-        s->width < width || s->height < height || s->height % 32 ||
+-        s->stride[0] < s->width || s->stride[0] % 16 ||
+-        s->stride[1] != s->stride[0] ||
+-        pix->plane_fmt[0].sizeimage < (size_t)s->stride[0] * s->height ||
+-        pix->plane_fmt[1].sizeimage < (size_t)s->stride[0] * s->height / 2)
+-        return AVERROR(ENOTSUP);
+-    return 0;
+-}
+-
+-static int set_controls(Session *s, V4L2RequestH264 *ctx)
+-{
+-    struct v4l2_ext_control mode[] = {
+-        { .id    = V4L2_CID_STATELESS_H264_DECODE_MODE,
+-          .value = V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED },
+-        { .id    = V4L2_CID_STATELESS_H264_START_CODE,
+-          .value = V4L2_STATELESS_H264_START_CODE_ANNEX_B },
+-    };
+-    struct v4l2_ext_control sps[] = {
+-        { .id    = V4L2_CID_STATELESS_H264_SPS,
+-          .size  = sizeof(ctx->sps),
+-          .ptr   = &ctx->sps },
+-    };
+-    struct v4l2_ext_controls ctrls = {
+-        .which    = V4L2_CTRL_WHICH_CUR_VAL,
+-        .controls = mode,
+-        .count    = FF_ARRAY_ELEMS(mode),
+-    };
+-    int ret = xioctl(s->video_fd, VIDIOC_S_EXT_CTRLS, &ctrls);
+-
+-    if (ret < 0)
+-        return ret;
+-
+-    /* The driver refuses what it cannot decode */
+-    ctrls.controls = sps;
+-    ctrls.count    = 1;
+-    return xioctl(s->video_fd, VIDIOC_S_EXT_CTRLS, &ctrls);
+-}
+-
+ static int v4l2_request_h264_init(AVCodecContext *avctx)
+ {
+     const H264Context *h = avctx->priv_data;
+     V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+     const SPS *sps       = h->ps.sps;
+-    const int width      = sps->mb_width  * 16;
+-    const int height     = sps->mb_height * 16;
+-    const char *what;
+-    Session *s;
+-    int count, type, ret;
++    V4L2RequestStream stream = {
++        .name        = "H.264",
++        .pixelformat = V4L2_PIX_FMT_H264_SLICE,
++        .width       = sps->mb_width  * 16,
++        .height      = sps->mb_height * 16,
++        .depth       = 8,
++        .mode        = {
++            { .id    = V4L2_CID_STATELESS_H264_DECODE_MODE,
++              .value = V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED },
++            { .id    = V4L2_CID_STATELESS_H264_START_CODE,
++              .value = V4L2_STATELESS_H264_START_CODE_ANNEX_B },
++        },
++        .nb_mode     = 2,
++        .sps         = { .id   = V4L2_CID_STATELESS_H264_SPS,
++                         .size = sizeof(ctx->sps), .ptr = &ctx->sps },
++    };
+ 
+     if (sps->bit_depth_luma != 8 || sps->bit_depth_chroma != 8 ||
+         sps->chroma_format_idc != 1 || sps->transform_bypass) {
+@@ -865,116 +251,12 @@ static int v4l2_request_h264_init(AVCodecContext *avctx)
+         return AVERROR(ENOTSUP);
+     }
+ 
+-    s = av_refstruct_alloc_ext(sizeof(*s), 0, NULL, session_free);
+-    if (!s)
+-        return AVERROR(ENOMEM);
+-    pthread_mutex_init(&s->lock, NULL);
+-    pthread_mutex_init(&s->strip_lock, NULL);
+-    s->video_fd = s->media_fd = -1;
+-    for (int i = 0; i < NB_OUTPUT; i++)
+-        s->out[i].request_fd = -1;
+-
+-    what = "open";
+-    if ((ret = open_device(&s->video_fd, &s->media_fd)) < 0)
+-        goto fail;
+-    what = "size";
+-    if ((ret = check_size(s, width, height)) < 0)
+-        goto fail;
+-    what = "format";
+-    if ((ret = set_formats(s, width, height)) < 0)
+-        goto fail;
+-    what = "controls";
++    /* References and pictures waiting for output */
++    stream.nb_pictures = sps->ref_frame_count +
++                         (sps->bitstream_restriction_flag ? sps->num_reorder_frames
++                                                          : sps->ref_frame_count);
+     fill_sps(&ctx->sps, h);
+-    if ((ret = set_controls(s, ctx)) < 0)
+-        goto fail;
+-
+-    /* References, pictures waiting for output, pictures under way, the
+-     * current one and what the user holds. Enough from the start: MT6789
+-     * wants the same distance between Y and UV in all buffers, which is most
+-     * likely if they are allocated in one go. */
+-    count  = sps->ref_frame_count + NB_OUTPUT + 4;
+-    count += sps->bitstream_restriction_flag ? sps->num_reorder_frames
+-                                             : sps->ref_frame_count;
+-    what = "picture buffers";
+-    if ((ret = alloc_slots(s, av_clip(count, 8, MAX_CAPTURE))) < 0)
+-        goto fail;
+-    what = "bitstream buffers";
+-    if ((ret = alloc_outputs(s)) < 0)
+-        goto fail;
+-    what = "memory";
+-    if (!(s->strip = av_malloc(s->stride[0] * 32))) {
+-        ret = AVERROR(ENOMEM);
+-        goto fail;
+-    }
+-
+-    what = "streamon";
+-    type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+-    if ((ret = xioctl(s->video_fd, VIDIOC_STREAMON, &type)) < 0)
+-        goto fail;
+-    type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-    if ((ret = xioctl(s->video_fd, VIDIOC_STREAMON, &type)) < 0)
+-        goto fail;
+-
+-    av_log(avctx, AV_LOG_INFO, "v4l2request: H.264 %dx%d in hardware, "
+-           "%d pictures of %dx%d, %s\n", width, height, s->nb_slot,
+-           s->stride[0], s->height, s->cached ? "cached" : "not cached");
+-    ctx->s = s;
+-    return 0;
+-
+-fail:
+-    av_log(avctx, AV_LOG_WARNING, "v4l2request: %s: %s, H.264 %dx%d in software\n",
+-           what, av_err2str(ret), width, height);
+-    av_refstruct_unref(&s);
+-    return ret;
+-}
+-
+-static int v4l2_request_h264_uninit(AVCodecContext *avctx)
+-{
+-    V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+-
+-    av_refstruct_unref(&ctx->s);
+-    return 0;
+-}
+-
+-static int v4l2_request_h264_alloc_frame(AVCodecContext *avctx, AVFrame *frame)
+-{
+-    V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+-    Session *s = ctx->s;
+-    Slot *slot;
+-    int ret = ff_attach_decode_data(avctx, frame);
+-
+-    if (ret < 0)
+-        return ret;
+-
+-    pthread_mutex_lock(&s->lock);
+-    while (!(slot = find_slot(s)) && !s->failed && s->completed < s->submitted)
+-        complete_one(s);
+-    if (!slot && !s->failed) {
+-        ret = grow_slots(s);
+-        if (ret < 0)
+-            av_log(avctx, AV_LOG_ERROR, "v4l2request: no picture buffer left: %s\n",
+-                   av_err2str(ret));
+-        else
+-            slot = find_slot(s);
+-    }
+-    if (slot) {
+-        slot->in_use = 1;
+-        slot->state  = SLOT_EMPTY;
+-        slot->seq    = 0;
+-    }
+-    pthread_mutex_unlock(&s->lock);
+-    if (!slot)
+-        return AVERROR(ENOBUFS);
+-
+-    frame->buf[0] = av_buffer_create((uint8_t *)slot, sizeof(*slot), release_slot,
+-                                     av_refstruct_ref(s), 0);
+-    if (!frame->buf[0]) {
+-        release_slot(s, (uint8_t *)slot);
+-        return AVERROR(ENOMEM);
+-    }
+-    frame->data[0] = (uint8_t *)slot;
+-    frame->format  = AV_PIX_FMT_DRM_PRIME;
+-    return 0;
++    return ff_v4l2_request_init(avctx, &stream);
+ }
+ 
+ static int v4l2_request_h264_start_frame(AVCodecContext *avctx,
+@@ -983,63 +265,22 @@ static int v4l2_request_h264_start_frame(AVCodecContext *avctx,
+                                          av_unused uint32_t size)
+ {
+     const H264Context *h = avctx->priv_data;
+-    V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+-    Session *s = ctx->s;
+-
+-    ctx->slices = 0;
+-    ctx->skip   = h->picture_structure != PICT_FRAME;
+-
+-    pthread_mutex_lock(&s->lock);
+-    while (!s->failed && s->submitted - s->completed >= s->nb_out)
+-        complete_one(s);
+-    if (s->failed)
+-        ctx->skip = 1;
+-    else
+-        s->out[(s->submitted + 1) % s->nb_out].used = 0;
+-    pthread_mutex_unlock(&s->lock);
+ 
+-    if (!ctx->skip)
+-        fill_picture(ctx, h);
++    if (ff_v4l2_request_start(avctx, h->picture_structure != PICT_FRAME))
++        fill_picture(avctx->internal->hwaccel_priv_data, h);
+     return 0;
+ }
+ 
+ static int v4l2_request_h264_decode_slice(AVCodecContext *avctx,
+                                           const uint8_t *buffer, uint32_t size)
+ {
+-    static const uint8_t start_code[3] = { 0, 0, 1 };
+-    V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+-    Session *s  = ctx->s;
+-    Output *out = &s->out[(s->submitted + 1) % s->nb_out];
+-
+-    if (ctx->skip)
+-        return AVERROR_EXTERNAL;
+-
+-    if (ctx->slices && !(avctx->hwaccel_flags & AV_V4L2REQUEST_FLAG_MULTISLICE)) {
+-        ctx->skip = 1;
+-        pthread_mutex_lock(&s->lock);
+-        session_fail(s, "several slices per picture", AVERROR(ENOTSUP));
+-        pthread_mutex_unlock(&s->lock);
+-        return AVERROR(ENOTSUP);
+-    }
+-    if (out->used + sizeof(start_code) + size > out->size) {
+-        av_log(avctx, AV_LOG_ERROR, "v4l2request: slice of %u bytes does not fit\n", size);
+-        ctx->skip = 1;
+-        return AVERROR(ENOSPC);
+-    }
+-
+-    memcpy(out->map + out->used, start_code, sizeof(start_code));
+-    out->used += sizeof(start_code);
+-    memcpy(out->map + out->used, buffer, size);
+-    out->used += size;
+-    ctx->slices++;
+-    return 0;
++    return ff_v4l2_request_add(avctx, buffer, size, 1);
+ }
+ 
+-static int submit(Session *s, V4L2RequestH264 *ctx, Slot *slot)
++static int v4l2_request_h264_end_frame(AVCodecContext *avctx)
+ {
+-    const uint64_t seq = s->submitted + 1;
+-    const int index    = seq % s->nb_out;
+-    Output *out        = &s->out[index];
++    const H264Context *h = avctx->priv_data;
++    V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+     struct v4l2_ext_control control[] = {
+         { .id   = V4L2_CID_STATELESS_H264_SPS,
+           .ptr  = &ctx->sps,
+@@ -1054,93 +295,9 @@ static int submit(Session *s, V4L2RequestH264 *ctx, Slot *slot)
+           .ptr  = &ctx->decode_params,
+           .size = sizeof(ctx->decode_params) },
+     };
+-    struct v4l2_ext_controls ctrls = {
+-        .which      = V4L2_CTRL_WHICH_REQUEST_VAL,
+-        .request_fd = out->request_fd,
+-        .controls   = control,
+-        .count      = FF_ARRAY_ELEMS(control),
+-    };
+-    struct v4l2_plane out_plane = {
+-        .bytesused = out->used,
+-        .length    = out->size,
+-    };
+-    struct v4l2_buffer out_buf = {
+-        .type       = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+-        .memory     = V4L2_MEMORY_MMAP,
+-        .index      = index,
+-        .field      = V4L2_FIELD_NONE,
+-        .flags      = V4L2_BUF_FLAG_REQUEST_FD,
+-        .request_fd = out->request_fd,
+-        .timestamp  = { .tv_sec  = seq / 1000000, .tv_usec = seq % 1000000 },
+-        .length     = 1,
+-        .m.planes   = &out_plane,
+-    };
+-    struct v4l2_plane cap_planes[2] = {
+-        { .length = slot->size[0] },
+-        { .length = slot->size[1] },
+-    };
+-    struct v4l2_buffer cap_buf = {
+-        .type     = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+-        .memory   = V4L2_MEMORY_MMAP,
+-        .index    = slot->index,
+-        .length   = 2,
+-        .m.planes = cap_planes,
+-    };
+-    const char *what;
+-    int ret;
+-
+-    /* Decoders fetch a bit more than the payload */
+-    memset(out->map + out->used, 0, FFMIN(out->size - out->used, 64));
+ 
+-    what = "controls";
+-    if ((ret = xioctl(s->video_fd, VIDIOC_S_EXT_CTRLS, &ctrls)) < 0)
+-        goto fail;
+-    what = "queue bitstream";
+-    if ((ret = xioctl(s->video_fd, VIDIOC_QBUF, &out_buf)) < 0)
+-        goto fail;
+-    what = "queue picture";
+-    if ((ret = xioctl(s->video_fd, VIDIOC_QBUF, &cap_buf)) < 0)
+-        goto fail;
+-    what = "queue request";
+-    if ((ret = xioctl(out->request_fd, MEDIA_REQUEST_IOC_QUEUE, NULL)) < 0)
+-        goto fail;
+-
+-    slot->state       = SLOT_QUEUED;
+-    slot->seq         = seq;
+-    s->slot_of[index] = slot->index;
+-    s->submitted      = seq;
+-    return 0;
+-
+-fail:
+-    /* The queues may no longer match each other */
+-    session_fail(s, what, ret);
+-    return ret;
+-}
+-
+-static int v4l2_request_h264_end_frame(AVCodecContext *avctx)
+-{
+-    const H264Context *h = avctx->priv_data;
+-    V4L2RequestH264 *ctx = avctx->internal->hwaccel_priv_data;
+-    Session *s = ctx->s;
+-    Slot *slot = (Slot *)h->cur_pic_ptr->f->data[0];
+-    int ret;
+-
+-    if (ctx->skip || !ctx->slices || !slot || slot->session != s)
+-        return AVERROR_EXTERNAL;
+-
+-    pthread_mutex_lock(&s->lock);
+-    ret = s->failed ? AVERROR_EXTERNAL : submit(s, ctx, slot);
+-    /* The first picture tells whether the hardware works at all. Learn it
+-     * while the caller still has the packet and can start over. */
+-    if (ret >= 0 && s->submitted == 1) {
+-        ret = complete_one(s);
+-        if (ret >= 0 && slot->state == SLOT_ERROR) {
+-            session_fail(s, "first picture", AVERROR_EXTERNAL);
+-            ret = AVERROR_EXTERNAL;
+-        }
+-    }
+-    pthread_mutex_unlock(&s->lock);
+-    return ret;
++    return ff_v4l2_request_end(avctx, h->cur_pic_ptr->f, control,
++                               FF_ARRAY_ELEMS(control));
+ }
+ 
+ const FFHWAccel ff_h264_v4l2request_hwaccel = {
+@@ -1148,167 +305,11 @@ const FFHWAccel ff_h264_v4l2request_hwaccel = {
+     .p.type         = AVMEDIA_TYPE_VIDEO,
+     .p.id           = AV_CODEC_ID_H264,
+     .p.pix_fmt      = AV_PIX_FMT_DRM_PRIME,
+-    .alloc_frame    = v4l2_request_h264_alloc_frame,
++    .alloc_frame    = ff_v4l2_request_alloc_frame,
+     .start_frame    = v4l2_request_h264_start_frame,
+     .decode_slice   = v4l2_request_h264_decode_slice,
+     .end_frame      = v4l2_request_h264_end_frame,
+     .init           = v4l2_request_h264_init,
+-    .uninit         = v4l2_request_h264_uninit,
++    .uninit         = ff_v4l2_request_uninit,
+     .priv_data_size = sizeof(V4L2RequestH264),
+ };
+-
+-/* ---------------- For the application ---------------- */
+-
+-enum AVPixelFormat av_v4l2request_get_format(AVCodecContext *avctx,
+-                                             const enum AVPixelFormat *fmt)
+-{
+-    for (int i = 0; fmt[i] != AV_PIX_FMT_NONE; i++)
+-        if (avctx->codec_id == AV_CODEC_ID_H264 && fmt[i] == AV_PIX_FMT_DRM_PRIME)
+-            return fmt[i];
+-    return avcodec_default_get_format(avctx, fmt);
+-}
+-
+-enum AVV4L2RequestState av_v4l2request_state(AVCodecContext *avctx)
+-{
+-    const V4L2RequestH264 *ctx;
+-    int failed;
+-
+-    if (avctx->pix_fmt == AV_PIX_FMT_NONE)
+-        return AV_V4L2REQUEST_IDLE;
+-    if (avctx->hwaccel != &ff_h264_v4l2request_hwaccel.p)
+-        return AV_V4L2REQUEST_SOFTWARE;
+-
+-    ctx = avctx->internal->hwaccel_priv_data;
+-    pthread_mutex_lock(&ctx->s->lock);
+-    failed = ctx->s->failed;
+-    pthread_mutex_unlock(&ctx->s->lock);
+-    return failed ? AV_V4L2REQUEST_FAILED : AV_V4L2REQUEST_ACTIVE;
+-}
+-
+-int av_v4l2request_is_frame(const AVFrame *frame)
+-{
+-    return frame->format == AV_PIX_FMT_DRM_PRIME && !frame->hw_frames_ctx &&
+-           frame->buf[0] && frame->buf[0]->size == sizeof(Slot) &&
+-           frame->data[0] == frame->buf[0]->data;
+-}
+-
+-int av_v4l2request_finish(AVFrame *frame)
+-{
+-    Slot *slot;
+-    Session *s;
+-    int ret = 0;
+-
+-    if (!av_v4l2request_is_frame(frame))
+-        return AVERROR(EINVAL);
+-    slot = (Slot *)frame->data[0];
+-    s    = slot->session;
+-
+-    pthread_mutex_lock(&s->lock);
+-    while (slot->state == SLOT_QUEUED && !s->failed)
+-        complete_one(s);
+-    if (slot->state != SLOT_DONE)
+-        ret = AVERROR_EXTERNAL;
+-    pthread_mutex_unlock(&s->lock);
+-
+-    /* libavcodec already took off the right and the bottom border */
+-    frame->width  -= frame->crop_left;
+-    frame->height -= frame->crop_top;
+-    return ret;
+-}
+-
+-/* One row of 16 bytes wide tiles into linear lines. The tiles are read from
+- * front to back, that matters for uncached memory. */
+-static void detile_row(uint8_t *restrict dst, const uint8_t *restrict src,
+-                       int stride, int lines)
+-{
+-    for (int x = 0; x < stride; x += 16) {
+-        uint8_t *d = dst + x;
+-
+-#if defined(__aarch64__)
+-        for (int y = 0; y < lines; y += 4) {
+-            uint8x16x4_t v = vld1q_u8_x4(src);
+-
+-            vst1q_u8(d,              v.val[0]);
+-            vst1q_u8(d +     stride, v.val[1]);
+-            vst1q_u8(d + 2 * stride, v.val[2]);
+-            vst1q_u8(d + 3 * stride, v.val[3]);
+-            src += 64;
+-            d   += 4 * stride;
+-        }
+-#else
+-        for (int y = 0; y < lines; y++) {
+-            memcpy(d, src, 16);
+-            src += 16;
+-            d   += stride;
+-        }
+-#endif
+-    }
+-}
+-
+-static void split_uv(uint8_t *restrict u, uint8_t *restrict v,
+-                     const uint8_t *restrict uv, int width)
+-{
+-    int x = 0;
+-
+-#if defined(__aarch64__)
+-    for (; x + 16 <= width; x += 16) {
+-        uint8x16x2_t p = vld2q_u8(uv + 2 * x);
+-
+-        vst1q_u8(u + x, p.val[0]);
+-        vst1q_u8(v + x, p.val[1]);
+-    }
+-#endif
+-    for (; x < width; x++) {
+-        u[x] = uv[2 * x];
+-        v[x] = uv[2 * x + 1];
+-    }
+-}
+-
+-int av_v4l2request_copy(const AVFrame *frame, uint8_t *const dst[3],
+-                        const int linesize[3], int chroma_step)
+-{
+-    const Slot *slot;
+-    Session *s;
+-    const int left = frame->crop_left;
+-    int stride, chroma_width;
+-
+-    if (!av_v4l2request_is_frame(frame) || (chroma_step != 1 && chroma_step != 2))
+-        return AVERROR(EINVAL);
+-    slot         = (const Slot *)frame->data[0];
+-    s            = slot->session;
+-    stride       = s->stride[0];
+-    chroma_width = (frame->width + 1) >> 1;
+-    if (left + frame->width > stride || frame->crop_top + frame->height > s->height)
+-        return AVERROR(EINVAL);
+-
+-    pthread_mutex_lock(&s->strip_lock);
+-    for (int plane = 0; plane < 2; plane++) {
+-        const int tile = plane ? 16 : 32;
+-        const int top  = frame->crop_top >> plane;
+-        const int end  = top + (plane ? (frame->height + 1) >> 1 : frame->height);
+-
+-        for (int y = top; y < end;) {
+-            const int row  = y / tile;
+-            const int next = FFMIN((row + 1) * tile, end);
+-
+-            detile_row(s->strip, slot->map[plane] + (size_t)row * tile * stride,
+-                       stride, tile);
+-            for (; y < next; y++) {
+-                const uint8_t *src = s->strip + (y - row * tile) * stride;
+-                const ptrdiff_t line = y - top;
+-
+-                if (!plane)
+-                    memcpy(dst[0] + line * linesize[0], src + left, frame->width);
+-                else if (chroma_step == 2)
+-                    memcpy(dst[1] + line * linesize[1], src + (left & ~1),
+-                           2 * chroma_width);
+-                else
+-                    split_uv(dst[1] + line * linesize[1],
+-                             dst[2] + line * linesize[2],
+-                             src + (left & ~1), chroma_width);
+-            }
+-        }
+-    }
+-    pthread_mutex_unlock(&s->strip_lock);
+-    return 0;
+-}
+diff --git a/libavcodec/v4l2_request_h264.h b/libavcodec/v4l2_request_h264.h
+index f5795ce..c74991a 100644
+--- a/libavcodec/v4l2_request_h264.h
++++ b/libavcodec/v4l2_request_h264.h
+@@ -33,7 +33,7 @@ extern "C" {
+ 
+ /**
+  * Usage:
+- *   if (av_v4l2request_available()) {
++ *   if (av_v4l2request_available(avctx->codec_id)) {
+  *       avctx->get_format   = av_v4l2request_get_format;
+  *       avctx->thread_count = 1;
+  *   }
+@@ -54,8 +54,8 @@ enum AVV4L2RequestState {
+     AV_V4L2REQUEST_FAILED,    ///< hardware gave up, the decoder has to be reopened
+ };
+ 
+-/** @return 1 if a usable decoder is present, 0 otherwise */
+-int av_v4l2request_available(void);
++/** @return 1 if a usable decoder for the codec is present, 0 otherwise */
++int av_v4l2request_available(enum AVCodecID id);
+ 
+ /** AVCodecContext.get_format callback which prefers the hardware. */
+ enum AVPixelFormat av_v4l2request_get_format(AVCodecContext *avctx,
+@@ -71,14 +71,20 @@ int av_v4l2request_is_frame(const AVFrame *frame);
+  */
+ int av_v4l2request_finish(AVFrame *frame);
+ 
++/** @return bits per sample, 8 or 10 */
++int av_v4l2request_depth(const AVFrame *frame);
++
+ /**
+  * Copy the visible part of a finished frame as linear 4:2:0.
+  *
+  * @param dst         Y, U and V
+  * @param chroma_step 1: planar U and V, 2: NV12, dst[1] is the UV plane
++ * @param depth       8: one byte per sample, frames with 10 bits are rounded
++ *                    10: only for frames with 10 bits, two bytes per sample
++ *                    with the value in the lower bits like YUV420P10
+  */
+ int av_v4l2request_copy(const AVFrame *frame, uint8_t *const dst[3],
+-                        const int linesize[3], int chroma_step);
++                        const int linesize[3], int chroma_step, int depth);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/libavcodec/v4l2_request_hevc_frame.c b/libavcodec/v4l2_request_hevc_frame.c
+new file mode 100644
+index 0000000..5b29798
+--- /dev/null
++++ b/libavcodec/v4l2_request_hevc_frame.c
+@@ -0,0 +1,378 @@
++/*
++ * HEVC decoding on stateless V4L2 decoders (Media Request API)
++ *
++ * The translation of SPS, PPS and scaling lists into V4L2 controls is taken
++ * from v4l2_req_hevc_vx.c by John Cox (MIT license, see there).
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++
++#include <string.h>
++
++#include <linux/videodev2.h>
++
++#include "hevc/hevcdec.h"
++#include "hwaccel_internal.h"
++#include "internal.h"
++#include "v4l2_request_session.h"
++
++typedef struct V4L2RequestHEVC {
++    V4L2RequestBase base;
++    struct v4l2_ctrl_hevc_sps            sps;
++    struct v4l2_ctrl_hevc_pps            pps;
++    struct v4l2_ctrl_hevc_scaling_matrix scaling_matrix;
++    struct v4l2_ctrl_hevc_decode_params  decode_params;
++} V4L2RequestHEVC;
++
++static void fill_sps(struct v4l2_ctrl_hevc_sps *ctrl, const HEVCSPS *sps)
++{
++    /* ISO/IEC 23008-2, ITU-T Rec. H.265: Sequence parameter set */
++    *ctrl = (struct v4l2_ctrl_hevc_sps) {
++        .chroma_format_idc = sps->chroma_format_idc,
++        .pic_width_in_luma_samples = sps->width,
++        .pic_height_in_luma_samples = sps->height,
++        .bit_depth_luma_minus8 = sps->bit_depth - 8,
++        .bit_depth_chroma_minus8 = sps->bit_depth - 8,
++        .log2_max_pic_order_cnt_lsb_minus4 = sps->log2_max_poc_lsb - 4,
++        .sps_max_dec_pic_buffering_minus1 = sps->temporal_layer[sps->max_sub_layers - 1].max_dec_pic_buffering - 1,
++        .sps_max_num_reorder_pics = sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics,
++        .sps_max_latency_increase_plus1 = sps->temporal_layer[sps->max_sub_layers - 1].max_latency_increase + 1,
++        .log2_min_luma_coding_block_size_minus3 = sps->log2_min_cb_size - 3,
++        .log2_diff_max_min_luma_coding_block_size = sps->log2_diff_max_min_coding_block_size,
++        .log2_min_luma_transform_block_size_minus2 = sps->log2_min_tb_size - 2,
++        .log2_diff_max_min_luma_transform_block_size = sps->log2_max_trafo_size - sps->log2_min_tb_size,
++        .max_transform_hierarchy_depth_inter = sps->max_transform_hierarchy_depth_inter,
++        .max_transform_hierarchy_depth_intra = sps->max_transform_hierarchy_depth_intra,
++        .pcm_sample_bit_depth_luma_minus1 = sps->pcm.bit_depth - 1,
++        .pcm_sample_bit_depth_chroma_minus1 = sps->pcm.bit_depth_chroma - 1,
++        .log2_min_pcm_luma_coding_block_size_minus3 = sps->pcm.log2_min_pcm_cb_size - 3,
++        .log2_diff_max_min_pcm_luma_coding_block_size = sps->pcm.log2_max_pcm_cb_size - sps->pcm.log2_min_pcm_cb_size,
++        .num_short_term_ref_pic_sets = sps->nb_st_rps,
++        .num_long_term_ref_pics_sps = sps->num_long_term_ref_pics_sps,
++        .chroma_format_idc = sps->chroma_format_idc,
++        .sps_max_sub_layers_minus1 = sps->max_sub_layers - 1,
++    };
++
++    if (sps->separate_colour_plane)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SEPARATE_COLOUR_PLANE;
++
++    if (sps->scaling_list_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SCALING_LIST_ENABLED;
++
++    if (sps->amp_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_AMP_ENABLED;
++
++    if (sps->sao_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SAMPLE_ADAPTIVE_OFFSET;
++
++    if (sps->pcm_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_PCM_ENABLED;
++
++    if (sps->pcm_loop_filter_disabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_PCM_LOOP_FILTER_DISABLED;
++
++    if (sps->long_term_ref_pics_present)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_LONG_TERM_REF_PICS_PRESENT;
++
++    if (sps->temporal_mvp_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SPS_TEMPORAL_MVP_ENABLED;
++
++    if (sps->strong_intra_smoothing_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_STRONG_INTRA_SMOOTHING_ENABLED;
++}
++
++static void fill_scaling_matrix(const ScalingList * const sl,
++                                struct v4l2_ctrl_hevc_scaling_matrix * const sm)
++{
++    unsigned int i;
++
++    for (i = 0; i < 6; i++) {
++        unsigned int j;
++
++        for (j = 0; j < 16; j++)
++            sm->scaling_list_4x4[i][j] = sl->sl[0][i][j];
++        for (j = 0; j < 64; j++) {
++            sm->scaling_list_8x8[i][j]   = sl->sl[1][i][j];
++            sm->scaling_list_16x16[i][j] = sl->sl[2][i][j];
++            if (i < 2)
++                sm->scaling_list_32x32[i][j] = sl->sl[3][i * 3][j];
++        }
++        sm->scaling_list_dc_coef_16x16[i] = sl->sl_dc[0][i];
++        if (i < 2)
++            sm->scaling_list_dc_coef_32x32[i] = sl->sl_dc[1][i * 3];
++    }
++}
++
++static void fill_pps(struct v4l2_ctrl_hevc_pps *ctrl, const HEVCPPS *pps)
++{
++    uint64_t flags = 0;
++
++    if (pps->dependent_slice_segments_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_DEPENDENT_SLICE_SEGMENT_ENABLED;
++
++    if (pps->output_flag_present_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_OUTPUT_FLAG_PRESENT;
++
++    if (pps->sign_data_hiding_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_SIGN_DATA_HIDING_ENABLED;
++
++    if (pps->cabac_init_present_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_CABAC_INIT_PRESENT;
++
++    if (pps->constrained_intra_pred_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_CONSTRAINED_INTRA_PRED;
++
++    if (pps->transform_skip_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_TRANSFORM_SKIP_ENABLED;
++
++    if (pps->cu_qp_delta_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_CU_QP_DELTA_ENABLED;
++
++    if (pps->pic_slice_level_chroma_qp_offsets_present_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_PPS_SLICE_CHROMA_QP_OFFSETS_PRESENT;
++
++    if (pps->weighted_pred_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_WEIGHTED_PRED;
++
++    if (pps->weighted_bipred_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_WEIGHTED_BIPRED;
++
++    if (pps->transquant_bypass_enable_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_TRANSQUANT_BYPASS_ENABLED;
++
++    if (pps->tiles_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_TILES_ENABLED;
++
++    if (pps->entropy_coding_sync_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_ENTROPY_CODING_SYNC_ENABLED;
++
++    if (pps->loop_filter_across_tiles_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_LOOP_FILTER_ACROSS_TILES_ENABLED;
++
++    if (pps->seq_loop_filter_across_slices_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_PPS_LOOP_FILTER_ACROSS_SLICES_ENABLED;
++
++    if (pps->deblocking_filter_override_enabled_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_DEBLOCKING_FILTER_OVERRIDE_ENABLED;
++
++    if (pps->deblocking_filter_control_present_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT;
++
++    if (pps->disable_dbf)
++        flags |= V4L2_HEVC_PPS_FLAG_PPS_DISABLE_DEBLOCKING_FILTER;
++
++    if (pps->lists_modification_present_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_LISTS_MODIFICATION_PRESENT;
++
++    if (pps->slice_header_extension_present_flag)
++        flags |= V4L2_HEVC_PPS_FLAG_SLICE_SEGMENT_HEADER_EXTENSION_PRESENT;
++
++    /* ISO/IEC 23008-2, ITU-T Rec. H.265: Picture parameter set */
++    *ctrl = (struct v4l2_ctrl_hevc_pps) {
++        .num_extra_slice_header_bits = pps->num_extra_slice_header_bits,
++        .num_ref_idx_l0_default_active_minus1 = pps->num_ref_idx_l0_default_active - 1,
++        .num_ref_idx_l1_default_active_minus1 = pps->num_ref_idx_l1_default_active - 1,
++        .init_qp_minus26 = pps->pic_init_qp_minus26,
++        .diff_cu_qp_delta_depth = pps->diff_cu_qp_delta_depth,
++        .pps_cb_qp_offset = pps->cb_qp_offset,
++        .pps_cr_qp_offset = pps->cr_qp_offset,
++        .pps_beta_offset_div2 = pps->beta_offset / 2,
++        .pps_tc_offset_div2 = pps->tc_offset / 2,
++        .log2_parallel_merge_level_minus2 = pps->log2_parallel_merge_level - 2,
++        .flags = flags
++    };
++
++
++    if (pps->tiles_enabled_flag) {
++        ctrl->num_tile_columns_minus1 = pps->num_tile_columns - 1;
++        ctrl->num_tile_rows_minus1 = pps->num_tile_rows - 1;
++
++        for (int i = 0; i < pps->num_tile_columns; i++)
++            ctrl->column_width_minus1[i] = pps->column_width[i] - 1;
++
++        for (int i = 0; i < pps->num_tile_rows; i++)
++            ctrl->row_height_minus1[i] = pps->row_height[i] - 1;
++    }
++}
++
++/* Index into the DPB of the controls, which has all pictures still in use */
++static int fill_refs(uint8_t *index, const RefPicList *list,
++                     const struct v4l2_ctrl_hevc_decode_params *dec)
++{
++    int n = FFMIN(list->nb_refs, V4L2_HEVC_DPB_ENTRIES_NUM_MAX);
++
++    for (int i = 0; i < n; i++) {
++        const HEVCFrame *ref = list->ref[i];
++        uint64_t timestamp   = ref ? ff_v4l2_request_timestamp(ref->f) : 0;
++
++        index[i] = 0xff;
++        for (int j = 0; timestamp && j < dec->num_active_dpb_entries; j++)
++            if (dec->dpb[j].timestamp == timestamp)
++                index[i] = j;
++    }
++    return n;
++}
++
++static void fill_decode_params(struct v4l2_ctrl_hevc_decode_params *dec,
++                               const HEVCContext *h)
++{
++    const HEVCLayerContext *layer = &h->layers[h->cur_layer];
++    const ShortTermRPS *rps       = h->sh.short_term_rps;
++    int n = 0;
++
++    *dec = (struct v4l2_ctrl_hevc_decode_params) {
++        .pic_order_cnt_val           = h->poc,
++        .short_term_ref_pic_set_size = h->sh.short_term_ref_pic_set_sps_flag ? 0 :
++                                       h->sh.short_term_ref_pic_set_size,
++        .long_term_ref_pic_set_size  = h->sh.long_term_ref_pic_set_size,
++    };
++    if (rps && !h->sh.short_term_ref_pic_set_sps_flag)
++        dec->num_delta_pocs_of_ref_rps_idx = rps->rps_idx_num_delta_pocs;
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(layer->DPB); i++) {
++        const HEVCFrame *frame = &layer->DPB[i];
++
++        if (frame == h->cur_frame || n >= V4L2_HEVC_DPB_ENTRIES_NUM_MAX ||
++            !(frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF)))
++            continue;
++        dec->dpb[n++] = (struct v4l2_hevc_dpb_entry) {
++            .timestamp         = ff_v4l2_request_timestamp(frame->f),
++            .flags             = frame->flags & HEVC_FRAME_FLAG_LONG_REF ?
++                                 V4L2_HEVC_DPB_ENTRY_LONG_TERM_REFERENCE : 0,
++            .pic_order_cnt_val = frame->poc,
++        };
++    }
++    dec->num_active_dpb_entries = n;
++
++    dec->num_poc_st_curr_before = fill_refs(dec->poc_st_curr_before,
++                                            &h->rps[ST_CURR_BEF], dec);
++    dec->num_poc_st_curr_after  = fill_refs(dec->poc_st_curr_after,
++                                            &h->rps[ST_CURR_AFT], dec);
++    dec->num_poc_lt_curr        = fill_refs(dec->poc_lt_curr, &h->rps[LT_CURR], dec);
++
++    if (IS_IRAP(h))
++        dec->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_IRAP_PIC;
++    if (IS_IDR(h))
++        dec->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_IDR_PIC;
++    if (h->sh.no_output_of_prior_pics_flag)
++        dec->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_NO_OUTPUT_OF_PRIOR;
++}
++
++static int v4l2_request_hevc_init(AVCodecContext *avctx)
++{
++    const HEVCContext *h = avctx->priv_data;
++    V4L2RequestHEVC *ctx = avctx->internal->hwaccel_priv_data;
++    const HEVCSPS *sps   = h->pps ? h->pps->sps : NULL;
++    V4L2RequestStream stream;
++
++    if (!sps)
++        return AVERROR_BUG;
++    if ((sps->bit_depth != 8 && sps->bit_depth != 10) ||
++        sps->bit_depth_chroma != sps->bit_depth || sps->chroma_format_idc != 1) {
++        av_log(avctx, AV_LOG_INFO, "v4l2request: only 4:2:0 with 8 or 10 bit\n");
++        return AVERROR(ENOTSUP);
++    }
++
++    stream = (V4L2RequestStream) {
++        .name        = "HEVC",
++        .pixelformat = V4L2_PIX_FMT_HEVC_SLICE,
++        .width       = sps->width,
++        .height      = sps->height,
++        .depth       = sps->bit_depth,
++        /* the DPB has the pictures waiting for output as well */
++        .nb_pictures = sps->temporal_layer[sps->max_sub_layers - 1].max_dec_pic_buffering,
++        .mode        = {
++            { .id    = V4L2_CID_STATELESS_HEVC_DECODE_MODE,
++              .value = V4L2_STATELESS_HEVC_DECODE_MODE_FRAME_BASED },
++            { .id    = V4L2_CID_STATELESS_HEVC_START_CODE,
++              .value = V4L2_STATELESS_HEVC_START_CODE_ANNEX_B },
++        },
++        .nb_mode     = 2,
++        .sps         = { .id   = V4L2_CID_STATELESS_HEVC_SPS,
++                         .size = sizeof(ctx->sps), .ptr = &ctx->sps },
++    };
++    fill_sps(&ctx->sps, sps);
++    return ff_v4l2_request_init(avctx, &stream);
++}
++
++static int v4l2_request_hevc_start_frame(AVCodecContext *avctx,
++                                         av_unused const AVBufferRef *buf_ref,
++                                         av_unused const uint8_t *buffer,
++                                         av_unused uint32_t size)
++{
++    const HEVCContext *h = avctx->priv_data;
++    V4L2RequestHEVC *ctx = avctx->internal->hwaccel_priv_data;
++    const HEVCPPS *pps   = h->pps;
++    const HEVCSPS *sps   = pps->sps;
++
++    if (!ff_v4l2_request_start(avctx, 0))
++        return 0;
++
++    fill_sps(&ctx->sps, sps);
++    fill_pps(&ctx->pps, pps);
++    memset(&ctx->scaling_matrix, 0, sizeof(ctx->scaling_matrix));
++    if (sps->scaling_list_enabled)
++        fill_scaling_matrix(pps->scaling_list_data_present_flag ?
++                            &pps->scaling_list : &sps->scaling_list,
++                            &ctx->scaling_matrix);
++    fill_decode_params(&ctx->decode_params, h);
++    return 0;
++}
++
++static int v4l2_request_hevc_decode_slice(AVCodecContext *avctx,
++                                          const uint8_t *buffer, uint32_t size)
++{
++    return ff_v4l2_request_add(avctx, buffer, size, 1);
++}
++
++static int v4l2_request_hevc_end_frame(AVCodecContext *avctx)
++{
++    const HEVCContext *h = avctx->priv_data;
++    V4L2RequestHEVC *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_ext_control control[] = {
++        { .id   = V4L2_CID_STATELESS_HEVC_SPS,
++          .ptr  = &ctx->sps,
++          .size = sizeof(ctx->sps) },
++        { .id   = V4L2_CID_STATELESS_HEVC_PPS,
++          .ptr  = &ctx->pps,
++          .size = sizeof(ctx->pps) },
++        { .id   = V4L2_CID_STATELESS_HEVC_SCALING_MATRIX,
++          .ptr  = &ctx->scaling_matrix,
++          .size = sizeof(ctx->scaling_matrix) },
++        { .id   = V4L2_CID_STATELESS_HEVC_DECODE_PARAMS,
++          .ptr  = &ctx->decode_params,
++          .size = sizeof(ctx->decode_params) },
++    };
++
++    return ff_v4l2_request_end(avctx, h->cur_frame->f, control,
++                               FF_ARRAY_ELEMS(control));
++}
++
++const FFHWAccel ff_hevc_v4l2request_hwaccel = {
++    .p.name         = "hevc_v4l2request",
++    .p.type         = AVMEDIA_TYPE_VIDEO,
++    .p.id           = AV_CODEC_ID_HEVC,
++    .p.pix_fmt      = AV_PIX_FMT_DRM_PRIME,
++    .alloc_frame    = ff_v4l2_request_alloc_frame,
++    .start_frame    = v4l2_request_hevc_start_frame,
++    .decode_slice   = v4l2_request_hevc_decode_slice,
++    .end_frame      = v4l2_request_hevc_end_frame,
++    .init           = v4l2_request_hevc_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestHEVC),
++};
+diff --git a/libavcodec/v4l2_request_session.c b/libavcodec/v4l2_request_session.c
+new file mode 100644
+index 0000000..a649f71
+--- /dev/null
++++ b/libavcodec/v4l2_request_session.c
+@@ -0,0 +1,1192 @@
++/*
++ * Decoding on stateless V4L2 decoders (Media Request API), common parts
++ *
++ * Self-contained: no libudev, no libdrm, no hwcontext. Made for frame based
++ * decoders which write MM21 (NV12 in 16x32 tiles) or MT2110T (the same with
++ * 10 bits).
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#define _GNU_SOURCE     /* O_CLOEXEC */
++#include "config.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <poll.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <unistd.h>
++
++#include <linux/media.h>
++#include <linux/videodev2.h>
++
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++
++#include "libavutil/avassert.h"
++#include "libavutil/buffer.h"
++#include "libavutil/error.h"
++#include "libavutil/log.h"
++#include "libavutil/mem.h"
++#include "libavutil/refstruct.h"
++
++#include "decode.h"
++#include "hwaccel_internal.h"
++#include "internal.h"
++#include "v4l2_request_session.h"
++
++#ifndef V4L2_PIX_FMT_MT2110T
++#define V4L2_PIX_FMT_MT2110T v4l2_fourcc('M', 'T', '2', 'T')
++#endif
++
++#define NB_OUTPUT       4       /* pictures which may be under way */
++#define MAX_CAPTURE     31      /* MT6789 numbers the pictures of HEVC with 5 bits */
++#define MAX_NODES       64
++#define WAIT_MS         3000    /* the watchdogs of the drivers fire after 1 to 2 s */
++#define MAX_ERRORS      3       /* in a row, then the hardware counts as broken */
++
++/* Older headers lack these */
++#ifndef V4L2_MEMORY_FLAG_NON_COHERENT
++#define V4L2_MEMORY_FLAG_NON_COHERENT (1 << 0)
++#endif
++#ifndef V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS
++#define V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS (1 << 6)
++#endif
++
++enum SlotState {
++    SLOT_EMPTY,         /* nothing decoded into it since it was handed out */
++    SLOT_QUEUED,
++    SLOT_DONE,
++    SLOT_ERROR,
++};
++
++typedef struct Slot {
++    struct V4L2RequestSession *session;    /* not a reference, the AVBufferRef holds it */
++    int      index;
++    uint8_t *map[2];
++    size_t   size[2];
++    int      in_use;            /* FFmpeg or the user holds a frame */
++    enum SlotState state;
++    uint64_t seq;               /* of the picture in it, 0: none */
++    uint64_t release_seq;       /* pictures up to here may still refer to it */
++} Slot;
++
++typedef struct Output {
++    uint8_t *map;
++    size_t   size;
++    size_t   used;
++    int      request_fd;
++} Output;
++
++struct V4L2RequestSession {
++    pthread_mutex_t lock;
++    int      video_fd;
++    int      media_fd;
++
++    uint32_t pixelformat;       /* of the bitstream */
++    int      depth;
++    int      width, height;     /* of the CAPTURE format */
++    int      stride[2];
++    int      cached;            /* CPU cached CAPTURE buffers */
++
++    Output   out[NB_OUTPUT];
++    int      nb_out;
++    Slot     slot[MAX_CAPTURE];
++    int      nb_slot;
++
++    /* Pictures are numbered from 1 and finish in order */
++    uint64_t submitted;
++    uint64_t completed;
++    uint8_t  slot_of[NB_OUTPUT];/* picture n uses out[n % nb_out] */
++
++    int      errors;            /* in a row */
++    int      failed;
++
++    uint8_t *strip;             /* one row of tiles in linear order, and a line */
++    pthread_mutex_t strip_lock;
++};
++
++static int xioctl(int fd, unsigned long request, void *arg)
++{
++    int ret;
++
++    do {
++        ret = ioctl(fd, request, arg);
++    } while (ret < 0 && errno == EINTR);
++
++    return ret < 0 ? AVERROR(errno) : 0;
++}
++
++/* ---------------- Finding the device ---------------- */
++
++static int has_format(int fd, uint32_t type, uint32_t pixelformat)
++{
++    struct v4l2_fmtdesc desc = { .type = type };
++
++    for (; !xioctl(fd, VIDIOC_ENUM_FMT, &desc); desc.index++)
++        if (desc.pixelformat == pixelformat)
++            return 1;
++    return 0;
++}
++
++static int is_decoder(int fd, uint32_t pixelformat)
++{
++    struct v4l2_capability cap = { 0 };
++    uint32_t caps;
++
++    if (xioctl(fd, VIDIOC_QUERYCAP, &cap) < 0)
++        return 0;
++    caps = cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps
++                                                   : cap.capabilities;
++    return (caps & V4L2_CAP_VIDEO_M2M_MPLANE) && (caps & V4L2_CAP_STREAMING) &&
++           has_format(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, pixelformat) &&
++           has_format(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++                      V4L2_PIX_FMT_MM21);
++}
++
++/* The media device which has the video node as one of its interfaces */
++static int open_media(int video_fd)
++{
++    struct stat st;
++
++    if (fstat(video_fd, &st) < 0)
++        return AVERROR(errno);
++
++    for (int i = 0; i < MAX_NODES; i++) {
++        struct media_v2_topology topology = { 0 };
++        struct media_v2_interface *interfaces;
++        char path[32];
++        int fd, found = 0;
++
++        snprintf(path, sizeof(path), "/dev/media%d", i);
++        fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0)
++            continue;
++
++        if (!xioctl(fd, MEDIA_IOC_G_TOPOLOGY, &topology) &&
++            topology.num_interfaces &&
++            (interfaces = av_calloc(topology.num_interfaces, sizeof(*interfaces)))) {
++            uint32_t nb = topology.num_interfaces;
++
++            memset(&topology, 0, sizeof(topology));
++            topology.num_interfaces = nb;
++            topology.ptr_interfaces = (uintptr_t)interfaces;
++            if (!xioctl(fd, MEDIA_IOC_G_TOPOLOGY, &topology))
++                for (uint32_t j = 0; j < FFMIN(nb, topology.num_interfaces); j++)
++                    found |= interfaces[j].devnode.major == major(st.st_rdev) &&
++                             interfaces[j].devnode.minor == minor(st.st_rdev);
++            av_free(interfaces);
++        }
++        if (found)
++            return fd;
++        close(fd);
++    }
++
++    return AVERROR(ENODEV);
++}
++
++static int open_device(uint32_t pixelformat, int *video_fd, int *media_fd)
++{
++    int ret = AVERROR(ENODEV);
++
++    for (int i = 0; i < MAX_NODES; i++) {
++        char path[32];
++        int fd;
++
++        snprintf(path, sizeof(path), "/dev/video%d", i);
++        fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0) {
++            if (errno != ENOENT)
++                ret = AVERROR(errno);
++            continue;
++        }
++        if (is_decoder(fd, pixelformat)) {
++            ret = open_media(fd);
++            if (ret >= 0) {
++                *video_fd = fd;
++                *media_fd = ret;
++                return 0;
++            }
++        }
++        close(fd);
++    }
++
++    return ret;
++}
++
++static uint32_t pixelformat_of(enum AVCodecID id)
++{
++    switch (id) {
++    case AV_CODEC_ID_H264: return V4L2_PIX_FMT_H264_SLICE;
++    case AV_CODEC_ID_HEVC: return V4L2_PIX_FMT_HEVC_SLICE;
++    case AV_CODEC_ID_VP9:  return V4L2_PIX_FMT_VP9_FRAME;
++    default:               return 0;
++    }
++}
++
++int av_v4l2request_available(enum AVCodecID id)
++{
++    const uint32_t pixelformat = pixelformat_of(id);
++    int video_fd, media_fd, ret;
++
++    if (!pixelformat)
++        return 0;
++    ret = open_device(pixelformat, &video_fd, &media_fd);
++    if (ret < 0) {
++        av_log(NULL, AV_LOG_INFO, "v4l2request: no %s decoder: %s\n",
++               avcodec_get_name(id), av_err2str(ret));
++        return 0;
++    }
++    close(video_fd);
++    close(media_fd);
++    return 1;
++}
++
++/* ---------------- Buffers ---------------- */
++
++static int map_buffer(V4L2RequestSession *s, uint32_t type, int index,
++                      uint8_t **map, size_t *size, int nb_planes)
++{
++    struct v4l2_plane planes[VIDEO_MAX_PLANES] = { 0 };
++    struct v4l2_buffer buf = {
++        .type     = type,
++        .memory   = V4L2_MEMORY_MMAP,
++        .index    = index,
++        .length   = nb_planes,
++        .m.planes = planes,
++    };
++    int ret = xioctl(s->video_fd, VIDIOC_QUERYBUF, &buf);
++
++    if (ret < 0)
++        return ret;
++
++    for (int i = 0; i < nb_planes; i++) {
++        void *p = mmap(NULL, planes[i].length, PROT_READ | PROT_WRITE,
++                       MAP_SHARED, s->video_fd, planes[i].m.mem_offset);
++        if (p == MAP_FAILED)
++            return AVERROR(errno);
++        map[i]  = p;
++        size[i] = planes[i].length;
++    }
++    return 0;
++}
++
++static int map_slots(V4L2RequestSession *s, int first, int count)
++{
++    for (int i = first; i < first + count; i++) {
++        Slot *slot = &s->slot[i];
++        int ret;
++
++        slot->session = s;
++        slot->index   = i;
++        s->nb_slot    = i + 1;
++        ret = map_buffer(s, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, i,
++                         slot->map, slot->size, 2);
++        if (ret < 0) {
++            s->nb_slot = i;
++            for (int j = 0; j < 2; j++)
++                if (slot->map[j])
++                    munmap(slot->map[j], slot->size[j]);
++            memset(slot, 0, sizeof(*slot));
++            return ret;
++        }
++    }
++    return 0;
++}
++
++/* CPU cached buffers read much faster, but the driver has to allow them */
++static uint32_t cache_flag(V4L2RequestSession *s)
++{
++    return s->cached ? V4L2_MEMORY_FLAG_NON_COHERENT : 0;
++}
++
++static int alloc_slots(V4L2RequestSession *s, int count)
++{
++    struct v4l2_requestbuffers req = {
++        .type   = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++        .memory = V4L2_MEMORY_MMAP,
++    };
++    int ret;
++
++    /* count 0 allocates nothing and reports the capabilities */
++    ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
++    if (ret < 0)
++        return ret;
++    s->cached = !!(req.capabilities & V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS);
++
++    req.count = count;
++    req.flags = cache_flag(s);
++    ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
++    if (ret < 0 && s->cached) {
++        /* the queue offers the flag, but its allocator refuses it */
++        s->cached = 0;
++        req.count = count;
++        req.flags = 0;
++        ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
++    }
++    if (ret < 0)
++        return ret;
++
++    return map_slots(s, 0, FFMIN(req.count, MAX_CAPTURE));
++}
++
++static int grow_slots(V4L2RequestSession *s)
++{
++    struct v4l2_create_buffers create = {
++        .count       = 1,
++        .memory      = V4L2_MEMORY_MMAP,
++        .format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++        .flags       = cache_flag(s),
++    };
++    int ret;
++
++    if (s->nb_slot >= MAX_CAPTURE)
++        return AVERROR(ENOBUFS);
++    ret = xioctl(s->video_fd, VIDIOC_G_FMT, &create.format);
++    if (ret < 0)
++        return ret;
++    ret = xioctl(s->video_fd, VIDIOC_CREATE_BUFS, &create);
++    if (ret < 0)
++        return ret;
++    if (create.count != 1 || create.index != s->nb_slot)
++        return AVERROR(ENOBUFS);
++    return map_slots(s, create.index, 1);
++}
++
++static int alloc_outputs(V4L2RequestSession *s)
++{
++    struct v4l2_requestbuffers req = {
++        .type   = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
++        .memory = V4L2_MEMORY_MMAP,
++        .count  = NB_OUTPUT,
++    };
++    int ret = xioctl(s->video_fd, VIDIOC_REQBUFS, &req);
++
++    if (ret < 0)
++        return ret;
++    if (!(req.capabilities & V4L2_BUF_CAP_SUPPORTS_REQUESTS))
++        return AVERROR(ENOSYS);
++
++    for (int i = 0; i < FFMIN(req.count, NB_OUTPUT); i++) {
++        Output *out = &s->out[i];
++
++        ret = map_buffer(s, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, i,
++                         &out->map, &out->size, 1);
++        if (ret < 0)
++            return ret;
++        ret = xioctl(s->media_fd, MEDIA_IOC_REQUEST_ALLOC, &out->request_fd);
++        if (ret < 0) {
++            out->request_fd = -1;
++            return ret;
++        }
++        s->nb_out = i + 1;
++    }
++    return s->nb_out ? 0 : AVERROR(ENOMEM);
++}
++
++static void session_free(AVRefStructOpaque unused, void *obj)
++{
++    V4L2RequestSession *s = obj;
++    int type;
++
++    if (s->video_fd >= 0) {
++        /* Waits for the running picture */
++        type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++        xioctl(s->video_fd, VIDIOC_STREAMOFF, &type);
++        type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++        xioctl(s->video_fd, VIDIOC_STREAMOFF, &type);
++    }
++    for (int i = 0; i < NB_OUTPUT; i++) {
++        if (s->out[i].map)
++            munmap(s->out[i].map, s->out[i].size);
++        if (s->out[i].request_fd >= 0)
++            close(s->out[i].request_fd);
++    }
++    for (int i = 0; i < s->nb_slot; i++)
++        for (int j = 0; j < 2; j++)
++            if (s->slot[i].map[j])
++                munmap(s->slot[i].map[j], s->slot[i].size[j]);
++    if (s->video_fd >= 0)
++        close(s->video_fd);
++    if (s->media_fd >= 0)
++        close(s->media_fd);
++    av_freep(&s->strip);
++    pthread_mutex_destroy(&s->strip_lock);
++    pthread_mutex_destroy(&s->lock);
++}
++
++/* ---------------- Queueing, all with the lock held ---------------- */
++
++static void session_fail(V4L2RequestSession *s, const char *what, int err)
++{
++    if (!s->failed)
++        av_log(NULL, AV_LOG_ERROR, "v4l2request: %s: %s, giving up\n",
++               what, av_err2str(err));
++    s->failed = 1;
++    /* Nobody waits for these any more */
++    for (int i = 0; i < s->nb_slot; i++)
++        if (s->slot[i].state == SLOT_QUEUED)
++            s->slot[i].state = SLOT_ERROR;
++}
++
++static int wait_fd(int fd, short events)
++{
++    struct pollfd pfd = { .fd = fd, .events = events };
++    int ret;
++
++    do {
++        ret = poll(&pfd, 1, WAIT_MS);
++    } while (ret < 0 && errno == EINTR);
++
++    if (ret < 0)
++        return AVERROR(errno);
++    return ret ? 0 : AVERROR(ETIMEDOUT);
++}
++
++static int dequeue(V4L2RequestSession *s, uint32_t type, int nb_planes, struct v4l2_buffer *buf,
++                   struct v4l2_plane *planes)
++{
++    int ret;
++
++    for (int i = 0; i < 2; i++) {
++        memset(buf, 0, sizeof(*buf));
++        memset(planes, 0, nb_planes * sizeof(*planes));
++        buf->type     = type;
++        buf->memory   = V4L2_MEMORY_MMAP;
++        buf->length   = nb_planes;
++        buf->m.planes = planes;
++        ret = xioctl(s->video_fd, VIDIOC_DQBUF, buf);
++        if (ret != AVERROR(EAGAIN))
++            return ret;
++        ret = wait_fd(s->video_fd, type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ?
++                                   POLLIN : POLLOUT);
++        if (ret < 0)
++            return ret;
++    }
++    return AVERROR(EAGAIN);
++}
++
++/* Wait for the oldest picture under way */
++static int complete_one(V4L2RequestSession *s)
++{
++    struct v4l2_plane planes[VIDEO_MAX_PLANES];
++    struct v4l2_buffer buf;
++    uint64_t seq = s->completed + 1;
++    Output *out  = &s->out[seq % s->nb_out];
++    Slot *slot   = &s->slot[s->slot_of[seq % s->nb_out]];
++    const char *what;
++    int ret;
++
++    if (s->failed)
++        return AVERROR_EXTERNAL;
++    av_assert0(s->completed < s->submitted);
++
++    what = "request";
++    ret  = wait_fd(out->request_fd, POLLPRI);
++    if (ret < 0)
++        goto fail;
++
++    what = "dequeue picture";
++    ret  = dequeue(s, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, 2, &buf, planes);
++    if (ret < 0)
++        goto fail;
++    if (buf.index != slot->index) {
++        ret = AVERROR_BUG;
++        goto fail;
++    }
++    slot->state = buf.flags & V4L2_BUF_FLAG_ERROR ? SLOT_ERROR : SLOT_DONE;
++
++    what = "dequeue bitstream";
++    ret  = dequeue(s, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, 1, &buf, planes);
++    if (ret < 0)
++        goto fail;
++
++    what = "reinit request";
++    ret  = xioctl(out->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++    if (ret < 0)
++        goto fail;
++
++    s->completed = seq;
++    if (slot->state == SLOT_ERROR) {
++        av_log(NULL, AV_LOG_WARNING, "v4l2request: picture %"PRIu64" is damaged\n", seq);
++        if (++s->errors >= MAX_ERRORS)
++            session_fail(s, "too many errors", AVERROR_EXTERNAL);
++    } else {
++        s->errors = 0;
++    }
++    return 0;
++
++fail:
++    session_fail(s, what, ret);
++    return ret;
++}
++
++static Slot *find_slot(V4L2RequestSession *s)
++{
++    for (int i = 0; i < s->nb_slot; i++) {
++        Slot *slot = &s->slot[i];
++
++        /* Queueing a buffer invalidates it as a reference, even for pictures
++         * which were submitted earlier. */
++        if (!slot->in_use && slot->state != SLOT_QUEUED &&
++            slot->release_seq <= s->completed)
++            return slot;
++    }
++    return NULL;
++}
++
++static void release_slot(void *opaque, uint8_t *data)
++{
++    V4L2RequestSession *s = opaque;
++    Slot *slot = (Slot *)data;
++
++    pthread_mutex_lock(&s->lock);
++    slot->in_use      = 0;
++    slot->release_seq = s->submitted;
++    pthread_mutex_unlock(&s->lock);
++    av_refstruct_unref(&s);
++}
++
++uint64_t ff_v4l2_request_timestamp(const AVFrame *frame)
++{
++    /* The kernel sees microseconds and compares nanoseconds */
++    return frame && frame->data[0] ? ((const Slot *)frame->data[0])->seq * 1000 : 0;
++}
++
++/* ---------------- hwaccel ---------------- */
++
++static int check_size(V4L2RequestSession *s, int width, int height)
++{
++    struct v4l2_frmsizeenum size = { .pixel_format = s->pixelformat };
++
++    if (xioctl(s->video_fd, VIDIOC_ENUM_FRAMESIZES, &size) < 0 ||
++        size.type == V4L2_FRMSIZE_TYPE_DISCRETE)
++        return 0;
++    if (width  < size.stepwise.min_width  || width  > size.stepwise.max_width ||
++        height < size.stepwise.min_height || height > size.stepwise.max_height)
++        return AVERROR(ENOTSUP);
++    return 0;
++}
++
++static int set_output_format(V4L2RequestSession *s, int width, int height)
++{
++    struct v4l2_format fmt = {
++        .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
++        .fmt.pix_mp = {
++            .width       = width,
++            .height      = height,
++            .pixelformat = s->pixelformat,
++            .field       = V4L2_FIELD_NONE,
++            .num_planes  = 1,
++        },
++    };
++    struct v4l2_pix_format_mplane *pix = &fmt.fmt.pix_mp;
++    int ret = xioctl(s->video_fd, VIDIOC_S_FMT, &fmt);
++
++    if (ret < 0)
++        return ret;
++    if (pix->pixelformat != s->pixelformat ||
++        pix->width < width || pix->height < height)
++        return AVERROR(ENOTSUP);
++    return 0;
++}
++
++/* Only after the SPS, it tells the driver the bit depth */
++static int set_capture_format(V4L2RequestSession *s, int width, int height)
++{
++    const uint32_t pixelformat = s->depth == 10 ? V4L2_PIX_FMT_MT2110T
++                                                : V4L2_PIX_FMT_MM21;
++    struct v4l2_format fmt = {
++        .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++        .fmt.pix_mp = {
++            .width       = width,
++            .height      = height,
++            .pixelformat = pixelformat,
++            .field       = V4L2_FIELD_NONE,
++            .num_planes  = 2,
++        },
++    };
++    struct v4l2_pix_format_mplane *pix = &fmt.fmt.pix_mp;
++    int row, ret;
++
++    ret = xioctl(s->video_fd, VIDIOC_S_FMT, &fmt);
++    if (ret < 0)
++        return ret;
++
++    s->width     = pix->width;
++    s->height    = pix->height;
++    s->stride[0] = pix->plane_fmt[0].bytesperline;
++    s->stride[1] = pix->plane_fmt[1].bytesperline;
++    row = s->depth == 10 ? s->width * 5 / 4 : s->width;
++    if (pix->pixelformat != pixelformat || pix->num_planes != 2 ||
++        s->width < width || s->height < height || s->height % 32 ||
++        s->width % 16 || s->stride[0] != row ||
++        s->stride[1] != s->stride[0] ||
++        pix->plane_fmt[0].sizeimage < (size_t)s->stride[0] * s->height ||
++        pix->plane_fmt[1].sizeimage < (size_t)s->stride[0] * s->height / 2)
++        return AVERROR(ENOTSUP);
++    return 0;
++}
++
++static int set_controls(V4L2RequestSession *s, struct v4l2_ext_control *control, int nb)
++{
++    struct v4l2_ext_controls ctrls = {
++        .which    = V4L2_CTRL_WHICH_CUR_VAL,
++        .controls = control,
++        .count    = nb,
++    };
++
++    return nb ? xioctl(s->video_fd, VIDIOC_S_EXT_CTRLS, &ctrls) : 0;
++}
++
++int ff_v4l2_request_init(AVCodecContext *avctx, const V4L2RequestStream *stream)
++{
++    V4L2RequestBase *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_ext_control mode[2] = { stream->mode[0], stream->mode[1] };
++    struct v4l2_ext_control sps = stream->sps;
++    const int width  = stream->width;
++    const int height = stream->height;
++    const char *what;
++    V4L2RequestSession *s;
++    int type, ret;
++
++    s = av_refstruct_alloc_ext(sizeof(*s), 0, NULL, session_free);
++    if (!s)
++        return AVERROR(ENOMEM);
++    pthread_mutex_init(&s->lock, NULL);
++    pthread_mutex_init(&s->strip_lock, NULL);
++    s->video_fd = s->media_fd = -1;
++    s->pixelformat = stream->pixelformat;
++    s->depth = stream->depth;
++    for (int i = 0; i < NB_OUTPUT; i++)
++        s->out[i].request_fd = -1;
++
++    what = "open";
++    if ((ret = open_device(s->pixelformat, &s->video_fd, &s->media_fd)) < 0)
++        goto fail;
++    what = "size";
++    if ((ret = check_size(s, width, height)) < 0)
++        goto fail;
++    what = "format";
++    if ((ret = set_output_format(s, width, height)) < 0)
++        goto fail;
++    what = "controls";
++    if ((ret = set_controls(s, mode, stream->nb_mode)) < 0 ||
++        (ret = set_controls(s, &sps, !!sps.id)) < 0)
++        goto fail;
++    what = "picture format";
++    if ((ret = set_capture_format(s, width, height)) < 0)
++        goto fail;
++
++    /* What FFmpeg holds, pictures under way, the current one and what the user
++     * holds. Enough from the start: MT6789 wants the same distance between Y
++     * and UV in all buffers, which is most likely if they are allocated in
++     * one go. */
++    what = "picture buffers";
++    if ((ret = alloc_slots(s, av_clip(stream->nb_pictures + NB_OUTPUT + 4, 8, MAX_CAPTURE))) < 0)
++        goto fail;
++    what = "bitstream buffers";
++    if ((ret = alloc_outputs(s)) < 0)
++        goto fail;
++    what = "memory";
++    if (!(s->strip = av_malloc((size_t)s->width * 33 * (s->depth > 8 ? 2 : 1)))) {
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    what = "streamon";
++    type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++    if ((ret = xioctl(s->video_fd, VIDIOC_STREAMON, &type)) < 0)
++        goto fail;
++    type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++    if ((ret = xioctl(s->video_fd, VIDIOC_STREAMON, &type)) < 0)
++        goto fail;
++
++    av_log(avctx, AV_LOG_INFO, "v4l2request: %s %dx%d, %d bit in hardware, "
++           "%d pictures of %dx%d, %s\n", stream->name, width, height, s->depth,
++           s->nb_slot, s->width, s->height, s->cached ? "cached" : "not cached");
++    ctx->s = s;
++    return 0;
++
++fail:
++    av_log(avctx, AV_LOG_WARNING, "v4l2request: %s: %s, %s %dx%d in software\n",
++           what, av_err2str(ret), stream->name, width, height);
++    av_refstruct_unref(&s);
++    return ret;
++}
++
++int ff_v4l2_request_uninit(AVCodecContext *avctx)
++{
++    V4L2RequestBase *ctx = avctx->internal->hwaccel_priv_data;
++
++    av_refstruct_unref(&ctx->s);
++    return 0;
++}
++
++int ff_v4l2_request_fits(AVCodecContext *avctx, int width, int height)
++{
++    V4L2RequestBase *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestSession *s = ctx ? ctx->s : NULL;
++
++    return s && width <= s->width && height <= s->height;
++}
++
++int ff_v4l2_request_check_ref(AVCodecContext *avctx, const AVFrame *frame)
++{
++    V4L2RequestBase *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestSession *s = ctx->s;
++    const Slot *slot = frame ? (const Slot *)frame->data[0] : NULL;
++
++    if (slot && slot->session == s)
++        return 1;
++    pthread_mutex_lock(&s->lock);
++    session_fail(s, "reference from before the size changed", AVERROR(ENOTSUP));
++    pthread_mutex_unlock(&s->lock);
++    return 0;
++}
++
++int ff_v4l2_request_alloc_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestBase *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestSession *s = ctx->s;
++    Slot *slot;
++    int ret = ff_attach_decode_data(avctx, frame);
++
++    if (ret < 0)
++        return ret;
++
++    pthread_mutex_lock(&s->lock);
++    while (!(slot = find_slot(s)) && !s->failed && s->completed < s->submitted)
++        complete_one(s);
++    if (!slot && !s->failed) {
++        ret = grow_slots(s);
++        if (ret < 0)
++            av_log(avctx, AV_LOG_ERROR, "v4l2request: no picture buffer left: %s\n",
++                   av_err2str(ret));
++        else
++            slot = find_slot(s);
++    }
++    if (slot) {
++        slot->in_use = 1;
++        slot->state  = SLOT_EMPTY;
++        slot->seq    = 0;
++    }
++    pthread_mutex_unlock(&s->lock);
++    if (!slot)
++        return AVERROR(ENOBUFS);
++
++    frame->buf[0] = av_buffer_create((uint8_t *)slot, sizeof(*slot), release_slot,
++                                     av_refstruct_ref(s), 0);
++    if (!frame->buf[0]) {
++        release_slot(s, (uint8_t *)slot);
++        return AVERROR(ENOMEM);
++    }
++    frame->data[0] = (uint8_t *)slot;
++    frame->format  = AV_PIX_FMT_DRM_PRIME;
++    return 0;
++}
++
++int ff_v4l2_request_start(AVCodecContext *avctx, int skip)
++{
++    V4L2RequestBase *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestSession *s = ctx->s;
++
++    ctx->slices = 0;
++    ctx->skip   = skip;
++
++    pthread_mutex_lock(&s->lock);
++    while (!s->failed && s->submitted - s->completed >= s->nb_out)
++        complete_one(s);
++    if (s->failed)
++        ctx->skip = 1;
++    else
++        s->out[(s->submitted + 1) % s->nb_out].used = 0;
++    pthread_mutex_unlock(&s->lock);
++    return !ctx->skip;
++}
++
++int ff_v4l2_request_add(AVCodecContext *avctx, const uint8_t *buffer,
++                        uint32_t size, int with_start_code)
++{
++    static const uint8_t start_code[3] = { 0, 0, 1 };
++    const size_t head = with_start_code ? sizeof(start_code) : 0;
++    V4L2RequestBase *ctx  = avctx->internal->hwaccel_priv_data;
++    V4L2RequestSession *s = ctx->s;
++    Output *out = &s->out[(s->submitted + 1) % s->nb_out];
++
++    if (ctx->skip)
++        return AVERROR_EXTERNAL;
++
++    if (ctx->slices && avctx->codec_id == AV_CODEC_ID_H264 &&
++        !(avctx->hwaccel_flags & AV_V4L2REQUEST_FLAG_MULTISLICE)) {
++        ctx->skip = 1;
++        pthread_mutex_lock(&s->lock);
++        session_fail(s, "several slices per picture", AVERROR(ENOTSUP));
++        pthread_mutex_unlock(&s->lock);
++        return AVERROR(ENOTSUP);
++    }
++    if (out->used + head + size > out->size) {
++        av_log(avctx, AV_LOG_ERROR, "v4l2request: slice of %u bytes does not fit\n", size);
++        ctx->skip = 1;
++        return AVERROR(ENOSPC);
++    }
++
++    memcpy(out->map + out->used, start_code, head);
++    out->used += head;
++    memcpy(out->map + out->used, buffer, size);
++    out->used += size;
++    ctx->slices++;
++    return 0;
++}
++
++static int submit(V4L2RequestSession *s, Slot *slot,
++                  struct v4l2_ext_control *control, int nb_control)
++{
++    const uint64_t seq = s->submitted + 1;
++    const int index    = seq % s->nb_out;
++    Output *out        = &s->out[index];
++    struct v4l2_ext_controls ctrls = {
++        .which      = V4L2_CTRL_WHICH_REQUEST_VAL,
++        .request_fd = out->request_fd,
++        .controls   = control,
++        .count      = nb_control,
++    };
++    struct v4l2_plane out_plane = {
++        .bytesused = out->used,
++        .length    = out->size,
++    };
++    struct v4l2_buffer out_buf = {
++        .type       = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
++        .memory     = V4L2_MEMORY_MMAP,
++        .index      = index,
++        .field      = V4L2_FIELD_NONE,
++        .flags      = V4L2_BUF_FLAG_REQUEST_FD,
++        .request_fd = out->request_fd,
++        .timestamp  = { .tv_sec  = seq / 1000000, .tv_usec = seq % 1000000 },
++        .length     = 1,
++        .m.planes   = &out_plane,
++    };
++    struct v4l2_plane cap_planes[2] = {
++        { .length = slot->size[0] },
++        { .length = slot->size[1] },
++    };
++    struct v4l2_buffer cap_buf = {
++        .type     = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++        .memory   = V4L2_MEMORY_MMAP,
++        .index    = slot->index,
++        .length   = 2,
++        .m.planes = cap_planes,
++    };
++    const char *what;
++    int ret;
++
++    /* Decoders fetch a bit more than the payload */
++    memset(out->map + out->used, 0, FFMIN(out->size - out->used, 64));
++
++    what = "controls";
++    if ((ret = xioctl(s->video_fd, VIDIOC_S_EXT_CTRLS, &ctrls)) < 0)
++        goto fail;
++    what = "queue bitstream";
++    if ((ret = xioctl(s->video_fd, VIDIOC_QBUF, &out_buf)) < 0)
++        goto fail;
++    what = "queue picture";
++    if ((ret = xioctl(s->video_fd, VIDIOC_QBUF, &cap_buf)) < 0)
++        goto fail;
++    what = "queue request";
++    if ((ret = xioctl(out->request_fd, MEDIA_REQUEST_IOC_QUEUE, NULL)) < 0)
++        goto fail;
++
++    slot->state       = SLOT_QUEUED;
++    slot->seq         = seq;
++    s->slot_of[index] = slot->index;
++    s->submitted      = seq;
++    return 0;
++
++fail:
++    /* The queues may no longer match each other */
++    session_fail(s, what, ret);
++    return ret;
++}
++
++int ff_v4l2_request_end(AVCodecContext *avctx, const AVFrame *frame,
++                        struct v4l2_ext_control *control, int nb_control)
++{
++    V4L2RequestBase *ctx  = avctx->internal->hwaccel_priv_data;
++    V4L2RequestSession *s = ctx->s;
++    Slot *slot = (Slot *)frame->data[0];
++    int ret;
++
++    if (ctx->skip || !ctx->slices || !slot || slot->session != s)
++        return AVERROR_EXTERNAL;
++
++    pthread_mutex_lock(&s->lock);
++    ret = s->failed ? AVERROR_EXTERNAL : submit(s, slot, control, nb_control);
++    /* The first picture tells whether the hardware works at all. Learn it
++     * while the caller still has the packet and can start over. */
++    if (ret >= 0 && s->submitted == 1) {
++        ret = complete_one(s);
++        if (ret >= 0 && slot->state == SLOT_ERROR) {
++            session_fail(s, "first picture", AVERROR_EXTERNAL);
++            ret = AVERROR_EXTERNAL;
++        }
++    }
++    pthread_mutex_unlock(&s->lock);
++    return ret;
++}
++
++/* ---------------- For the application ---------------- */
++
++enum AVPixelFormat av_v4l2request_get_format(AVCodecContext *avctx,
++                                             const enum AVPixelFormat *fmt)
++{
++    for (int i = 0; fmt[i] != AV_PIX_FMT_NONE; i++)
++        if (pixelformat_of(avctx->codec_id) && fmt[i] == AV_PIX_FMT_DRM_PRIME)
++            return fmt[i];
++    return avcodec_default_get_format(avctx, fmt);
++}
++
++enum AVV4L2RequestState av_v4l2request_state(AVCodecContext *avctx)
++{
++    const V4L2RequestBase *ctx;
++    int failed;
++
++    if (avctx->pix_fmt == AV_PIX_FMT_NONE)
++        return AV_V4L2REQUEST_IDLE;
++    if (!avctx->hwaccel || ffhwaccel(avctx->hwaccel)->alloc_frame !=
++                           ff_v4l2_request_alloc_frame)
++        return AV_V4L2REQUEST_SOFTWARE;
++
++    ctx = avctx->internal->hwaccel_priv_data;
++    pthread_mutex_lock(&ctx->s->lock);
++    failed = ctx->s->failed;
++    pthread_mutex_unlock(&ctx->s->lock);
++    return failed ? AV_V4L2REQUEST_FAILED : AV_V4L2REQUEST_ACTIVE;
++}
++
++int av_v4l2request_is_frame(const AVFrame *frame)
++{
++    return frame->format == AV_PIX_FMT_DRM_PRIME && !frame->hw_frames_ctx &&
++           frame->buf[0] && frame->buf[0]->size == sizeof(Slot) &&
++           frame->data[0] == frame->buf[0]->data;
++}
++
++int av_v4l2request_finish(AVFrame *frame)
++{
++    Slot *slot;
++    V4L2RequestSession *s;
++    int ret = 0;
++
++    if (!av_v4l2request_is_frame(frame))
++        return AVERROR(EINVAL);
++    slot = (Slot *)frame->data[0];
++    s    = slot->session;
++
++    pthread_mutex_lock(&s->lock);
++    while (slot->state == SLOT_QUEUED && !s->failed)
++        complete_one(s);
++    if (slot->state != SLOT_DONE)
++        ret = AVERROR_EXTERNAL;
++    pthread_mutex_unlock(&s->lock);
++
++    /* libavcodec already took off the right and the bottom border */
++    frame->width  -= frame->crop_left;
++    frame->height -= frame->crop_top;
++    return ret;
++}
++
++/* One row of 16 bytes wide tiles into linear lines. The tiles are read from
++ * front to back, that matters for uncached memory. */
++static void detile_row(uint8_t *restrict dst, const uint8_t *restrict src,
++                       int stride, int lines)
++{
++    for (int x = 0; x < stride; x += 16) {
++        uint8_t *d = dst + x;
++
++#if defined(__aarch64__)
++        for (int y = 0; y < lines; y += 4) {
++            uint8x16x4_t v = vld1q_u8_x4(src);
++
++            vst1q_u8(d,              v.val[0]);
++            vst1q_u8(d +     stride, v.val[1]);
++            vst1q_u8(d + 2 * stride, v.val[2]);
++            vst1q_u8(d + 3 * stride, v.val[3]);
++            src += 64;
++            d   += 4 * stride;
++        }
++#else
++        for (int y = 0; y < lines; y++) {
++            memcpy(d, src, 16);
++            src += 16;
++            d   += stride;
++        }
++#endif
++    }
++}
++
++static void split_uv(uint8_t *restrict u, uint8_t *restrict v,
++                     const uint8_t *restrict uv, int width)
++{
++    int x = 0;
++
++#if defined(__aarch64__)
++    for (; x + 16 <= width; x += 16) {
++        uint8x16x2_t p = vld2q_u8(uv + 2 * x);
++
++        vst1q_u8(u + x, p.val[0]);
++        vst1q_u8(v + x, p.val[1]);
++    }
++#endif
++    for (; x < width; x++) {
++        u[x] = uv[2 * x];
++        v[x] = uv[2 * x + 1];
++    }
++}
++
++/* 10 bits: a block of 16x4 samples takes 80 bytes. First 16 bytes with the low
++ * two bits, one byte per column with the top row in the lowest bits, then the
++ * high eight bits line by line. The result has the value in the low bits. */
++static void unpack_10bit(uint16_t *restrict dst, const uint8_t *restrict src)
++{
++#if defined(__aarch64__)
++    const uint8x16_t low = vld1q_u8(src);
++
++    for (int i = 0; i < 4; i++) {
++        uint8x16_t bits = vandq_u8(vshlq_u8(low, vdupq_n_s8(-2 * i)), vdupq_n_u8(3));
++        uint8x16_t high = vld1q_u8(src + 16 + 16 * i);
++
++        vst1q_u16(dst + 16 * i, vorrq_u16(vshll_n_u8(vget_low_u8(high), 2),
++                                          vmovl_u8(vget_low_u8(bits))));
++        vst1q_u16(dst + 16 * i + 8, vorrq_u16(vshll_n_u8(vget_high_u8(high), 2),
++                                              vmovl_u8(vget_high_u8(bits))));
++    }
++#else
++    for (int i = 0; i < 64; i++)
++        dst[i] = src[16 + i] << 2 | (src[i % 16] >> (2 * (i / 16)) & 3);
++#endif
++}
++
++static void detile_row_10bit(uint16_t *restrict dst, const uint8_t *restrict src,
++                             int width, int lines)
++{
++    uint16_t block[64];
++
++    for (int x = 0; x < width; x += 16)
++        for (int y = 0; y < lines; y += 4) {
++            unpack_10bit(block, src);
++            for (int i = 0; i < 4; i++)
++                memcpy(dst + (y + i) * width + x, block + 16 * i, 16 * sizeof(*dst));
++            src += 80;
++        }
++}
++
++/* Same rounding as in the 10 to 8 bit case of most converters, no dithering */
++static void round_line(uint8_t *restrict dst, const uint16_t *restrict src, int n)
++{
++    for (int x = 0; x < n; x++)
++        dst[x] = FFMIN((src[x] + 2) >> 2, 255);
++}
++
++static void split_uv_10bit(uint16_t *restrict u, uint16_t *restrict v,
++                           const uint16_t *restrict uv, int width)
++{
++    for (int x = 0; x < width; x++) {
++        u[x] = uv[2 * x];
++        v[x] = uv[2 * x + 1];
++    }
++}
++
++int av_v4l2request_depth(const AVFrame *frame)
++{
++    return av_v4l2request_is_frame(frame) ?
++           ((const Slot *)frame->data[0])->session->depth : AVERROR(EINVAL);
++}
++
++int av_v4l2request_copy(const AVFrame *frame, uint8_t *const dst[3],
++                        const int linesize[3], int chroma_step, int depth)
++{
++    const Slot *slot;
++    V4L2RequestSession *s;
++    const int left = frame->crop_left;
++    int width, chroma_width, bytes;
++    uint8_t *line8;
++
++    if (!av_v4l2request_is_frame(frame) || (chroma_step != 1 && chroma_step != 2))
++        return AVERROR(EINVAL);
++    slot         = (const Slot *)frame->data[0];
++    s            = slot->session;
++    width        = s->width;
++    bytes        = s->depth > 8 ? 2 : 1;    /* per sample in the strip */
++    chroma_width = (frame->width + 1) >> 1;
++    if (left + frame->width > width || frame->crop_top + frame->height > s->height)
++        return AVERROR(EINVAL);
++    if (depth != 8 && depth != s->depth)
++        return AVERROR(EINVAL);
++
++    pthread_mutex_lock(&s->strip_lock);
++    /* The strip has a spare line for the rounded samples */
++    line8 = s->strip + (size_t)width * 32 * bytes;
++    for (int plane = 0; plane < 2; plane++) {
++        const int tile = plane ? 16 : 32;
++        const int top  = frame->crop_top >> plane;
++        const int end  = top + (plane ? (frame->height + 1) >> 1 : frame->height);
++        const int skip = plane ? left & ~1 : left;
++        const int n    = plane ? 2 * chroma_width : frame->width;
++
++        for (int y = top; y < end;) {
++            const int row  = y / tile;
++            const int next = FFMIN((row + 1) * tile, end);
++            const uint8_t *tiles = slot->map[plane] + (size_t)row * tile * s->stride[plane];
++
++            if (bytes == 2)
++                detile_row_10bit((uint16_t *)s->strip, tiles, width, tile);
++            else
++                detile_row(s->strip, tiles, width, tile);
++            for (; y < next; y++) {
++                const uint8_t *src = s->strip + ((size_t)(y - row * tile) * width + skip) * bytes;
++                const ptrdiff_t line = y - top;
++                int size = bytes;
++
++                if (bytes == 2 && depth == 8) {
++                    round_line(line8, (const uint16_t *)src, n);
++                    src  = line8;
++                    size = 1;
++                }
++                if (!plane)
++                    memcpy(dst[0] + line * linesize[0], src, n * size);
++                else if (chroma_step == 2)
++                    memcpy(dst[1] + line * linesize[1], src, n * size);
++                else if (size == 2)
++                    split_uv_10bit((uint16_t *)(dst[1] + line * linesize[1]),
++                                   (uint16_t *)(dst[2] + line * linesize[2]),
++                                   (const uint16_t *)src, chroma_width);
++                else
++                    split_uv(dst[1] + line * linesize[1],
++                             dst[2] + line * linesize[2], src, chroma_width);
++            }
++        }
++    }
++    pthread_mutex_unlock(&s->strip_lock);
++    return 0;
++}
+diff --git a/libavcodec/v4l2_request_session.h b/libavcodec/v4l2_request_session.h
+new file mode 100644
+index 0000000..f2fb9e5
+--- /dev/null
++++ b/libavcodec/v4l2_request_session.h
+@@ -0,0 +1,72 @@
++/*
++ * Decoding on stateless V4L2 decoders (Media Request API), common parts
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++
++#ifndef AVCODEC_V4L2_REQUEST_SESSION_H
++#define AVCODEC_V4L2_REQUEST_SESSION_H
++
++#include <stdint.h>
++
++#include <linux/videodev2.h>
++
++#include "libavutil/frame.h"
++#include "avcodec.h"
++#include "v4l2_request_h264.h"
++
++typedef struct V4L2RequestSession V4L2RequestSession;
++
++/* Private data of every hwaccel here starts with this */
++typedef struct V4L2RequestBase {
++    V4L2RequestSession *s;      /* RefStruct */
++    int slices;
++    int skip;                   /* current picture cannot be submitted */
++} V4L2RequestBase;
++
++typedef struct V4L2RequestStream {
++    const char *name;
++    uint32_t pixelformat;       /* of the bitstream */
++    int width, height;          /* coded size */
++    int depth;                  /* 8 or 10 */
++    int nb_pictures;            /* which FFmpeg holds at most */
++    struct v4l2_ext_control mode[2];
++    int nb_mode;
++    struct v4l2_ext_control sps;/* the driver refuses what it cannot decode */
++} V4L2RequestStream;
++
++int  ff_v4l2_request_init(AVCodecContext *avctx, const V4L2RequestStream *stream);
++int  ff_v4l2_request_uninit(AVCodecContext *avctx);
++/** Whether pictures of this size fit into the buffers of the running session */
++int  ff_v4l2_request_fits(AVCodecContext *avctx, int width, int height);
++/** Whether the frame is a picture of the running session. If not, give up. */
++int  ff_v4l2_request_check_ref(AVCodecContext *avctx, const AVFrame *frame);
++int  ff_v4l2_request_alloc_frame(AVCodecContext *avctx, AVFrame *frame);
++
++/** Take the next bitstream buffer. @return 0 if the picture has to be skipped */
++int  ff_v4l2_request_start(AVCodecContext *avctx, int skip);
++/** Append a slice behind a start code, or a whole frame without one. */
++int  ff_v4l2_request_add(AVCodecContext *avctx, const uint8_t *buffer,
++                         uint32_t size, int start_code);
++int  ff_v4l2_request_end(AVCodecContext *avctx, const AVFrame *frame,
++                         struct v4l2_ext_control *control, int nb_control);
++
++/** Timestamp in nanoseconds by which the driver finds a reference */
++uint64_t ff_v4l2_request_timestamp(const AVFrame *frame);
++
++#endif /* AVCODEC_V4L2_REQUEST_SESSION_H */
+diff --git a/libavcodec/v4l2_request_vp9.c b/libavcodec/v4l2_request_vp9.c
+new file mode 100644
+index 0000000..cb1d8b8
+--- /dev/null
++++ b/libavcodec/v4l2_request_vp9.c
+@@ -0,0 +1,227 @@
++/*
++ * VP9 decoding on stateless V4L2 decoders (Media Request API)
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++
++#include <string.h>
++
++#include <linux/videodev2.h>
++
++#include "hwaccel_internal.h"
++#include "internal.h"
++#include "v4l2_request_session.h"
++#include "vp9dec.h"
++
++typedef struct V4L2RequestVP9 {
++    V4L2RequestBase base;
++    struct v4l2_ctrl_vp9_frame frame;
++} V4L2RequestVP9;
++
++static void fill_segmentation(struct v4l2_vp9_segmentation *seg,
++                              const VP9BitstreamHeader *h)
++{
++    if (h->segmentation.enabled)
++        seg->flags |= V4L2_VP9_SEGMENTATION_FLAG_ENABLED;
++    if (h->segmentation.update_map)
++        seg->flags |= V4L2_VP9_SEGMENTATION_FLAG_UPDATE_MAP;
++    if (h->segmentation.temporal && h->segmentation.update_map)
++        seg->flags |= V4L2_VP9_SEGMENTATION_FLAG_TEMPORAL_UPDATE;
++    if (h->segmentation.absolute_vals)
++        seg->flags |= V4L2_VP9_SEGMENTATION_FLAG_ABS_OR_DELTA_UPDATE;
++
++    for (int i = 0; i < 7; i++)
++        seg->tree_probs[i] = h->segmentation.update_map ?
++                             h->segmentation.prob[i] : 255;
++    for (int i = 0; i < 3; i++)
++        seg->pred_probs[i] = seg->flags & V4L2_VP9_SEGMENTATION_FLAG_TEMPORAL_UPDATE ?
++                             h->segmentation.pred_prob[i] : 255;
++
++    for (int i = 0; i < 8; i++) {
++#define FEATURE(id, flag, value) do {                                        \
++        if (h->segmentation.feat[i].flag) {                                  \
++            seg->feature_enabled[i] |= V4L2_VP9_SEGMENT_FEATURE_ENABLED(id); \
++            seg->feature_data[i][id] = value;                                \
++        }                                                                    \
++    } while (0)
++        FEATURE(V4L2_VP9_SEG_LVL_ALT_Q, q_enabled, h->segmentation.feat[i].q_val);
++        FEATURE(V4L2_VP9_SEG_LVL_ALT_L, lf_enabled, h->segmentation.feat[i].lf_val);
++        FEATURE(V4L2_VP9_SEG_LVL_REF_FRAME, ref_enabled, h->segmentation.feat[i].ref_val);
++        FEATURE(V4L2_VP9_SEG_LVL_SKIP, skip_enabled, 0);
++#undef FEATURE
++    }
++}
++
++static void fill_frame(struct v4l2_ctrl_vp9_frame *ctrl, const VP9Context *s,
++                       int width, int height)
++{
++    static const uint8_t filter[] = {
++        [FILTER_8TAP_SMOOTH]  = V4L2_VP9_INTERP_FILTER_EIGHTTAP_SMOOTH,
++        [FILTER_8TAP_REGULAR] = V4L2_VP9_INTERP_FILTER_EIGHTTAP,
++        [FILTER_8TAP_SHARP]   = V4L2_VP9_INTERP_FILTER_EIGHTTAP_SHARP,
++        [FILTER_BILINEAR]     = V4L2_VP9_INTERP_FILTER_BILINEAR,
++        [FILTER_SWITCHABLE]   = V4L2_VP9_INTERP_FILTER_SWITCHABLE,
++    };
++    const VP9BitstreamHeader *h = &s->s.h;
++    const int intra = h->keyframe || h->intraonly;
++
++    *ctrl = (struct v4l2_ctrl_vp9_frame) {
++        .lf = {
++            .level     = h->filter.level,
++            .sharpness = h->filter.sharpness,
++            .flags     = (h->lf_delta.enabled ? V4L2_VP9_LOOP_FILTER_FLAG_DELTA_ENABLED : 0) |
++                         (h->lf_delta.updated ? V4L2_VP9_LOOP_FILTER_FLAG_DELTA_UPDATE : 0),
++        },
++        .quant = {
++            .base_q_idx    = h->yac_qi,
++            .delta_q_y_dc  = h->ydc_qdelta,
++            .delta_q_uv_dc = h->uvdc_qdelta,
++            .delta_q_uv_ac = h->uvac_qdelta,
++        },
++        .compressed_header_size   = h->compressed_header_size,
++        .uncompressed_header_size = h->uncompressed_header_size,
++        .frame_width_minus_1      = width - 1,
++        .frame_height_minus_1     = height - 1,
++        .render_width_minus_1     = width - 1,
++        .render_height_minus_1    = height - 1,
++        .reset_frame_context      = h->resetctx > 1 ? h->resetctx - 1 : 0,
++        .frame_context_idx        = h->framectxid_coded,
++        .profile                  = h->profile,
++        .bit_depth                = h->bpp,
++        .tile_cols_log2           = h->tiling.log2_tile_cols,
++        .tile_rows_log2           = h->tiling.log2_tile_rows,
++        .flags                    = V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
++                                    V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING,
++    };
++    memcpy(ctrl->lf.ref_deltas,  h->lf_delta.ref,  sizeof(ctrl->lf.ref_deltas));
++    memcpy(ctrl->lf.mode_deltas, h->lf_delta.mode, sizeof(ctrl->lf.mode_deltas));
++    fill_segmentation(&ctrl->seg, h);
++
++#define FLAG(cond, flag) do { if (cond) ctrl->flags |= V4L2_VP9_FRAME_FLAG_ ## flag; } while (0)
++    FLAG(h->keyframe,                    KEY_FRAME);
++    FLAG(!h->invisible,                  SHOW_FRAME);
++    FLAG(h->errorres,                    ERROR_RESILIENT);
++    FLAG(!h->keyframe && h->intraonly,   INTRA_ONLY);
++    FLAG(!intra && h->highprecisionmvs,  ALLOW_HIGH_PREC_MV);
++    FLAG(h->refreshctx,                  REFRESH_FRAME_CTX);
++    FLAG(h->parallelmode,                PARALLEL_DEC_MODE);
++#undef FLAG
++
++    if (intra)
++        return;
++
++    /* The driver reads the reference mode itself */
++    ctrl->interpolation_filter = filter[h->filtermode];
++    ctrl->last_frame_ts   = ff_v4l2_request_timestamp(s->s.refs[h->refidx[0]].f);
++    ctrl->golden_frame_ts = ff_v4l2_request_timestamp(s->s.refs[h->refidx[1]].f);
++    ctrl->alt_frame_ts    = ff_v4l2_request_timestamp(s->s.refs[h->refidx[2]].f);
++    ctrl->ref_frame_sign_bias =
++        (h->signbias[0] ? V4L2_VP9_SIGN_BIAS_LAST   : 0) |
++        (h->signbias[1] ? V4L2_VP9_SIGN_BIAS_GOLDEN : 0) |
++        (h->signbias[2] ? V4L2_VP9_SIGN_BIAS_ALT    : 0);
++}
++
++static int v4l2_request_vp9_init(AVCodecContext *avctx)
++{
++    const VP9Context *s = avctx->priv_data;
++    V4L2RequestVP9 *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestStream stream;
++
++    if ((s->s.h.bpp != 8 && s->s.h.bpp != 10) || !s->ss_h || !s->ss_v) {
++        av_log(avctx, AV_LOG_INFO, "v4l2request: only 4:2:0 with 8 or 10 bit\n");
++        return AVERROR(ENOTSUP);
++    }
++
++    stream = (V4L2RequestStream) {
++        .name        = "VP9",
++        .pixelformat = V4L2_PIX_FMT_VP9_FRAME,
++        .width       = avctx->coded_width,
++        .height      = avctx->coded_height,
++        .depth       = s->s.h.bpp,
++        .nb_pictures = 8,
++        .sps         = { .id   = V4L2_CID_STATELESS_VP9_FRAME,
++                         .size = sizeof(ctx->frame), .ptr = &ctx->frame },
++    };
++    /* For the bit depth; the header is not complete yet */
++    ctx->frame = (struct v4l2_ctrl_vp9_frame) {
++        .compressed_header_size   = 1,
++        .uncompressed_header_size = 1,
++        .frame_width_minus_1      = avctx->coded_width - 1,
++        .frame_height_minus_1     = avctx->coded_height - 1,
++        .profile                  = s->s.h.profile,
++        .bit_depth                = s->s.h.bpp,
++        .flags                    = V4L2_VP9_FRAME_FLAG_KEY_FRAME |
++                                    V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
++                                    V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING,
++    };
++    return ff_v4l2_request_init(avctx, &stream);
++}
++
++static int v4l2_request_vp9_start_frame(AVCodecContext *avctx,
++                                        av_unused const AVBufferRef *buf_ref,
++                                        av_unused const uint8_t *buffer,
++                                        av_unused uint32_t size)
++{
++    const VP9Context *s = avctx->priv_data;
++    V4L2RequestVP9 *ctx = avctx->internal->hwaccel_priv_data;
++
++    /* A picture may be larger than its references without being a key frame.
++     * The buffers of the references cannot be taken along then. */
++    if (!s->s.h.keyframe && !s->s.h.intraonly)
++        for (int i = 0; i < 3; i++)
++            if (!ff_v4l2_request_check_ref(avctx, s->s.refs[s->s.h.refidx[i]].f))
++                return AVERROR(ENOTSUP);
++
++    if (ff_v4l2_request_start(avctx, 0))
++        fill_frame(&ctx->frame, s, avctx->coded_width, avctx->coded_height);
++    return 0;
++}
++
++static int v4l2_request_vp9_decode_slice(AVCodecContext *avctx,
++                                         const uint8_t *buffer, uint32_t size)
++{
++    return ff_v4l2_request_add(avctx, buffer, size, 0);
++}
++
++static int v4l2_request_vp9_end_frame(AVCodecContext *avctx)
++{
++    const VP9Context *s = avctx->priv_data;
++    V4L2RequestVP9 *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_ext_control control[] = {
++        { .id   = V4L2_CID_STATELESS_VP9_FRAME,
++          .ptr  = &ctx->frame,
++          .size = sizeof(ctx->frame) },
++    };
++
++    return ff_v4l2_request_end(avctx, s->s.frames[CUR_FRAME].tf.f, control,
++                               FF_ARRAY_ELEMS(control));
++}
++
++const FFHWAccel ff_vp9_v4l2request_hwaccel = {
++    .p.name         = "vp9_v4l2request",
++    .p.type         = AVMEDIA_TYPE_VIDEO,
++    .p.id           = AV_CODEC_ID_VP9,
++    .p.pix_fmt      = AV_PIX_FMT_DRM_PRIME,
++    .alloc_frame    = ff_v4l2_request_alloc_frame,
++    .start_frame    = v4l2_request_vp9_start_frame,
++    .decode_slice   = v4l2_request_vp9_decode_slice,
++    .end_frame      = v4l2_request_vp9_end_frame,
++    .init           = v4l2_request_vp9_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestVP9),
++};
+diff --git a/libavcodec/vp9.c b/libavcodec/vp9.c
+index 7b3fa58..050f679 100644
+--- a/libavcodec/vp9.c
++++ b/libavcodec/vp9.c
+@@ -47,6 +47,10 @@
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/video_enc_params.h"
+ 
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++#include "v4l2_request_session.h"
++#endif
++
+ #define VP9_SYNCCODE 0x498342
+ 
+ #if HAVE_THREADS
+@@ -173,6 +177,7 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+                      CONFIG_VP9_D3D11VA_HWACCEL * 2 + \
+                      CONFIG_VP9_D3D12VA_HWACCEL + \
+                      CONFIG_VP9_NVDEC_HWACCEL + \
++                     CONFIG_VP9_V4L2REQUEST_HWACCEL + \
+                      CONFIG_VP9_VAAPI_HWACCEL + \
+                      CONFIG_VP9_VDPAU_HWACCEL + \
+                      CONFIG_VP9_VIDEOTOOLBOX_HWACCEL + \
+@@ -194,6 +199,9 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+         switch (s->pix_fmt) {
+         case AV_PIX_FMT_YUV420P:
+         case AV_PIX_FMT_YUV420P10:
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++            *fmtp++ = AV_PIX_FMT_DRM_PRIME;
++#endif
+ #if CONFIG_VP9_DXVA2_HWACCEL
+             *fmtp++ = AV_PIX_FMT_DXVA2_VLD;
+ #endif
+@@ -259,6 +267,13 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+         *fmtp++ = s->pix_fmt;
+         *fmtp = AV_PIX_FMT_NONE;
+ 
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++        /* Keep the references if the pictures get smaller */
++        if (avctx->hwaccel == &ff_vp9_v4l2request_hwaccel.p &&
++            s->pix_fmt == s->gf_fmt && ff_v4l2_request_fits(avctx, w, h))
++            ret = avctx->pix_fmt;
++        else
++#endif
+         ret = ff_get_format(avctx, pix_fmts);
+         if (ret < 0) {
+             ff_set_dimensions(avctx, s->w, s->h);
+@@ -660,6 +675,7 @@ static int decode_frame_header(AVCodecContext *avctx,
+     s->s.h.refreshctx   = s->s.h.errorres ? 0 : get_bits1(&s->gb);
+     s->s.h.parallelmode = s->s.h.errorres ? 1 : get_bits1(&s->gb);
+     s->s.h.framectxid   = c = get_bits(&s->gb, 2);
++    s->s.h.framectxid_coded = c;
+     if (s->s.h.keyframe || s->s.h.intraonly)
+         s->s.h.framectxid = 0; // BUG: libvpx ignores this field in keyframes
+ 
+@@ -1968,6 +1984,10 @@ const FFCodec ff_vp9_decoder = {
+ #endif
+ #if CONFIG_VP9_VULKAN_HWACCEL
+                                HWACCEL_VULKAN(vp9),
++#endif
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++                               /* No device context, see v4l2_request_h264.h */
++                               HW_CONFIG_HWACCEL(0, 0, 1, DRM_PRIME, NONE, ff_vp9_v4l2request_hwaccel),
+ #endif
+                                NULL
+                            },
+diff --git a/libavcodec/vp9shared.h b/libavcodec/vp9shared.h
+index 098372f..3e0d539 100644
+--- a/libavcodec/vp9shared.h
++++ b/libavcodec/vp9shared.h
+@@ -116,6 +116,7 @@ typedef struct VP9BitstreamHeader {
+     uint8_t refreshctx;
+     uint8_t parallelmode;
+     uint8_t framectxid;
++    uint8_t framectxid_coded; ///< as in the bitstream
+     uint8_t use_last_frame_mvs;
+     uint8_t refidx[3];
+     uint8_t signbias[3];

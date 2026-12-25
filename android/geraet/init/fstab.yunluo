@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Android auf der microSD. Partitionen: android/karte.sfdisk
+system      /system      ext4  ro,noatime  wait,slotselect,logical,first_stage_mount
+system_ext  /system_ext  ext4  ro,noatime  wait,slotselect,logical,first_stage_mount
+product     /product     ext4  ro,noatime  wait,slotselect,logical,first_stage_mount
+vendor      /vendor      ext4  ro,noatime  wait,slotselect,logical,first_stage_mount
+/dev/block/by-name/metadata  /metadata  ext4  noatime,nosuid,nodev  wait,check,formattable,first_stage_mount
+/dev/block/by-name/userdata  /data  f2fs  noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065  wait,check,formattable,latemount,quota,fileencryption=aes-256-xts:aes-256-cts:v2,metadata_encryption=aes-256-xts,keydirectory=/metadata/vold/metadata_encryption
+/dev/block/by-name/misc  /misc  emmc  defaults  defaults
+/devices/platform/soc/11200000.usb*  auto  auto  defaults  voldmanaged=usb:auto
+/dev/block/zram0  none  swap  defaults  zramsize=50%

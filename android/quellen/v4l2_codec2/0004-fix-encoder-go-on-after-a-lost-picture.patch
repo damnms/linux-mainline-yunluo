@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@localhost>
+Date: Wed, 23 Dec 2026 19:46:09 +0100
+Subject: [PATCH 4/5] fix(encoder): go on after a lost picture
+
+A picture the device could not encode comes back with an error flag and
+without data. Its work item was never finished and blocked all that
+followed. Report it as dropped, and fail after five in a row so that the
+client can choose another codec.
+
+Claude Code (Anthropic) wrote this change.
+---
+ components/EncodeComponent.cpp                | 29 +++++++++++++++----
+ .../v4l2_codec2/components/EncodeComponent.h  |  2 ++
+ v4l2/V4L2Device.cpp                           |  7 +++++
+ v4l2/V4L2Encoder.cpp                          | 16 +++++++++-
+ v4l2/include/v4l2_codec2/v4l2/V4L2Device.h    |  2 ++
+ v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h   |  2 ++
+ 6 files changed, 51 insertions(+), 7 deletions(-)
+
+diff --git a/components/EncodeComponent.cpp b/components/EncodeComponent.cpp
+index 65de283..cfcd69b 100644
+--- a/components/EncodeComponent.cpp
++++ b/components/EncodeComponent.cpp
+@@ -860,10 +860,7 @@ void EncodeComponent::onInputBufferDone(uint64_t index) {
+     // Return all completed work items. The work item might have been waiting for it's input buffer
+     // to be returned, in which case we can report it as completed now. As input buffers are not
+     // necessarily returned in order we might be able to return multiple ready work items now.
+-    while (!mWorkQueue.empty() && isWorkDone(*mWorkQueue.front())) {
+-        reportWork(std::move(mWorkQueue.front()));
+-        mWorkQueue.pop_front();
+-    }
++    reportFinishedWork();
+ }
+ 
+ void EncodeComponent::onOutputBufferDone(size_t dataSize, int64_t timestamp, bool keyFrame,
+@@ -873,6 +870,18 @@ void EncodeComponent::onOutputBufferDone(size_t dataSize, int64_t timestamp, boo
+     ALOG_ASSERT(mEncoderTaskRunner->RunsTasksInCurrentSequence());
+     ALOG_ASSERT(buffer->dmabuf);
+ 
++    // The encoder lost this picture, finish its work item without output.
++    if (dataSize == 0) {
++        C2Work* work = getWorkByTimestamp(timestamp);
++        if (!work) {
++            reportError(C2_CORRUPTED);
++            return;
++        }
++        work->worklets.front()->output.flags = C2FrameData::FLAG_DROP_FRAME;
++        reportFinishedWork();
++        return;
++    }
++
+     C2ConstLinearBlock constBlock =
+             buffer->dmabuf->share(buffer->dmabuf->offset(), dataSize, C2Fence());
+ 
+@@ -923,6 +932,12 @@ void EncodeComponent::onOutputBufferDone(size_t dataSize, int64_t timestamp, boo
+     // We can report the work item as completed if its associated input buffer has also been
+     // released. As output buffers are not necessarily returned in order we might be able to return
+     // multiple ready work items now.
++    reportFinishedWork();
++}
++
++void EncodeComponent::reportFinishedWork() {
++    ALOG_ASSERT(mEncoderTaskRunner->RunsTasksInCurrentSequence());
++
+     while (!mWorkQueue.empty() && isWorkDone(*mWorkQueue.front())) {
+         reportWork(std::move(mWorkQueue.front()));
+         mWorkQueue.pop_front();
+@@ -981,8 +996,10 @@ bool EncodeComponent::isWorkDone(const C2Work& work) const {
+         return false;
+     }
+ 
+-    // If the work item had an input buffer to be encoded, it should have an output buffer set.
+-    if (!work.input.buffers.empty() && work.worklets.front()->output.buffers.empty()) {
++    // If the work item had an input buffer to be encoded, it should have an output buffer set, unless
++    // the encoder lost the picture.
++    if (!work.input.buffers.empty() && work.worklets.front()->output.buffers.empty() &&
++        !(work.worklets.front()->output.flags & C2FrameData::FLAG_DROP_FRAME)) {
+         ALOGV("Output buffer associated with work item %" PRIu64 " not returned yet",
+               work.input.ordinal.frameIndex.peeku());
+         return false;
+diff --git a/components/include/v4l2_codec2/components/EncodeComponent.h b/components/include/v4l2_codec2/components/EncodeComponent.h
+index 2d40dff..aa1aab4 100644
+--- a/components/include/v4l2_codec2/components/EncodeComponent.h
++++ b/components/include/v4l2_codec2/components/EncodeComponent.h
+@@ -120,6 +120,8 @@ protected:
+     bool isWorkDone(const C2Work& work) const;
+     // Notify the listener the specified |work| item is finished.
+     void reportWork(std::unique_ptr<C2Work> work);
++    // Report the finished work items at the front of the output work queue.
++    void reportFinishedWork();
+ 
+     // Configure the c2 block pool that will be used to create output buffers.
+     bool getBlockPool();
+diff --git a/v4l2/V4L2Device.cpp b/v4l2/V4L2Device.cpp
+index f8df182..fd47eb9 100644
+--- a/v4l2/V4L2Device.cpp
++++ b/v4l2/V4L2Device.cpp
+@@ -633,6 +633,13 @@ bool V4L2ReadableBuffer::isLast() const {
+     return mBufferData->mV4l2Buffer.flags & V4L2_BUF_FLAG_LAST;
+ }
+ 
++bool V4L2ReadableBuffer::isError() const {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
++    ALOG_ASSERT(mBufferData);
++
++    return mBufferData->mV4l2Buffer.flags & V4L2_BUF_FLAG_ERROR;
++}
++
+ bool V4L2ReadableBuffer::isKeyframe() const {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
+     ALOG_ASSERT(mBufferData);
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+index 8cd7b77..4106cc1 100644
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -46,6 +46,9 @@ size_t GetMaxOutputBufferSize(const ui::Size& size) {
+     return kMaxBitstreamBufferSizeInBytes;
+ }
+ 
++// The number of pictures in a row the device may lose.
++constexpr size_t kMaxLostPictures = 4;
++
+ // Drop what the CPU caches of a buffer the device has written. V4L2 does not do this for imported
+ // buffers, and neither do the linear blocks of Codec2.
+ bool syncForCpuRead(int fd) {
+@@ -957,7 +960,18 @@ bool V4L2Encoder::dequeueOutputBuffer() {
+ 
+     std::unique_ptr<BitstreamBuffer> bitstreamBuffer =
+             std::move(mOutputBuffers[buffer->bufferId()]);
+-    if (encodedDataSize > 0) {
++    if (buffer->isError()) {
++        // The device lost this picture. Report it as dropped, the ones after it wait for it. Give up
++        // if the device does not recover.
++        ALOGW("Picture lost (timestamp: %" PRId64 ")", timestamp.InMicroseconds());
++        if (++mLostPictures > kMaxLostPictures) {
++            ALOGE("Too many pictures lost in a row");
++            onError();
++            return false;
++        }
++        mOutputBufferDoneCb.Run(0, timestamp.InMicroseconds(), false, std::move(bitstreamBuffer));
++    } else if (encodedDataSize > 0) {
++        mLostPictures = 0;
+         if (!syncForCpuRead(bitstreamBuffer->dmabuf->handle()->data[0])) {
+             onError();
+             return false;
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+index b243d47..ef650b8 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+@@ -161,6 +161,8 @@ public:
+     bool isLast() const;
+     // Returns whether the V4L2_BUF_FLAG_KEYFRAME flag is set for this buffer.
+     bool isKeyframe() const;
++    // Whether the device failed to process this buffer (V4L2_BUF_FLAG_ERROR).
++    bool isError() const;
+     // Return the timestamp set by the driver on this buffer.
+     struct timeval getTimeStamp() const;
+     // Returns the number of planes in this buffer.
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
+index d1eb656..61e4446 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
+@@ -159,6 +159,8 @@ private:
+     uint32_t mKeyFramePeriod = 0;
+     // Key frame counter, a key frame will be requested each time it reaches zero.
+     uint32_t mKeyFrameCounter = 0;
++    // The number of pictures the device lost since the last good one.
++    size_t mLostPictures = 0;
+ 
+     // Whether we need to manually cache and prepend SPS and PPS to IDR frames.
+     bool mInjectParamsBeforeIDR = false;

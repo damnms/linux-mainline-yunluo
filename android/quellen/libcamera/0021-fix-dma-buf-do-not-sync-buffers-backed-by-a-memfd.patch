@@ -1,0 +1,41 @@
+From 9ca152202ff1fb12c55757cba489377e8a599ab3 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Wed, 23 Dec 2026 01:22:23 +0100
+Subject: [PATCH] fix(dma-buf): do not sync buffers backed by a memfd
+
+SELinux denies the ioctl on a memfd to vendor services on Android, and
+the error is not ENOTTY then. Ask for the seals instead, only a memfd
+has them.
+---
+ src/libcamera/dma_buf_allocator.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/libcamera/dma_buf_allocator.cpp b/src/libcamera/dma_buf_allocator.cpp
+index a41bc11..3f29e28 100644
+--- a/src/libcamera/dma_buf_allocator.cpp
++++ b/src/libcamera/dma_buf_allocator.cpp
+@@ -335,6 +335,10 @@ DmaSyncer::~DmaSyncer()
+ 
+ void DmaSyncer::sync(uint64_t step)
+ {
++	/* Buffers backed by a memfd are always coherent and can't be synced. */
++	if (fcntl(fd_.get(), F_GET_SEALS) >= 0)
++		return;
++
+ 	struct dma_buf_sync sync = {
+ 		.flags = flags_ | step
+ 	};
+@@ -344,10 +348,6 @@ void DmaSyncer::sync(uint64_t step)
+ 		ret = ioctl(fd_.get(), DMA_BUF_IOCTL_SYNC, &sync);
+ 	} while (ret && (errno == EINTR || errno == EAGAIN));
+ 
+-	/* Buffers backed by a memfd are always coherent and can't be synced. */
+-	if (ret && errno == ENOTTY)
+-		return;
+-
+ 	if (ret) {
+ 		ret = errno;
+ 		LOG(DmaBufAllocator, Error)
+-- 
+2.47.3
+

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:49:57 +0100
+Subject: [PATCH] fix(softap): bring client mode back after softap without a
+ HAL
+
+Without a vendor HAL all modes share wlan0. Starting softap tears the
+client interface down, but the client mode manager never hears about it
+and stays registered. After softap stopped ActiveModeWarden finds a
+mode manager and does not start client mode again, Wi-Fi stays dead
+until the user turns it off and on.
+
+Report the destroyed interface to its owner. Tear down all previous
+interfaces instead of only the last one, a P2P interface can exist
+besides the client interface.
+---
+ .../com/android/server/wifi/WifiNative.java   | 26 +++++++++++--------
+ .../WifiNativeInterfaceManagementTest.java    |  2 ++
+ 2 files changed, 17 insertions(+), 11 deletions(-)
+
+diff --git a/service/java/com/android/server/wifi/WifiNative.java b/service/java/com/android/server/wifi/WifiNative.java
+index e2f6205fe5..561609d85b 100644
+--- a/service/java/com/android/server/wifi/WifiNative.java
++++ b/service/java/com/android/server/wifi/WifiNative.java
+@@ -650,26 +650,26 @@ public class WifiNative {
+             return ifaceNames;
+         }
+ 
+-        /** Removes the existing iface that does not match the provided id. */
+-        public Iface removeExistingIface(int newIfaceId) {
++        /** Removes the existing ifaces that do not match the provided id. */
++        public List<Iface> removeExistingIfaces(int newIfaceId) {
+             if (mVerboseLoggingEnabled) {
+-                Log.d(TAG, "IfaceManager#removeExistingIface: newIfaceId=" + newIfaceId
++                Log.d(TAG, "IfaceManager#removeExistingIfaces: newIfaceId=" + newIfaceId
+                         + ", pre-map=" + mIfaces);
+             }
+-            Iface removedIface = null;
+-            // The number of ifaces in the database could be 1 existing & 1 new at the max.
+-            if (mIfaces.size() > 2) {
+-                Log.wtf(TAG, "More than 1 existing interface found");
++            List<Iface> removedIfaces = new ArrayList<>();
++            // The database could have 1 STA or AP, 1 P2P & 1 new iface at the max.
++            if (mIfaces.size() > 3) {
++                Log.wtf(TAG, "More than 2 existing interfaces found");
+             }
+             Iterator<Map.Entry<Integer, Iface>> iter = mIfaces.entrySet().iterator();
+             while (iter.hasNext()) {
+                 Map.Entry<Integer, Iface> entry = iter.next();
+                 if (entry.getKey() != newIfaceId) {
+-                    removedIface = entry.getValue();
++                    removedIfaces.add(entry.getValue());
+                     iter.remove();
+                 }
+             }
+-            return removedIface;
++            return removedIfaces;
+         }
+ 
+         @Override
+@@ -1291,9 +1291,13 @@ public class WifiNative {
+     // any active interface.
+     private String handleIfaceCreationWhenVendorHalNotSupported(@NonNull Iface newIface) {
+         synchronized (mLock) {
+-            Iface existingIface = mIfaceMgr.removeExistingIface(newIface.id);
+-            if (existingIface != null) {
++            for (Iface existingIface : mIfaceMgr.removeExistingIfaces(newIface.id)) {
+                 onInterfaceDestroyed(existingIface);
++                // onInterfaceDestroyed() does not tell the mode manager without a vendor HAL. It
++                // has to stop, otherwise client mode does not start again after softap.
++                if (existingIface.externalListener != null) {
++                    existingIface.externalListener.onDestroyed(existingIface.name);
++                }
+                 Log.i(TAG, "Successfully torn down " + existingIface);
+             }
+             // Return the interface name directly from the system property.
+diff --git a/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java b/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java
+index 756dbc597b..d4288fbd73 100644
+--- a/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java
++++ b/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java
+@@ -1309,6 +1309,8 @@ public class WifiNativeInterfaceManagementTest extends WifiBaseTest {
+         executeAndValidateSetupSoftApInterface(true, false, IFACE_NAME_0,
+                 mIfaceCallback1, mIfaceDestroyedListenerCaptor1, mNetworkObserverCaptor1, false,
+                 false, 0);
++        // The client mode manager has to learn that its interface is gone.
++        verify(mIfaceCallback0).onDestroyed(IFACE_NAME_0);
+     }
+ 
+     /**
+-- 
+2.47.3
+

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+firmware_directories /vendor/firmware/
+# TEE, nur mit Schalter: ohne isee.ko und isee-rpmb.ko gibt es die Geraete nicht
+/dev/teei_config 0660 system system
+/dev/teei_client 0660 system system
+/dev/isee_tee0 0660 system drmrpc
+/dev/ut_keymaster 0660 system drmrpc
+/dev/tz_vfs 0660 system system
+/dev/0:0:0:49476 0660 system system

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+label: gpt
+unit: sectors
+first-lba: 2048
+size=4MiB,   name="misc"
+size=64MiB,  name="metadata"
+size=8GiB,   name="super"
+size=64MiB,  name="kernellog"
+size=128MiB, name="logcat"
+             name="userdata"

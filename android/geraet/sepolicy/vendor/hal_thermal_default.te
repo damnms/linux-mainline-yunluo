@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Waermezonen lesen
+r_dir_file(hal_thermal_default, sysfs_thermal)
+allow hal_thermal_default self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
+allow hal_thermal_default self:netlink_generic_socket create_socket_perms_no_ioctl;
+
+# Datei von yunluo-module.sh
+r_dir_file(hal_thermal_default, yunluo_thermal_dev_file)
+
+# Fragt den Power-Dienst nach einer Erweiterung, die es hier nicht gibt, und meldet Statistik
+hal_client_domain(hal_thermal_default, hal_power)
+allow hal_thermal_default fwk_stats_service:service_manager find;

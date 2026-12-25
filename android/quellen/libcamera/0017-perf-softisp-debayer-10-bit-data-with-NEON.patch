@@ -1,0 +1,509 @@
+From 1f8d8f16382df98b470f502431637534a7f12635 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 17/19] perf(softisp): debayer 10-bit data with NEON
+
+A colour matrix raised the time for a frame of 3264x2448 from 14 to 47 ms
+on a small core. With NEON it takes 17 ms with and 14 ms without it, for
+half the resolution. The colours have 15 bits instead of 8 in between,
+which keeps the precision of the sensor in dark parts.
+---
+ src/libcamera/software_isp/debayer_cpu.cpp | 110 ++++++--
+ src/libcamera/software_isp/debayer_cpu.h   |  12 +
+ src/libcamera/software_isp/debayer_neon.h  | 292 +++++++++++++++++++++
+ 3 files changed, 395 insertions(+), 19 deletions(-)
+ create mode 100644 src/libcamera/software_isp/debayer_neon.h
+
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 3f6d545..4bdd7d0 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -874,9 +874,68 @@ int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
+ 	nv12Temp_.clear();
+ 	nv12_ = true;
+ 
++#ifdef LIBCAMERA_DEBAYER_NEON
++	/* Both the full and the half width are processed in whole steps. */
++	useNeon_ = bayer.bitDepth == 10 && bayer.packing == BayerFormat::Packing::None &&
++		   window_.width % (2 * DebayerNeon::kStep) == 0;
++#endif
++
+ 	return 0;
+ }
+ 
++/* Process two lines of the input to one line in half the width */
++void DebayerCpu::halfLine(uint8_t *dst, const uint8_t *line0, const uint8_t *line1)
++{
++#ifdef LIBCAMERA_DEBAYER_NEON
++	if (useNeon_)
++		return neonHalf(dst, line0, line1);
++#endif
++	(this->*debayerHalf_)(dst, line0, line1);
++}
++
++/* Process an even (0) or odd (1) line of the input, for a standard Bayer order */
++void DebayerCpu::fullLine(uint8_t *dst, const uint8_t *src[], unsigned int odd)
++{
++#ifdef LIBCAMERA_DEBAYER_NEON
++	if (useNeon_)
++		return neonFull(dst, src, odd);
++#endif
++	if (odd)
++		debayer1(dst, src);
++	else
++		debayer0(dst, src);
++}
++
++#ifdef LIBCAMERA_DEBAYER_NEON
++void DebayerCpu::neonHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *line1) const
++{
++	const uint16_t *red = reinterpret_cast<const uint16_t *>(redY_ ? line1 : line0);
++	const uint16_t *blue = reinterpret_cast<const uint16_t *>(redY_ ? line0 : line1);
++	const unsigned int width = window_.width / 2;
++
++	if (ccmEnabled_)
++		redX_ ? neon_.half<true, 1>(dst, red, blue, width)
++		      : neon_.half<true, 0>(dst, red, blue, width);
++	else
++		redX_ ? neon_.half<false, 1>(dst, red, blue, width)
++		      : neon_.half<false, 0>(dst, red, blue, width);
++}
++
++void DebayerCpu::neonFull(uint8_t *dst, const uint8_t *src[], unsigned int odd) const
++{
++	const uint16_t *prev = reinterpret_cast<const uint16_t *>(src[0]);
++	const uint16_t *curr = reinterpret_cast<const uint16_t *>(src[1]);
++	const uint16_t *next = reinterpret_cast<const uint16_t *>(src[2]);
++	const bool redLine = odd == redY_;
++	const unsigned int colourX = redLine ? redX_ : 1 - redX_;
++
++	if (ccmEnabled_)
++		neon_.full<true>(dst, prev, curr, next, redLine, colourX, window_.width);
++	else
++		neon_.full<false>(dst, prev, curr, next, redLine, colourX, window_.width);
++}
++#endif
++
+ /**
+  * \brief Configure thread to process a specific part of the image
+  * \param[in] yStart y coordinate of first line to process
+@@ -1149,11 +1208,10 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+ 
+ 		if (half)
+-			(debayer_->*debayer_->debayerHalf_)(rgb + (y & 2) / 2 * rgbStride,
+-							    linePointers[1],
+-							    linePointers[2]);
++			debayer_->halfLine(rgb + (y & 2) / 2 * rgbStride,
++					   linePointers[1], linePointers[2]);
+ 		else
+-			debayer_->debayer0(rgb, linePointers);
++			debayer_->fullLine(rgb, linePointers, 0);
+ 		src += inputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+@@ -1163,7 +1221,7 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 			else
+ 				linePointers[2] = linePointers[0];
+ 
+-			debayer_->debayer1(rgb + rgbStride, linePointers);
++			debayer_->fullLine(rgb + rgbStride, linePointers, 1);
+ 		}
+ 		src += inputStride;
+ 
+@@ -1231,22 +1289,24 @@ void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 	}
+ }
+ 
++/* Contrast and gamma, the values are from 0 to 1. */
++double DebayerCpu::toneCurve(double value, const DebayerParams &params)
++{
++	/* Convert 0..2 to 0..infinity; avoid actual inifinity at tan(pi/2) */
++	/* Apply simple S-curve */
++	if (value < 0.5)
++		value = 0.5 * std::pow(value / 0.5, params.contrastExp);
++	else
++		value = 1.0 - 0.5 * std::pow((1.0 - value) / 0.5, params.contrastExp);
++
++	return std::pow(value, params.gamma);
++}
++
+ void DebayerCpu::updateGammaTable(const DebayerParams &params)
+ {
+-	const float gamma = params.gamma;
+-	const float contrastExp = params.contrastExp;
+-
+-	const float divisor = gammaTable_.size() - 1.0;
+-	for (auto [i, value] : utils::enumerate(gammaTable_)) {
+-		float normalized = i / divisor;
+-		/* Convert 0..2 to 0..infinity; avoid actual inifinity at tan(pi/2) */
+-		/* Apply simple S-curve */
+-		if (normalized < 0.5)
+-			normalized = 0.5 * std::pow(normalized / 0.5, contrastExp);
+-		else
+-			normalized = 1.0 - 0.5 * std::pow((1.0 - normalized) / 0.5, contrastExp);
+-		value = UINT8_MAX * std::pow(normalized, gamma);
+-	}
++	const double divisor = gammaTable_.size() - 1.0;
++	for (auto [i, value] : utils::enumerate(gammaTable_))
++		value = UINT8_MAX * toneCurve(i / divisor, params);
+ }
+ 
+ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+@@ -1264,6 +1324,18 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+ 	};
+ 	const unsigned int gammaTableSize = gammaTable_.size();
+ 
++#ifdef LIBCAMERA_DEBAYER_NEON
++	if (useNeon_ &&
++	    (gammaUpdateNeeded || params.gains != params_.gains ||
++	     matrixChanged(params.combinedMatrix, params_.combinedMatrix))) {
++		std::array<float, 9> matrix;
++		std::copy_n(params.combinedMatrix.data().begin(), matrix.size(), matrix.begin());
++		neon_.setup({ params.blackLevel.r(), params.blackLevel.g(), params.blackLevel.b() },
++			    { params.gains.r(), params.gains.g(), params.gains.b() }, matrix,
++			    [&params](double value) { return toneCurve(value, params); });
++	}
++#endif
++
+ 	const RGB<float> blackIndex = params.blackLevel * kRGBLookupSize;
+ 	const RGB<float> gains = params.gains;
+ 	const RGB<float> div = (RGB<float>(kRGBLookupSize) - blackIndex).max(1.0);
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 617e89f..0f46311 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -26,6 +26,7 @@
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
+ #include "debayer.h"
++#include "debayer_neon.h"
+ 
+ namespace libcamera {
+ 
+@@ -161,6 +162,7 @@ private:
+ 	int setDebayerFunctions(PixelFormat inputFormat,
+ 				PixelFormat outputFormat,
+ 				bool ccmEnabled);
++	static double toneCurve(double value, const DebayerParams &params);
+ 	void updateGammaTable(const DebayerParams &params);
+ 	void updateLookupTables(const DebayerParams &params);
+ 
+@@ -207,6 +209,16 @@ private:
+ 	using debayerHalfFn = void (DebayerCpu::*)(uint8_t *dst, const uint8_t *line0,
+ 						   const uint8_t *line1);
+ 	debayerHalfFn debayerHalf_;
++	void halfLine(uint8_t *dst, const uint8_t *line0, const uint8_t *line1);
++	void fullLine(uint8_t *dst, const uint8_t *src[], unsigned int odd);
++#ifdef LIBCAMERA_DEBAYER_NEON
++	void neonHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *line1) const;
++	void neonFull(uint8_t *dst, const uint8_t *src[], unsigned int odd) const;
++
++	DebayerNeon neon_;
++#endif
++	/* The NEON functions support the input format */
++	bool useNeon_ = false;
+ 	/* Position of the red pixel in the 2x2 Bayer block */
+ 	unsigned int redX_;
+ 	unsigned int redY_;
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+new file mode 100644
+index 0000000..5e519f1
+--- /dev/null
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -0,0 +1,292 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Debayering of unpacked 10-bit data with NEON
++ *
++ * The colours are computed with 15 bits instead of lookup tables with 8 bits.
++ * This keeps the precision of the sensor in dark parts of the image, and makes
++ * a colour matrix nearly free.
++ */
++
++#pragma once
++
++#if defined(__aarch64__) && defined(__ARM_FEATURE_QRDMX)
++#define LIBCAMERA_DEBAYER_NEON 1
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <stdint.h>
++
++#include <arm_neon.h>
++
++namespace libcamera {
++
++class DebayerNeon
++{
++public:
++	/* The functions process this many pixels at once */
++	static constexpr unsigned int kStep = 16;
++
++	/*
++	 * Black level and gains are in the order red, green, blue, the matrix is
++	 * in rows. The black level is relative to the largest value. The curve
++	 * converts linear values to the output, both from 0 to 1.
++	 */
++	template<typename Curve>
++	void setup(const std::array<float, 3> &black, const std::array<float, 3> &gains,
++		   const std::array<float, 9> &matrix, Curve curve)
++	{
++		std::array<double, 3> scaled;
++		for (unsigned int i = 0; i < 3; i++) {
++			const double level = black[i] * kWhite;
++			black_[i] = std::lround(level);
++			/* White shall become 1.0, which is 32768. */
++			scaled[i] = gains[i] * 32768.0 / ((kWhite - level) * 8);
++		}
++
++		const double largest = std::max({ scaled[0], scaled[1], scaled[2], 1.0 });
++		gainShift_ = std::ilogb(largest) + 1;
++		for (unsigned int i = 0; i < 3; i++)
++			gains_[i] = toFixed(std::ldexp(scaled[i], -gainShift_));
++
++		for (unsigned int i = 0; i < 9; i++)
++			matrix_[i] = toFixed(matrix[i] / (1 << kMatrixShift));
++
++		/*
++		 * The curve consists of straight lines, four for each doubling of
++		 * the value. The first line begins at zero.
++		 */
++		for (unsigned int i = 0; i < kSegments; i++) {
++			const double unit = std::ldexp(1.0, static_cast<int>(i / 4) - 8);
++			const double x0 = i ? unit * (4 + i % 4) / 4 : 0;
++			const double x1 = unit * (5 + i % 4) / 4;
++			const double y0 = curve(x0) * 255 * 64;
++			const double y1 = curve(x1) * 255 * 64;
++			/* Position in the normalised value, see curve() */
++			const double n0 = i ? (4 + i % 4) / 8.0 : 0;
++			const double n1 = (5 + i % 4) / 8.0;
++			const double slope = std::min((y1 - y0) / (n1 - n0), 32767.0);
++			const int16_t offset = std::lround(y0 - slope * n0);
++			const int16_t fixed = std::lround(slope);
++
++			offsetLow_[i] = offset & 0xff;
++			offsetHigh_[i] = static_cast<uint16_t>(offset) >> 8;
++			slopeLow_[i] = fixed & 0xff;
++			slopeHigh_[i] = static_cast<uint16_t>(fixed) >> 8;
++		}
++	}
++
++	/*
++	 * Make one XRGB8888 pixel of each 2x2 Bayer block. redX is the position
++	 * of red in its line, blue has the other one.
++	 */
++	template<bool useMatrix, unsigned int redX>
++	void half(uint8_t *dst, const uint16_t *redLine, const uint16_t *blueLine,
++		  unsigned int width) const
++	{
++		const Constants c(*this);
++
++		for (unsigned int x = 0; x < width; x += kStep) {
++			uint16x8_t r[2], g[2], b[2];
++
++			/* The small cores wait for the memory otherwise. */
++			__builtin_prefetch(redLine + kPrefetch);
++			__builtin_prefetch(blueLine + kPrefetch);
++
++			for (unsigned int i = 0; i < 2; i++) {
++				const uint16x8x2_t red = vld2q_u16(redLine);
++				const uint16x8x2_t blue = vld2q_u16(blueLine);
++				redLine += 16;
++				blueLine += 16;
++
++				r[i] = vshlq_n_u16(red.val[redX], 2);
++				g[i] = vshlq_n_u16(vaddq_u16(red.val[1 - redX],
++							     blue.val[redX]), 1);
++				b[i] = vshlq_n_u16(blue.val[1 - redX], 2);
++			}
++
++			store<useMatrix>(dst, c, r, g, b);
++			dst += 4 * kStep;
++		}
++	}
++
++	/*
++	 * Interpolate one line. It has green pixels and those of one other
++	 * colour, which begin at colourX. The line needs one more pixel at both
++	 * ends, as do the ones above and below.
++	 */
++	template<bool useMatrix>
++	void full(uint8_t *dst, const uint16_t *prev, const uint16_t *curr,
++		  const uint16_t *next, bool redLine, unsigned int colourX,
++		  unsigned int width) const
++	{
++		const Constants c(*this);
++		const uint16x8_t isColour =
++			vreinterpretq_u16_u32(vdupq_n_u32(colourX ? 0xffff0000 : 0x0000ffff));
++
++		for (unsigned int x = 0; x < width; x += kStep) {
++			uint16x8_t own[2], green[2], other[2];
++
++			__builtin_prefetch(next + kPrefetch);
++
++			for (unsigned int i = 0; i < 2; i++) {
++				const uint16x8_t centre = vld1q_u16(curr);
++				const uint16x8_t sides = vaddq_u16(vld1q_u16(curr - 1),
++								   vld1q_u16(curr + 1));
++				const uint16x8_t column = vaddq_u16(vld1q_u16(prev),
++								    vld1q_u16(next));
++				const uint16x8_t corners =
++					vaddq_u16(vaddq_u16(vld1q_u16(prev - 1),
++							    vld1q_u16(prev + 1)),
++						  vaddq_u16(vld1q_u16(next - 1),
++							    vld1q_u16(next + 1)));
++				const uint16x8_t centre4 = vshlq_n_u16(centre, 2);
++
++				own[i] = vbslq_u16(isColour, centre4,
++						   vshlq_n_u16(sides, 1));
++				green[i] = vbslq_u16(isColour, vaddq_u16(sides, column),
++						     centre4);
++				other[i] = vbslq_u16(isColour, corners,
++						     vshlq_n_u16(column, 1));
++				prev += 8;
++				curr += 8;
++				next += 8;
++			}
++
++			if (redLine)
++				store<useMatrix>(dst, c, own, green, other);
++			else
++				store<useMatrix>(dst, c, other, green, own);
++			dst += 4 * kStep;
++		}
++	}
++
++private:
++	/* Largest value of the sums of 10-bit pixels, which have 12 bits */
++	static constexpr double kWhite = 1023 * 4;
++	static constexpr unsigned int kMatrixShift = 2;
++	/* Pixels to fetch in advance */
++	static constexpr unsigned int kPrefetch = 256;
++	static constexpr unsigned int kSegments = 32;
++
++	static int16_t toFixed(double value)
++	{
++		return std::clamp<long>(std::lround(value * 32768), -32768, 32767);
++	}
++
++	struct Constants {
++		Constants(const DebayerNeon &p)
++			: gainShift(vdupq_n_s16(p.gainShift_)),
++			  offsetLow(vld1q_u8_x2(p.offsetLow_.data())),
++			  offsetHigh(vld1q_u8_x2(p.offsetHigh_.data())),
++			  slopeLow(vld1q_u8_x2(p.slopeLow_.data())),
++			  slopeHigh(vld1q_u8_x2(p.slopeHigh_.data()))
++		{
++			for (unsigned int i = 0; i < 3; i++) {
++				black[i] = vdupq_n_s16(p.black_[i]);
++				gain[i] = vdupq_n_s16(p.gains_[i]);
++			}
++			for (unsigned int i = 0; i < 9; i++)
++				matrix[i] = vdupq_n_s16(p.matrix_[i]);
++		}
++
++		int16x8_t black[3];
++		int16x8_t gain[3];
++		int16x8_t gainShift;
++		int16x8_t matrix[9];
++		uint8x16x2_t offsetLow;
++		uint8x16x2_t offsetHigh;
++		uint8x16x2_t slopeLow;
++		uint8x16x2_t slopeHigh;
++	};
++
++	/* Limits the values to white, so that bright parts do not get a colour */
++	static inline int16x8_t balance(const Constants &c, unsigned int i, uint16x8_t value)
++	{
++		const int16x8_t v =
++			vshlq_n_s16(vsubq_s16(vreinterpretq_s16_u16(value), c.black[i]), 3);
++		return vqshlq_s16(vqrdmulhq_s16(v, c.gain[i]), c.gainShift);
++	}
++
++	static inline int16x8_t row(const Constants &c, unsigned int i,
++				    int16x8_t r, int16x8_t g, int16x8_t b)
++	{
++		int16x8_t sum = vqrdmulhq_s16(r, c.matrix[i]);
++		sum = vqrdmlahq_s16(sum, g, c.matrix[i + 1]);
++		sum = vqrdmlahq_s16(sum, b, c.matrix[i + 2]);
++		return vqshlq_n_s16(sum, kMatrixShift);
++	}
++
++	static inline uint8x16_t curve(const Constants &c, const int16x8_t in[2])
++	{
++		int16x8_t normalised[2];
++		int16x8_t index[2];
++
++		for (unsigned int i = 0; i < 2; i++) {
++			const int16x8_t value = vmaxq_s16(in[i], vdupq_n_s16(0));
++			/* Move the highest bit to bit 14, the tiny values less. */
++			const int16x8_t shift =
++				vminq_s16(vsubq_s16(vclzq_s16(value), vdupq_n_s16(1)),
++					  vdupq_n_s16(7));
++			normalised[i] = vshlq_s16(value, shift);
++			/* The two bits below the highest one and its position */
++			index[i] = vsubq_s16(vaddq_s16(vshrq_n_s16(normalised[i], 12),
++						       vdupq_n_s16(24)),
++					     vshlq_n_s16(shift, 2));
++		}
++
++		const uint8x16_t n = vqmovun_high_s16(vqmovun_s16(index[0]), index[1]);
++		const uint8x16_t offsetLow = vqtbl2q_u8(c.offsetLow, n);
++		const uint8x16_t offsetHigh = vqtbl2q_u8(c.offsetHigh, n);
++		const uint8x16_t slopeLow = vqtbl2q_u8(c.slopeLow, n);
++		const uint8x16_t slopeHigh = vqtbl2q_u8(c.slopeHigh, n);
++
++		const int16x8_t low =
++			vqrdmlahq_s16(vreinterpretq_s16_u8(vzip1q_u8(offsetLow, offsetHigh)),
++				      normalised[0],
++				      vreinterpretq_s16_u8(vzip1q_u8(slopeLow, slopeHigh)));
++		const int16x8_t high =
++			vqrdmlahq_s16(vreinterpretq_s16_u8(vzip2q_u8(offsetLow, offsetHigh)),
++				      normalised[1],
++				      vreinterpretq_s16_u8(vzip2q_u8(slopeLow, slopeHigh)));
++
++		return vqrshrun_high_n_s16(vqrshrun_n_s16(low, 6), high, 6);
++	}
++
++	template<bool useMatrix>
++	static inline void store(uint8_t *dst, const Constants &c, const uint16x8_t red[2],
++				 const uint16x8_t green[2], const uint16x8_t blue[2])
++	{
++		int16x8_t r[2], g[2], b[2];
++
++		for (unsigned int i = 0; i < 2; i++) {
++			r[i] = balance(c, 0, red[i]);
++			g[i] = balance(c, 1, green[i]);
++			b[i] = balance(c, 2, blue[i]);
++
++			if constexpr (useMatrix) {
++				const int16x8_t r0 = r[i], g0 = g[i], b0 = b[i];
++				r[i] = row(c, 0, r0, g0, b0);
++				g[i] = row(c, 3, r0, g0, b0);
++				b[i] = row(c, 6, r0, g0, b0);
++			}
++		}
++
++		const uint8x16x4_t pixels{ { curve(c, b), curve(c, g), curve(c, r),
++					     vdupq_n_u8(255) } };
++		vst4q_u8(dst, pixels);
++	}
++
++	std::array<int16_t, 3> black_{};
++	std::array<int16_t, 3> gains_{};
++	int16_t gainShift_ = 0;
++	std::array<int16_t, 9> matrix_{};
++	std::array<uint8_t, kSegments> offsetLow_{};
++	std::array<uint8_t, kSegments> offsetHigh_{};
++	std::array<uint8_t, kSegments> slopeLow_{};
++	std::array<uint8_t, kSegments> slopeHigh_{};
++};
++
++} /* namespace libcamera */
++
++#endif
+-- 
+2.47.3
+

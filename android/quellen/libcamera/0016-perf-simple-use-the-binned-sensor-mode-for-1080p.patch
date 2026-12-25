@@ -1,0 +1,44 @@
+From 2a622bc10262e884dbd15d08fdbfdc4b4ad79995 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 16/19] perf(simple): use the binned sensor mode for 1080p
+
+The software ISP can upscale NV12 a little. Take this into account when
+choosing the sensor mode, so that preview and video need a quarter of the
+pixels. Photos use the full resolution.
+---
+ src/libcamera/pipeline/simple/simple.cpp | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index cfcb0e4..812926b 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1276,14 +1276,22 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 	/*
+ 	 * Then pick, among the possible configuration for the pixel format,
+ 	 * the smallest sensor resolution that can accommodate all streams
+-	 * without upscaling.
++	 * without upscaling. NV12 from the software ISP may be upscaled a
++	 * little: binning in the sensor costs less and has less noise than
++	 * reducing a larger image.
+ 	 */
++	const bool allNV12 =
++		std::all_of(config_.begin(), config_.end(),
++			    [](const StreamConfiguration &cfg) {
++				    return cfg.pixelFormat == formats::NV12;
++			    });
+ 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
+ 	pipeConfig_ = nullptr;
+ 
+ 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
+ 		const Size &captureSize = pipeConfig->captureSize;
+-		const Size &maxOutputSize = pipeConfig->outputSizes.max;
++		const Size &maxOutputSize = allNV12 ? pipeConfig->upscaledSizes.max
++						    : pipeConfig->outputSizes.max;
+ 
+ 		if (maxOutputSize.width >= maxProcessedStreamSize.width &&
+ 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
+-- 
+2.47.3
+

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- external/libcamera kommt aus quellen/libcamera-android, siehe kamera-hal/HINWEISE.md -->
+<manifest>
+  <remove-project name="platform/external/libcamera" />
+</manifest>

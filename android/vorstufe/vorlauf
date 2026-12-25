@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# vorlauf: alles, was vor Androids SELinux-Regeln geschehen muss, noch in der Domaene kernel: Geraetedateien anlegen,
+# Fehlstarts zaehlen, Kernel-Log beginnen, in der Entwicklungsversion die USB-Konsole vorbereiten. Danach wechselt "rettung" in die eigene Domaene.
+# Drei Starts hintereinander ohne "bleib": Bootloader. Sonst wechselt der nach sieben Versuchen auf Slot A.
+export PATH=/bin
+/bin/busybox --install -s /bin
+sag() { echo "rettung: $*" >/dev/kmsg; }
+# Die Alltagsversion meldet nur Fehler und hat keine Konsole ueber USB
+if [ -e /alltag ]; then info() { :; }; else info() { sag "$@"; }; fi
+info "laeuft"
+# Nur die gebrauchten Geraete, unter festem Namen. Spaeter darf die Domaene keine mehr anlegen
+knoten() { mknod -m 600 /dev/$2 $1 $(tr : ' ' <$3/dev) || sag "kein /dev/$2"; }
+knoten c watchdog0 /sys/class/watchdog/watchdog0
+
+if [ ! -e /alltag ]; then
+	G=/sys/kernel/config/usb_gadget/rettung
+	# Zuerst Androids Geraet: Android beobachtet nur android0, den Eintrag des ersten. Sonst sieht es kein Kabel und startet kein MTP
+	mkdir -p ${G%/*}/g1
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/acm.0
+	echo 0x1d6b >$G/idVendor; echo 0x0104 >$G/idProduct
+	echo mainline >$G/strings/0x409/manufacturer
+	echo "Redmi Pad Rettung" >$G/strings/0x409/product
+	echo yunluo-rettung >$G/strings/0x409/serialnumber
+	ln -s $G/functions/acm.0 $G/configs/c.1/
+	knoten c ttyGS0 /sys/class/tty/ttyGS0
+	# Spaeter schaltet Androids Dienst yunluo-usb den Anschluss um, er laeuft als system (1000)
+	chown 1000:1000 $G/UDC
+	i=0; until u=$(ls /sys/class/udc | head -n1); { [ -n "$u" ] && echo "$u" >$G/UDC; } || [ $i -ge 40 ]; do sleep 0.05; i=$((i + 1)); done
+fi
+
+# Fehlstarts zaehlen: zaehle GERAET SEKTOR KENNUNG. Android setzt den Zaehler zurueck, wenn es fertig gestartet ist
+zaehle() {
+	n=$(dd if=$1 bs=512 skip=$2 count=1 2>/dev/null | head -n1 | tr -dc 0-9); n=$((${n:-0} + 1)); [ $n -lt 100 ] || n=1
+	z=$n; [ $n -le 3 ] || z=0
+	echo "$3$z" | dd of=$1 bs=512 seek=$2 conv=sync,notrunc,fsync 2>/dev/null || sag "Zaehler der Fehlstarts nicht geschrieben"
+	if [ $n -gt 3 ]; then sag "dreimal nicht fertig gestartet, Neustart in den Bootloader"; sleep 1; neustart bootloader; sleep 60; fi
+	info "Fehlstarts davor: $((n - 1))"
+}
+# Vom internen Speicher: Zaehler in misc bei 1 MiB, er geht so auch ohne microSD. Android und Bootloader benutzen nur die ersten 64 KiB.
+# Steht dort etwas Fremdes, bleibt misc unberuehrt
+gezaehlt=; m=$(grep -lx PARTNAME=misc /sys/block/sd*/sd*/uevent 2>/dev/null | head -n1)
+if [ -n "$m" ]; then
+	knoten b misc ${m%/uevent}
+	case $(dd if=/dev/misc bs=512 skip=2048 count=1 2>/dev/null | tr -d '\0' | head -n1) in
+	'' | 'yunluo '*) zaehle /dev/misc 2048 'yunluo '; gezaehlt=ja ;;
+	*) sag "misc: Platz des Zaehlers ist belegt" ;;
+	esac
+	rm /dev/misc
+fi
+# Partition "kernellog" am Namen finden, nie an der Nummer. Die Karte meldet sich nach 0,5 s, hoechstens 3 s warten
+karte() { for p in /sys/block/mmcblk*/mmcblk*p*; do grep -q '^PARTNAME=kernellog$' $p/uevent 2>/dev/null && { echo $p; return 0; }; done; return 1; }
+i=0; until p=$(karte) || [ $i -ge 60 ]; do sleep 0.05; i=$((i + 1)); done
+if [ -n "$p" ]; then
+	knoten b kernellog $p
+	# Ohne misc zaehlt die Karte, hinter dem Zaehler von kmsglog (57 MiB)
+	[ -n "$gezaehlt" ] || zaehle /dev/kernellog 116736 ''
+	kmsglog /dev/kernellog 3>&- &
+else info "keine Partition kernellog"; fi
+
+echo bereit >&3; exec 3>&-
+# Mit den Regeln darf kernel nichts mehr starten ausser dem Wechsel der Domaene
+exec wechsel

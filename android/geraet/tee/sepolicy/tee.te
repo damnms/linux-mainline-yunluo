@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Types of the Microtrust TEE, names as in device/mediatek/sepolicy_vndr
+type teei_config_device, dev_type;
+type teei_client_device, dev_type;
+type teei_vfs_device, dev_type;
+type teei_rpmb_device, dev_type;
+vendor_restricted_prop(vendor_teei_prop)
+
+# No rule for block devices: the daemon must not reach proinfo or persist
+allow tee self:capability sys_rawio;
+allow tee { teei_config_device teei_client_device teei_vfs_device teei_rpmb_device }:chr_file rw_file_perms;
+allow tee mnt_vendor_file:dir create_dir_perms;
+allow tee mnt_vendor_file:file create_file_perms;
+r_dir_file(tee, vendor_file)
+set_prop(tee, vendor_teei_prop)
+
+allow { hal_keymint_default hal_gatekeeper_default } teei_client_device:chr_file rw_file_perms;
+set_prop(hal_keymint_default, vendor_teei_prop)
+get_prop(hal_gatekeeper_default, vendor_teei_prop)

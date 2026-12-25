@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@localhost>
+Date: Wed, 23 Dec 2026 19:46:09 +0100
+Subject: [PATCH 2/5] fix(encoder): do not divide by an infinite key frame
+ interval
+
+A negative or infinite interval means that only the first frame is a key
+frame. It became a period of 0, and V4L2Encoder computes the remainder of
+a division by it. On arm64 this made every frame a key frame.
+
+Claude Code (Anthropic) wrote this change.
+---
+ components/EncodeInterface.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/components/EncodeInterface.cpp b/components/EncodeInterface.cpp
+index 12152e6..20a9604 100644
+--- a/components/EncodeInterface.cpp
++++ b/components/EncodeInterface.cpp
+@@ -384,8 +384,9 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
+ }
+ 
+ uint32_t EncodeInterface::getKeyFramePeriod() const {
++    // Only the first frame is a key frame. The encoder divides by the period, so it cannot be 0.
+     if (mKeyFramePeriodUs->value < 0 || mKeyFramePeriodUs->value == INT64_MAX) {
+-        return 0;
++        return UINT32_MAX;
+     }
+     double period = mKeyFramePeriodUs->value / 1e6 * mFrameRate->value;
+     return static_cast<uint32_t>(std::max(std::min(std::round(period), double(UINT32_MAX)), 1.));

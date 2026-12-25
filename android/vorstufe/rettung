@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# rettung: Watchdog, Konsole ueber USB (nicht im Alltag), Neustart in den Bootloader nach 15 min. Laeuft in der SELinux-Domaene yunluo_rettung.
+# Android meldet ueber /dev/kmsg "rettung: bleib", das hebt die Frist auf. Den USB-Anschluss schaltet yunluo-entwicklung.sh um.
+# Dateien schreiben darf die Domaene nicht, auch nicht auf dem eigenen tmpfs.
+sag() { echo "rettung: $*" >/dev/kmsg; }
+read -r k </proc/self/attr/current
+case $k in u:r:yunluo_rettung:*) [ -e /alltag ] || sag "Domaene $k" ;; *) sag "falsche Domaene $k" ;; esac
+bleib=; trap 'bleib=1' USR1
+watchdog -F -T 30 -t 10 /dev/watchdog0 &
+
+[ -e /alltag ] || (while :; do setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done) &
+
+(cat /dev/kmsg | while read -r z; do
+	case $z in
+	*"rettung: bleib"*) kill -USR1 $$
+		[ ! -e /dev/kernellog ] || echo 0 | dd of=/dev/kernellog bs=512 seek=116736 conv=sync,notrunc,fsync 2>/dev/null || sag "Zaehler der Fehlstarts nicht geschrieben" ;;
+	esac
+done) &
+
+while sleep 5; do
+	read -r u x </proc/uptime
+	if [ -z "$bleib" ] && [ "${u%.*}" -ge 900 ]; then
+		sag "Android nach 15 min nicht fertig, Neustart in den Bootloader"; sleep 3; neustart bootloader; sleep 60
+	fi
+done

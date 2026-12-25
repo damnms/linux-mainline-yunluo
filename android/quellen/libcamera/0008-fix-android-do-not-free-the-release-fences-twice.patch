@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 12:05:48 +0100
+Subject: [PATCH 8/8] fix(android): do not free the release fences twice
+
+freeReleaseFences() deleted the handle of the input buffer again for each
+output buffer and closed descriptors that the NativeHandle owns. The
+provider died with a Scudo error now and then. Hand the fence of the HAL
+over instead of duplicating it, the original was never closed.
+---
+ .../hal/device/LibcameraDeviceSession.cpp      | 18 +++++-------------
+ 1 file changed, 5 insertions(+), 13 deletions(-)
+
+diff --git a/src/android/hal/device/LibcameraDeviceSession.cpp b/src/android/hal/device/LibcameraDeviceSession.cpp
+index a2e7b73..959bbaa 100644
+--- a/src/android/hal/device/LibcameraDeviceSession.cpp
++++ b/src/android/hal/device/LibcameraDeviceSession.cpp
+@@ -501,21 +501,13 @@ void LibcameraDeviceSession::ResultBatcher::sendBatchShutterCbsLocked(
+ }
+ 
+ void LibcameraDeviceSession::ResultBatcher::freeReleaseFences(std::vector<CaptureResult>& results) {
++    // The NativeHandle owns the file descriptors, replacing it closes them
+     for (auto& result : results) {
+-        native_handle_t* handle = makeFromAidl(result.inputBuffer.releaseFence);
+-        if (handle != nullptr) {
+-            native_handle_close(handle);
+-            native_handle_delete(handle);
+-        }
++        result.inputBuffer.releaseFence = NativeHandle();
+         for (auto& buf : result.outputBuffers) {
+-            native_handle_t* resultFence = makeFromAidl(buf.releaseFence);
+-            if (resultFence != nullptr) {
+-                native_handle_close(handle);
+-                native_handle_delete(handle);
+-            }
++            buf.releaseFence = NativeHandle();
+         }
+     }
+-    return;
+ }
+ 
+ void LibcameraDeviceSession::ResultBatcher::moveStreamBuffer(StreamBuffer&& src, StreamBuffer& dst) {
+@@ -1446,7 +1438,7 @@ status_t LibcameraDeviceSession::constructCaptureResult(CaptureResult& result,
+         if (hal_result->input_buffer->release_fence != -1) {
+             native_handle_t* handle = native_handle_create(/*numFds*/1, /*numInts*/0);
+             handle->data[0] = hal_result->input_buffer->release_fence;
+-            result.inputBuffer.releaseFence = android::dupToAidl(handle);
++            result.inputBuffer.releaseFence = android::makeToAidl(handle);
+             native_handle_delete(handle);
+         } else {
+             result.inputBuffer.releaseFence = NativeHandle();
+@@ -1473,7 +1465,7 @@ status_t LibcameraDeviceSession::constructCaptureResult(CaptureResult& result,
+         if (hal_result->output_buffers[i].release_fence != -1) {
+             native_handle_t* handle = native_handle_create(/*numFds*/1, /*numInts*/0);
+             handle->data[0] = hal_result->output_buffers[i].release_fence;
+-            result.outputBuffers[i].releaseFence = android::dupToAidl(handle);
++            result.outputBuffers[i].releaseFence = android::makeToAidl(handle);
+             native_handle_delete(handle);
+         } else {
+             result.outputBuffers[i].releaseFence = NativeHandle();
+-- 
+2.47.3
+

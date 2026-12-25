@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:30:47 +0100
+Subject: [PATCH 3/3] feat(video): decode h264 on request api hardware
+
+Pictures are copied straight into the graphic block. If the hardware
+refuses a stream or stops working, the decoder is reopened for software
+and the packet is sent again.
+---
+ C2FFMPEGVideoDecodeComponent.cpp | 76 ++++++++++++++++++++++++++++----
+ C2FFMPEGVideoDecodeComponent.h   |  4 ++
+ ffmpeg_utils/ffmpeg_hwaccel.c    | 38 ++++++++++++++++
+ ffmpeg_utils/ffmpeg_hwaccel.h    |  4 ++
+ ffmpeg_utils/ffmpeg_utils.h      |  1 +
+ 5 files changed, 114 insertions(+), 9 deletions(-)
+
+diff --git a/C2FFMPEGVideoDecodeComponent.cpp b/C2FFMPEGVideoDecodeComponent.cpp
+index fd8ce98..4b26697 100644
+--- a/C2FFMPEGVideoDecodeComponent.cpp
++++ b/C2FFMPEGVideoDecodeComponent.cpp
+@@ -43,7 +43,10 @@ C2FFMPEGVideoDecodeComponent::C2FFMPEGVideoDecodeComponent(
+       mFFMPEGInitialized(false),
+       mCodecAlreadyOpened(false),
+       mExtradataReady(false),
+-      mEOSSignalled(false) {
++      mEOSSignalled(false),
++      mHwRequested(false),
++      mHwDisabled(false),
++      mHasOutput(false) {
+     ALOGD("C2FFMPEGVideoDecodeComponent: mediaType = %s", componentInfo->mediaType);
+ }
+ 
+@@ -123,10 +126,12 @@ c2_status_t C2FFMPEGVideoDecodeComponent::openDecoder() {
+         mCtx->flags2 |= AV_CODEC_FLAG2_FAST;
+     }
+ 
+-    ffmpeg_hwaccel_init(mCtx);
++    mHasOutput = false;
++    mHwRequested = !mHwDisabled && ffmpeg_hwaccel_init(mCtx) > 0;
+ 
+     ALOGD("openDecoder: opening ffmpeg decoder(%s): threads = %d, hw = %s",
+-          avcodec_get_name(mCtx->codec_id), mCtx->thread_count, mCtx->hw_device_ctx ? "yes" : "no");
++          avcodec_get_name(mCtx->codec_id), mCtx->thread_count,
++          mHwRequested || mCtx->hw_device_ctx ? "yes" : "no");
+ 
+     int err = avcodec_open2(mCtx, mCtx->codec, NULL);
+     if (err < 0) {
+@@ -149,6 +154,35 @@ c2_status_t C2FFMPEGVideoDecodeComponent::openDecoder() {
+     return C2_OK;
+ }
+ 
++// Replaces the decoder by one without hardware. The packet which failed has to
++// be sent again. Pictures still in the old decoder are lost.
++c2_status_t C2FFMPEGVideoDecodeComponent::fallbackToSoftware() {
++    ALOGW("fallbackToSoftware: %d x %d, had output = %d",
++          mCtx->coded_width, mCtx->coded_height, mHasOutput);
++
++    uint8_t* extradata = mCtx->extradata;
++    int extradata_size = mCtx->extradata_size;
++
++    mCtx->extradata = NULL;
++    mCtx->extradata_size = 0;
++    if (mFrame) {
++        av_frame_free(&mFrame);
++    }
++    avcodec_free_context(&mCtx);
++    mCodecAlreadyOpened = false;
++    mHwRequested = false;
++    mHwDisabled = true;
++
++    c2_status_t err = initDecoder();
++    if (err != C2_OK) {
++        av_free(extradata);
++        return err;
++    }
++    mCtx->extradata = extradata;
++    mCtx->extradata_size = extradata_size;
++    return openDecoder();
++}
++
+ void C2FFMPEGVideoDecodeComponent::deInitDecoder() {
+     ALOGD("%p deInitDecoder: %p", this, mCtx);
+     if (mCtx) {
+@@ -173,6 +207,9 @@ void C2FFMPEGVideoDecodeComponent::deInitDecoder() {
+     }
+     mEOSSignalled = false;
+     mExtradataReady = false;
++    mHwRequested = false;
++    mHwDisabled = false;
++    mHasOutput = false;
+     mPendingWorkQueue.clear();
+ }
+ 
+@@ -233,18 +270,21 @@ c2_status_t C2FFMPEGVideoDecodeComponent::sendInputBuffer(
+ }
+ 
+ c2_status_t C2FFMPEGVideoDecodeComponent::receiveFrame(bool* hasPicture) {
+-    int err = avcodec_receive_frame(mCtx, mFrame);
++    int err;
+ 
+     *hasPicture = false;
+-    if (err == 0) {
++    while ((err = avcodec_receive_frame(mCtx, mFrame)) == 0) {
+         err = ffmpeg_hwaccel_get_frame(mCtx, mFrame);
+         if (err == 0) {
+             *hasPicture = true;
+-        } else {
+-            ALOGE("receiveFrame: failed to receive frame from HW decoder err = %d", err);
+-            // Don't send error to client, skip frame!
++            mHasOutput = true;
++            return C2_OK;
+         }
+-    } else if (err != AVERROR(EAGAIN) && err != AVERROR_EOF) {
++        ALOGE("receiveFrame: failed to receive frame from HW decoder err = %d", err);
++        // Don't send error to client, skip frame!
++        av_frame_unref(mFrame);
++    }
++    if (err != AVERROR(EAGAIN) && err != AVERROR_EOF) {
+         ALOGE("receiveFrame: failed to receive frame from decoder err = %d", err);
+         // Don't report error to client.
+     }
+@@ -265,6 +305,17 @@ c2_status_t C2FFMPEGVideoDecodeComponent::getOutputBuffer(C2GraphicView* outBuff
+     linesize[1] = layout.planes[C2PlanarLayout::PLANE_U].rowInc;
+     linesize[2] = layout.planes[C2PlanarLayout::PLANE_V].rowInc;
+ 
++    if (av_v4l2request_is_frame(mFrame)) {
++        // Straight from the buffer of the hardware into the graphic block
++        int err = av_v4l2request_copy(mFrame, data, linesize,
++                                      layout.planes[C2PlanarLayout::PLANE_U].colInc);
++        if (err < 0) {
++            ALOGE("getOutputBuffer: copy failed: %s", av_err2str(err));
++            return C2_CORRUPTED;
++        }
++        return C2_OK;
++    }
++
+     mImgConvertCtx = sws_getCachedContext(currentImgConvertCtx,
+            mFrame->width, mFrame->height, (AVPixelFormat)mFrame->format,
+            mFrame->width, mFrame->height, AV_PIX_FMT_YUV420P,
+@@ -592,6 +643,13 @@ void C2FFMPEGVideoDecodeComponent::process(
+         while (!inputConsumed || outputAvailable) {
+             if (!inputConsumed) {
+                 err = sendInputBuffer(&rView, work->input.ordinal.frameIndex.peekll());
++                if (err == C2_OK && mHwRequested && inSize &&
++                        ffmpeg_hwaccel_failed(mCtx, mHasOutput)) {
++                    err = fallbackToSoftware();
++                    if (err == C2_OK) {
++                        err = sendInputBuffer(&rView, work->input.ordinal.frameIndex.peekll());
++                    }
++                }
+                 if (err == C2_OK) {
+                     inputConsumed = true;
+                     outputAvailable = true;
+diff --git a/C2FFMPEGVideoDecodeComponent.h b/C2FFMPEGVideoDecodeComponent.h
+index 241ddcf..6194ca1 100644
+--- a/C2FFMPEGVideoDecodeComponent.h
++++ b/C2FFMPEGVideoDecodeComponent.h
+@@ -50,6 +50,7 @@ protected:
+ private:
+     c2_status_t initDecoder();
+     c2_status_t openDecoder();
++    c2_status_t fallbackToSoftware();
+     void deInitDecoder();
+     c2_status_t processCodecConfig(C2ReadView* inBuffer);
+     c2_status_t sendInputBuffer(C2ReadView* inBuffer, int64_t timestamp);
+@@ -75,6 +76,9 @@ private:
+     bool mCodecAlreadyOpened;
+     bool mExtradataReady;
+     bool mEOSSignalled;
++    bool mHwRequested;  // mCtx was opened for the H.264 hardware
++    bool mHwDisabled;   // the hardware did not work for this stream
++    bool mHasOutput;    // at least one picture since the decoder was opened
+     std::deque<PendingWork> mPendingWorkQueue;
+ };
+ 
+diff --git a/ffmpeg_utils/ffmpeg_hwaccel.c b/ffmpeg_utils/ffmpeg_hwaccel.c
+index 531a454..57fbdea 100644
+--- a/ffmpeg_utils/ffmpeg_hwaccel.c
++++ b/ffmpeg_utils/ffmpeg_hwaccel.c
+@@ -4,9 +4,42 @@
+ #include <cutils/properties.h>
+ 
+ #include "ffmpeg_hwaccel.h"
++#include "libavcodec/v4l2_request_h264.h"
+ #include "libavutil/opt.h"
+ 
++static int init_h264(AVCodecContext *avctx) {
++    if (!property_get_bool("persist.vendor.ffmpeg_codec2.v4l2request.h264", 1))
++        return 0;
++    if (!av_v4l2request_available()) {
++        ALOGW("ffmpeg_hwaccel_init: no H.264 request API decoder, using software");
++        return 0;
++    }
++
++    // FFmpeg finds and opens the device once it has seen the SPS. If it
++    // refuses the stream, FFmpeg chooses its software decoder.
++    avctx->get_format = av_v4l2request_get_format;
++    avctx->thread_count = 1;
++    if (property_get_bool("persist.vendor.ffmpeg_codec2.v4l2request.multislice", 0))
++        avctx->hwaccel_flags |= AV_V4L2REQUEST_FLAG_MULTISLICE;
++    return 1;
++}
++
++int ffmpeg_hwaccel_failed(AVCodecContext *avctx, int has_output) {
++    switch (av_v4l2request_state(avctx)) {
++        case AV_V4L2REQUEST_FAILED:
++            return 1;
++        case AV_V4L2REQUEST_SOFTWARE:
++            // Works, but with a single thread. Not worth losing pictures.
++            return !has_output;
++        default:
++            return 0;
++    }
++}
++
+ int ffmpeg_hwaccel_init(AVCodecContext *avctx) {
++    if (avctx->codec_id == AV_CODEC_ID_H264)
++        return init_h264(avctx);
++
+     if (avctx->codec_id != AV_CODEC_ID_HEVC || !property_get_bool("persist.vendor.ffmpeg_codec2.v4l2.h265", 0))
+         return 0;
+ 
+@@ -56,6 +89,11 @@ void ffmpeg_hwaccel_deinit(AVCodecContext *avctx __unused) {
+ }
+ 
+ int ffmpeg_hwaccel_get_frame(AVCodecContext *avctx, AVFrame *frame) {
++    if (av_v4l2request_is_frame(frame)) {
++        // Stays where it is, C2FFMPEGVideoDecodeComponent copies it out
++        return av_v4l2request_finish(frame);
++    }
++
+     if (!frame->hw_frames_ctx) {
+         // Frame is not hw-accel
+         return 0;
+diff --git a/ffmpeg_utils/ffmpeg_hwaccel.h b/ffmpeg_utils/ffmpeg_hwaccel.h
+index 0d520d1..fac7ec7 100644
+--- a/ffmpeg_utils/ffmpeg_hwaccel.h
++++ b/ffmpeg_utils/ffmpeg_hwaccel.h
+@@ -7,7 +7,11 @@ extern "C" {
+ 
+ #include "libavcodec/avcodec.h"
+ 
++// Returns 1 if H.264 is going to a request API decoder. The caller then has to
++// ask ffmpeg_hwaccel_failed() after each packet.
+ extern int  ffmpeg_hwaccel_init(AVCodecContext *avctx);
++// Returns 1 if the decoder has to be reopened for software decoding.
++extern int  ffmpeg_hwaccel_failed(AVCodecContext *avctx, int has_output);
+ extern void ffmpeg_hwaccel_deinit(AVCodecContext *avctx);
+ extern int  ffmpeg_hwaccel_get_frame(AVCodecContext *avctx, AVFrame *frame);
+ 
+diff --git a/ffmpeg_utils/ffmpeg_utils.h b/ffmpeg_utils/ffmpeg_utils.h
+index be67aac..f3ed92b 100644
+--- a/ffmpeg_utils/ffmpeg_utils.h
++++ b/ffmpeg_utils/ffmpeg_utils.h
+@@ -24,6 +24,7 @@ extern "C" {
+ 
+ #include "libavformat/avformat.h"
+ #include "libavcodec/avcodec.h"
++#include "libavcodec/v4l2_request_h264.h"
+ #include "libswscale/swscale.h"
+ #include "libswresample/swresample.h"
+ #include "libavutil/opt.h"

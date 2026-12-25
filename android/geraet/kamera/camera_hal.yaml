@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Kamera-IDs sind die Pfade der Sensoren im Devicetree
+cameras:
+  "/base/soc/i2c@11eb2000/camera@10":
+    location: back
+    rotation: 270
+  "/base/soc/i2c@11eb1000/camera@20":
+    location: front
+    rotation: 90

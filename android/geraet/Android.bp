@@ -1,0 +1,133 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+soong_namespace {
+    imports: [
+        "device/mainline/common",
+        "hardware/mainline/common",
+    ],
+}
+
+prebuilt_etc {
+    name: "fstab.yunluo",
+    src: "init/fstab.yunluo",
+    vendor: true,
+}
+
+// Liegt in der Ramdisk unter /system/etc, dort sucht init in der ersten Stufe
+prebuilt_etc {
+    name: "fstab.yunluo.ramdisk",
+    src: "init/fstab.yunluo",
+    filename: "fstab.yunluo",
+    ramdisk: true,
+}
+
+prebuilt_etc {
+    name: "init.yunluo.rc",
+    src: "init/init.yunluo.rc",
+    sub_dir: "init/hw",
+    vendor: true,
+}
+
+// Dienste der Entwicklungsversion: adb root, Log auf der Karte, USB-Konsole der Vorstufe
+prebuilt_etc {
+    name: "init.yunluo.entwicklung.rc",
+    src: "init/init.yunluo.entwicklung.rc",
+    sub_dir: "init",
+    vendor: true,
+}
+
+sh_binary {
+    name: "yunluo-entwicklung.sh",
+    src: "init/yunluo-entwicklung.sh",
+    vendor: true,
+}
+
+// Quellen: android/vorstufe, kopieren.sh legt sie her
+cc_binary {
+    name: "yunluo-slotgut",
+    srcs: ["vorstufe/slotgut.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+    ],
+    vendor: true,
+}
+
+cc_binary {
+    name: "yunluo-kmsglog",
+    srcs: ["vorstufe/kmsglog.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+    ],
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "ueventd.yunluo.rc",
+    src: "init/ueventd.yunluo.rc",
+    vendor: true,
+}
+
+sh_binary {
+    name: "yunluo-funk.sh",
+    src: "init/yunluo-funk.sh",
+    vendor: true,
+}
+
+// Kalibrierung und Bluetooth-Adresse des einzelnen Geraets: android/funkdaten.sh legt sie nach /data,
+// yunluo-funk.sh kopiert sie beim Start dorthin. Der Kernel darf nicht aus /data lesen.
+install_symlink {
+    name: "yunluo-WIFI",
+    installed_location: "firmware/WIFI",
+    symlink_target: "/dev/yunluo-funk/WIFI",
+    vendor: true,
+}
+
+// Die offenen Funktreiber suchen ihre Firmware unter mediatek/mt6789. Es sind dieselben Dateien wie fuer die von MediaTek
+install_symlink {
+    name: "yunluo-firmware-mt6789",
+    installed_location: "firmware/mediatek/mt6789",
+    symlink_target: "/vendor/firmware",
+    vendor: true,
+}
+
+install_symlink {
+    name: "yunluo-BT_Addr",
+    installed_location: "firmware/BT_Addr",
+    symlink_target: "/dev/yunluo-funk/BT_Addr",
+    vendor: true,
+}
+
+// Quelle: mini-linux/quelle/connsys.c, kopieren.sh legt sie her
+cc_binary {
+    name: "connsys",
+    srcs: ["connsys/connsys.c"],
+    cflags: ["-Wall"],
+    vendor: true,
+}
+
+sh_binary {
+    name: "yunluo-module.sh",
+    src: "init/yunluo-module.sh",
+    vendor: true,
+}
+
+// Kamera: libcamera liest beide Dateien aus /vendor/etc/libcamera
+prebuilt_etc {
+    name: "libcamera_camera_hal.yaml",
+    src: "kamera/camera_hal.yaml",
+    filename: "camera_hal.yaml",
+    sub_dir: "libcamera",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "libcamera_configuration.yaml",
+    src: "kamera/configuration.yaml",
+    filename: "configuration.yaml",
+    sub_dir: "libcamera",
+    vendor: true,
+}

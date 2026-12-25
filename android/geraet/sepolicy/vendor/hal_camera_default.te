@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# libcamera sucht die Kameras in sysfs
+type vendor_sysfs_media, fs_type, sysfs_type;
+r_dir_file(hal_camera_default, vendor_sysfs_media)
+
+# Bildspeicher aus dem System-Heap
+allow hal_camera_default dmabuf_system_heap_device:chr_file rw_file_perms;
+
+# Warten auf Bilder, die der Hwcomposer noch anzeigt
+allow hal_camera_default hal_graphics_composer_default:fd use;
+
+# ro.camera.{req,res}.fmq.size gibt es hier nicht, es gilt so oder so die Vorgabe
+dontaudit hal_camera_default default_prop:file r_file_perms;

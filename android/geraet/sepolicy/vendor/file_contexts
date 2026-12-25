@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+# Karte, siehe android/karte.sfdisk
+/dev/block/mmcblk0p1	u:object_r:misc_block_device:s0
+/dev/block/mmcblk0p2	u:object_r:metadata_block_device:s0
+/dev/block/mmcblk0p3	u:object_r:super_block_device:s0
+/dev/block/mmcblk0p6	u:object_r:userdata_block_device:s0
+
+# Interner Speicher, LUN 2 ist immer sda. Der Rest bleibt sd_device, die Vorstufe sperrt ihn gegen Schreiben
+/dev/block/sda1		u:object_r:misc_block_device:s0
+/dev/block/sda13	u:object_r:metadata_block_device:s0
+/dev/block/sda57	u:object_r:super_block_device:s0
+/dev/block/sda70	u:object_r:userdata_block_device:s0
+
+# Funkeinheit
+/dev/wmtdetect	u:object_r:yunluo_funk_device:s0
+/dev/wmtWifi	u:object_r:yunluo_funk_device:s0
+/dev/stpwmt	u:object_r:yunluo_funk_device:s0
+/dev/fw_log_(ics|wifi|wmt)	u:object_r:yunluo_funk_device:s0
+/dev/yunluo-funk(/.*)?	u:object_r:yunluo_funk_dev_file:s0
+/data/vendor/firmware(/.*)?	u:object_r:yunluo_funk_data_file:s0
+
+# Gelernte Kapazitaet des Akkus
+/data/vendor/akku(/.*)?	u:object_r:yunluo_akku_data_file:s0
+
+# Thermal-Dienst
+/dev/yunluo-waerme(/.*)?	u:object_r:yunluo_thermal_dev_file:s0
+/vendor/bin/hw/android\.hardware\.thermal-service\.mediatek	u:object_r:hal_thermal_default_exec:s0
+
+# Kernel-Log ohne Karte
+/data/vendor/kernellog(/.*)?	u:object_r:yunluo_kernellog_data_file:s0
+
+# Startskripte
+/vendor/bin/yunluo-module\.sh	u:object_r:yunluo_start_exec:s0
+/vendor/bin/yunluo-entwicklung\.sh	u:object_r:yunluo_start_exec:s0
+/vendor/bin/yunluo-funk\.sh	u:object_r:yunluo_start_exec:s0
+/vendor/bin/connsys	u:object_r:yunluo_start_exec:s0
+/vendor/bin/yunluo-kmsglog	u:object_r:yunluo_kernellog_exec:s0
+# Slot als gut eintragen ist Sache des Bootcontrol-HAL, deshalb dessen Domaene
+/vendor/bin/yunluo-slotgut	u:object_r:hal_bootctl_default_exec:s0

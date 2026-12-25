@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# intern WURZEL: internen Speicher einbinden. Nur LUN 2 bekommt ein Blockgeraet (scsi_mod.scan=manual), die Boot-LUNs nie.
+# Danach sind alle Partitionen schreibgeschuetzt, die Android nicht gehoeren: Kalibrierung, Bootloader, Slot A.
+B=/rettung/busybox; R=$1
+sag() { echo "rettung: $*"; }
+i=0; until $B ls $R/sys/bus/scsi/devices 2>/dev/null | $B grep -q ':49488$'; do
+	[ $i -lt 150 ] || { sag "interner Speicher meldet sich nicht"; exit 1; }
+	$B sleep 0.1; i=$((i + 1))
+done
+[ "$($B cat $R/sys/module/ufshcd_core/parameters/write_lun) $($B cat $R/sys/module/scsi_mod/parameters/scan)" = "2 manual" ] || { sag "Schreibsperre fehlt, interner Speicher bleibt weg"; exit 1; }
+echo "0 0 2" >$R/sys/class/scsi_host/host0/scan
+D=$R/sys/bus/scsi/devices/0:0:0:2/block
+i=0; until [ -d $D ] && $B ls -d $D/sd*/sd*70 >/dev/null 2>&1; do
+	[ $i -lt 100 ] || { sag "LUN 2 hat keine Partitionen"; exit 1; }
+	$B sleep 0.1; i=$((i + 1))
+done
+d=$($B ls $D); frei=; zu=0
+for p in $D/$d/$d*; do
+	n=$($B sed -n 's/^PARTNAME=//p' $p/uevent); g=${p##*/}
+	case $n in
+	misc | metadata | super | userdata | boot_b) frei="$frei $n" ;;
+	*) $B mknod -m 600 $R/dev/$g b $($B tr : ' ' <$p/dev); $B blockdev --setro $R/dev/$g && zu=$((zu + 1)) || sag "$n ist nicht gesperrt"
+		$B rm -f $R/dev/$g ;;
+	esac
+done
+[ -e /rettung/alltag ] || sag "interner Speicher $d, beschreibbar:$frei, gesperrt: $zu"

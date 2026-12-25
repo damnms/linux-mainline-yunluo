@@ -1,0 +1,280 @@
+From 6cac9aa2ab371cb46b13490f608ef090f24999a7 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 13/19] feat(softisp): measure the contrast of a part of the
+ image
+
+An autofocus needs to know how sharp the image is. Sum up the differences
+between green values a few lines apart in a window of the image, together
+with the brightness to compare it with.
+---
+ .../internal/software_isp/debayer_params.h    |  4 +
+ .../internal/software_isp/swisp_stats.h       | 15 +++
+ .../internal/software_isp/swstats_cpu.h       | 20 ++++
+ src/libcamera/software_isp/debayer_cpu.cpp    |  1 +
+ src/libcamera/software_isp/swstats_cpu.cpp    | 99 +++++++++++++++++++
+ 5 files changed, 139 insertions(+)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 6772b43..6c32cdf 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -12,6 +12,8 @@
+ 
+ #include <stdint.h>
+ 
++#include <libcamera/geometry.h>
++
+ #include "libcamera/internal/matrix.h"
+ #include "libcamera/internal/vector.h"
+ 
+@@ -25,6 +27,8 @@ struct DebayerParams {
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
+ 	RGB<float> gains = RGB<float>({ 1.0, 1.0, 1.0 });
++	/* Part of the image to measure the contrast in, empty to skip it */
++	Rectangle focusWindow;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index d9d0d9b..001c943 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -43,6 +43,21 @@ struct SwIspStats {
+ 	 * \brief A histogram of luminance values of all the sampled pixels
+ 	 */
+ 	Histogram yHistogram;
++	/**
++	 * \brief Contrast in the focus window, measured for every frame
++	 *
++	 * Unlike the other members this does not depend on \a valid.
++	 */
++	struct Focus {
++		/** \brief Sum of the squared differences */
++		uint64_t contrast;
++		/** \brief Number of differences in \a contrast */
++		uint32_t differences;
++		/** \brief Sum of the values, each four 10 bit samples added up */
++		uint64_t brightness;
++		/** \brief Number of values in \a brightness, 0 without measurement */
++		uint32_t samples;
++	} focus;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 5518709..07d750f 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -54,12 +54,17 @@ public:
+ 
+ 	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1);
+ 	void setWindow(const Rectangle &window);
++	void setFocusWindow(const Rectangle &window);
+ 	void startFrame(uint32_t frame);
+ 	void finishFrame(uint32_t frame, uint32_t bufferId);
+ 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+ 	{
++		if (!(y & 3) && y >= static_cast<unsigned int>(focusWindow_.y) &&
++		    y < focusWindow_.y + focusWindow_.height)
++			focusLine(src, statsBufferIndex);
++
+ 		if (frame % kStatPerNumFrames)
+ 			return;
+ 
+@@ -85,6 +90,17 @@ public:
+ 	Signal<uint32_t, uint32_t> statsReady;
+ 
+ private:
++	/* Focus lines to go back for the vertical difference */
++	static constexpr unsigned int kFocusLines = 4;
++
++	struct FocusState {
++		SwIspStats::Focus sum;
++		std::vector<uint16_t> lines[kFocusLines + 1];
++		unsigned int count;
++	};
++
++	void focusLine(const uint8_t *src[], unsigned int statsBufferIndex);
++
+ 	using statsProcessFn = void (SwStatsCpu::*)(const uint8_t *src[], SwIspStats &stats);
+ 	using processFrameFn = void (SwStatsCpu::*)(MappedFrameBuffer &in);
+ 
+@@ -114,6 +130,9 @@ private:
+ 	unsigned int ySkipMask_;
+ 
+ 	Rectangle window_;
++	Rectangle focusWindow_;
++	/* Shift from 10 bit samples to the ones of the input, negative if unsupported */
++	int focusShift_;
+ 
+ 	Size patternSize_;
+ 
+@@ -122,6 +141,7 @@ private:
+ 	unsigned int sumShift_;
+ 
+ 	std::vector<SwIspStats> stats_;
++	std::vector<FocusState> focus_;
+ 	SharedMemObject<SwIspStats> sharedStats_;
+ 	Benchmark bench_;
+ };
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index e33cfed..3f6d545 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1365,6 +1365,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ /* Run all threads on one frame and wait for them to finish. */
+ void DebayerCpu::runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
++	stats_->setFocusWindow(params_.focusWindow);
+ 	stats_->startFrame(frame);
+ 
+ 	workPendingMutex_.lock();
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 7fb77ce..de81cc4 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -383,6 +383,11 @@ void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats)
+  */
+ void SwStatsCpu::startFrame(uint32_t frame)
+ {
++	for (auto &f : focus_) {
++		f.sum = {};
++		f.count = 0;
++	}
++
+ 	if (frame % kStatPerNumFrames)
+ 		return;
+ 
+@@ -418,6 +423,15 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		sharedStats_->sum_ >>= sumShift_;
+ 	}
+ 
++	SwIspStats::Focus focus = {};
++	for (const auto &f : focus_) {
++		focus.contrast += f.sum.contrast;
++		focus.differences += f.sum.differences;
++		focus.brightness += f.sum.brightness;
++		focus.samples += f.sum.samples;
++	}
++	sharedStats_->focus = focus;
++
+ 	sharedStats_->valid = valid;
+ 	statsReady.emit(frame, bufferId);
+ }
+@@ -469,6 +483,9 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+ {
+ 	stride_ = inputCfg.stride;
+ 	stats_.resize(statsBufferCount);
++	focus_.resize(statsBufferCount);
++	focusWindow_ = {};
++	focusShift_ = -1;
+ 
+ 	BayerFormat bayerFormat =
+ 		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+@@ -484,10 +501,12 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+ 		case 10:
+ 			stats0_ = &SwStatsCpu::statsBGGR10Line0;
+ 			sumShift_ = 2;
++			focusShift_ = 0;
+ 			return 0;
+ 		case 12:
+ 			stats0_ = &SwStatsCpu::statsBGGR12Line0;
+ 			sumShift_ = 4;
++			focusShift_ = 2;
+ 			return 0;
+ 		}
+ 	}
+@@ -572,6 +591,86 @@ void SwStatsCpu::setWindow(const Rectangle &window)
+ 	window_.height &= ~(patternSize_.height - 1);
+ }
+ 
++/**
++ * \brief Specify the part of the image to measure the contrast in
++ * \param[in] window The focus window, empty to disable the measurement
++ *
++ * The window is relative to the origin of the window set with setWindow(). It
++ * may change between two frames.
++ */
++void SwStatsCpu::setFocusWindow(const Rectangle &window)
++{
++	focusWindow_ = {};
++
++	if (window.isNull() || focusShift_ < 0)
++		return;
++
++	Rectangle focus = window.boundedTo(Rectangle(window_.size()));
++	/* The coordinates are inside the image, x on the first colour of the pattern. */
++	focus.x &= ~7;
++	focus.y &= ~3;
++	focus.width &= ~7;
++
++	focusWindow_ = focus;
++}
++
++/*
++ * Measure the contrast of the green pixels in one line, horizontally and
++ * against the line 16 lines above. Values of four pixels are added up first
++ * to keep the noise down, which has more contrast than an unsharp image. The
++ * differences are over 16 pixels, about the detail the lenses can resolve.
++ */
++void SwStatsCpu::focusLine(const uint8_t *src[], unsigned int statsBufferIndex)
++{
++	FocusState &state = focus_[statsBufferIndex];
++	const unsigned int count = focusWindow_.width / 8;
++	const uint16_t *green =
++		reinterpret_cast<const uint16_t *>(src[swapLines_ ? 2 : 1]) +
++		window_.x + focusWindow_.x + 1;
++	std::vector<uint16_t> &line = state.lines[state.count % (kFocusLines + 1)];
++	uint64_t contrast = 0;
++	uint64_t brightness = 0;
++
++	if (count < 3)
++		return;
++
++	/* The vectors are per thread, this only allocates once. */
++	line.resize(count);
++	uint16_t *sums = line.data();
++
++	for (unsigned int i = 0; i < count; i++) {
++		const uint16_t *g = green + i * 8;
++
++		sums[i] = (g[0] + g[2] + g[4] + g[6]) >> focusShift_;
++	}
++
++	for (unsigned int i = 0; i < count; i++)
++		brightness += sums[i];
++
++	for (unsigned int i = 0; i < count - 2; i++) {
++		const int32_t d = sums[i + 2] - sums[i];
++		contrast += static_cast<uint32_t>(d * d);
++	}
++	state.sum.differences += count - 2;
++
++	if (state.count >= kFocusLines) {
++		/* The oldest one in the ring is kFocusLines above this one. */
++		const uint16_t *above =
++			state.lines[(state.count + 1) % (kFocusLines + 1)].data();
++
++		for (unsigned int i = 0; i < count; i++) {
++			const int32_t d = sums[i] - above[i];
++			contrast += static_cast<uint32_t>(d * d);
++		}
++		state.sum.differences += count;
++	}
++
++	state.sum.contrast += contrast;
++	state.sum.brightness += brightness;
++	state.sum.samples += count;
++	state.count++;
++}
++
+ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+ {
+ 	const uint8_t *src = in.planes()[0].data();
+-- 
+2.47.3
+

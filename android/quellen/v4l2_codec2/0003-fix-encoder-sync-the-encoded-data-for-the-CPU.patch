@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@localhost>
+Date: Wed, 23 Dec 2026 19:46:09 +0100
+Subject: [PATCH 3/5] fix(encoder): sync the encoded data for the CPU
+
+The output blocks come from the cached system heap. Where the encoder does
+not take part in cache coherency, the CPU could read stale data from a
+reused block.
+
+Claude Code (Anthropic) wrote this change.
+---
+ v4l2/V4L2Encoder.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+index cd04477..8cd7b77 100644
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -7,7 +7,11 @@
+ 
+ #include <v4l2_codec2/v4l2/V4L2Encoder.h>
+ 
++#include <errno.h>
++#include <linux/dma-buf.h>
+ #include <stdint.h>
++#include <string.h>
++#include <sys/ioctl.h>
+ #include <optional>
+ #include <vector>
+ 
+@@ -42,6 +46,20 @@ size_t GetMaxOutputBufferSize(const ui::Size& size) {
+     return kMaxBitstreamBufferSizeInBytes;
+ }
+ 
++// Drop what the CPU caches of a buffer the device has written. V4L2 does not do this for imported
++// buffers, and neither do the linear blocks of Codec2.
++bool syncForCpuRead(int fd) {
++    for (uint64_t flags :
++         {DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ}) {
++        struct dma_buf_sync sync = {.flags = flags};
++        if (TEMP_FAILURE_RETRY(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) != 0) {
++            ALOGE("DMA_BUF_IOCTL_SYNC failed: %s", strerror(errno));
++            return false;
++        }
++    }
++    return true;
++}
++
+ // Define V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR control code if not present in header files.
+ #ifndef V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR
+ #define V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR (V4L2_CID_MPEG_BASE + 644)
+@@ -940,6 +958,10 @@ bool V4L2Encoder::dequeueOutputBuffer() {
+     std::unique_ptr<BitstreamBuffer> bitstreamBuffer =
+             std::move(mOutputBuffers[buffer->bufferId()]);
+     if (encodedDataSize > 0) {
++        if (!syncForCpuRead(bitstreamBuffer->dmabuf->handle()->data[0])) {
++            onError();
++            return false;
++        }
+         if (!mInjectParamsBeforeIDR) {
+             // No need to inject SPS or PPS before IDR frames, we can just return the buffer as-is.
+             mOutputBufferDoneCb.Run(encodedDataSize, timestamp.InMicroseconds(),

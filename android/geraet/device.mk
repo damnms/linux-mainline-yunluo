@@ -1,0 +1,123 @@
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+DEVICE_PATH := device/xiaomi/yunluo_mainline
+
+# Zwei Versionen: "user" ist die Alltagsversion, "userdebug" die Entwicklungsversion mit Testprogrammen und offenen Zugaengen.
+# Zur Alltagsversion gehoeren die Module aus kopieren.sh alltag und das Startbild aus bau/android-start.sh ... alltag
+ifneq ($(TARGET_BUILD_VARIANT),user)
+# Root-Konsole. Ob SELinux durchgesetzt wird, entscheidet androidboot.selinux im Startbild
+TARGET_INITIAL_BRINGUP := true
+# adb von Anfang an und ohne Abfrage am Bildschirm, ro.debuggable=1
+WITH_ADB_INSECURE := true
+endif
+TARGET_SUPPORTS_SUSPEND := true
+TARGET_ENABLE_FBKEYBOARD := false
+
+# Mesa auf der Mali (panfrost), Bild ueber mediatek-drm
+TARGET_GRAPHICS := mesa
+TARGET_GRAPHICS_EGL := mesa
+TARGET_GRAPHICS_VULKAN := none
+TARGET_GRAPHICS_ALLOCATOR_HAL := minigbm-upstream
+TARGET_GRAPHICS_COMPOSER_HAL := drm_hwcomposer
+
+# Ton ueber alsa-lib und UCM; das Profil der Karte liegt in ucm/
+TARGET_AUDIO_HAL := mainline
+TARGET_AUDIO_MAINLINE_UCM_PROFILES := base
+# H.264, HEVC und VP9 in Hardware ueber die Request API (android/video-hal/HINWEISE.md)
+TARGET_MEDIA_C2_HAL := ffmpeg
+# H.264 kodiert ein zweiter Dienst, nur mit Encoder: siehe unten, Schalter in vendor.prop
+# Kameras ueber libcamera mit Software-ISP (android/kamera-hal/HINWEISE.md)
+TARGET_CAMERA_PROVIDER_HAL := libcamera
+TARGET_BLUETOOTH_HAL := default-aidl
+# Als Datei statt APEX, damit das eigene Overlay in /vendor/etc/wifi gilt
+TARGET_HOSTAPD_AND_WPA_SUPPLICANT_FORM := legacy
+TARGET_HAS_VIBRATOR := false
+TARGET_HEALTH_HAL := default-aidl
+TARGET_LIGHT_HAL_SCAN_FOR_BACKLIGHT_DEVICES := true
+
+include $(DEVICE_PATH)/schalter.mk
+include $(DEVICE_PATH)/widevine/widevine.mk
+include $(DEVICE_PATH)/tee/tee.mk
+ifeq ($(YUNLUO_VULKAN),true)
+include $(DEVICE_PATH)/vulkan/vulkan.mk
+endif
+ifeq ($(YUNLUO_THERMAL),true)
+include $(DEVICE_PATH)/thermal/thermal.mk
+endif
+
+PRODUCT_USE_DYNAMIC_PARTITIONS := true
+TARGET_FOLLOWS_LATEST_SHIPPING_API_LEVEL := true
+TARGET_FOLLOWS_LATEST_VINTF_TARGET_LEVEL := true
+PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
+
+# Wie media_codecs_ffmpeg_c2.xml aus device/mainline/common, aber VP9 bis 4096x4096 und mit c2.v4l2.avc.encoder. Der erste Eintrag gilt, deshalb vor inherit-product.
+PRODUCT_COPY_FILES += $(DEVICE_PATH)/media_codecs_c2.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_c2.xml
+
+$(call inherit-product, device/mainline/common/mainline_common.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
+$(call inherit-product, frameworks/native/build/phone-xhdpi-6144-dalvik-heap.mk)
+
+DEVICE_PACKAGE_OVERLAYS += $(DEVICE_PATH)/overlay-framework
+
+# Der Kernel hat kein /dev/ashmem: ohne memfd spielen Apps mit targetSdk unter 37 kein Video ab. Aus /vendor darf das niemand setzen
+PRODUCT_PRODUCT_PROPERTIES += sys.use_memfd=true
+
+PRODUCT_CHARACTERISTICS := tablet
+PRODUCT_AAPT_CONFIG := normal large xlarge
+TARGET_SCREEN_WIDTH := 1200
+TARGET_SCREEN_HEIGHT := 2000
+
+PRODUCT_PACKAGES += \
+    TetheringResOverlayYunluoMainline \
+    WifiResOverlayYunluoMainline \
+    fstab.yunluo \
+    fstab.yunluo.ramdisk \
+    init.yunluo.rc \
+    ueventd.yunluo.rc \
+    connsys \
+    libcamera_configuration.yaml \
+    yunluo-WIFI \
+    yunluo-BT_Addr \
+    yunluo-firmware-mt6789 \
+    yunluo-funk.sh \
+    yunluo-kmsglog \
+    yunluo-module.sh \
+    yunluo-slotgut
+
+# Nur in der Entwicklungsversion
+PRODUCT_PACKAGES_DEBUG += \
+    init.yunluo.entwicklung.rc \
+    yunluo-entwicklung.sh \
+    h264_request_test \
+    v4l2-ctl \
+    media-ctl
+
+# Videoencoder: Codec2-Dienst fuer zustandsbehaftete V4L2-Treiber, Instanz "default" neben "ffmpeg"
+PRODUCT_PACKAGES += \
+    android.hardware.media.c2-service-v4l2 \
+    android.hardware.media.c2-extended-seccomp_policy \
+    libc2plugin_store.vendor
+
+# Fuer "cam", das ausserhalb des APEX laeuft
+PRODUCT_PACKAGES_DEBUG += ipa_soft_simple libcamera_ipa_soft_simple_data
+
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
+    $(DEVICE_PATH)/kein-kompass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/yunluo-kein-kompass.xml \
+    $(DEVICE_PATH)/sensors.conf:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/sensors.conf \
+    frameworks/native/data/etc/tablet_core_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/tablet_core_hardware.xml \
+    frameworks/native/data/etc/android.hardware.wifi.direct.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.direct.xml \
+    $(DEVICE_PATH)/p2p_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/p2p_supplicant_overlay.conf \
+    $(DEVICE_PATH)/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf \
+    $(DEVICE_PATH)/ucm/mt6789-mt6366.conf:$(TARGET_COPY_OUT_VENDOR)/etc/alsa/ucm2/conf.d/mt6789-mt6366/mt6789-mt6366.conf \
+    $(DEVICE_PATH)/ucm/HiFi.conf:$(TARGET_COPY_OUT_VENDOR)/etc/alsa/ucm2/conf.d/mt6789-mt6366/HiFi.conf \
+    $(call find-copy-subdir-files,*,$(DEVICE_PATH)/firmware,$(TARGET_COPY_OUT_VENDOR)/firmware)
+
+# Vorlage fuer WLAN nach /vendor/etc/wifi, was davon abweicht, steht in wpa_supplicant_overlay.conf. Ohne sie geht WLAN nach dem Leeren von /data nicht an.
+# Eine eigene Datei am selben Ort bricht den Bau ab: Das Modul legt seine Regel an, sobald der Namensraum sichtbar ist
+PRODUCT_PACKAGES += wpa_supplicant.conf
+PRODUCT_SOONG_NAMESPACES += hardware/mediatek
+
+PRODUCT_SOONG_NAMESPACES += $(DEVICE_PATH) external/v4l2_codec2

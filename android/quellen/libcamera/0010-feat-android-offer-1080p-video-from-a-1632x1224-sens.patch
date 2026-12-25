@@ -1,0 +1,214 @@
+From 99bdf7280f06c92c255ddda2e11c465a8d107021 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 14:50:42 +0100
+Subject: [PATCH 10/10] feat(android): offer 1080p video from a 1632x1224
+ sensor mode
+
+The camera HAL listed no size above the sensor size, so that apps could
+only record 720p with the front camera. Let the software ISP upscale NV12
+by up to 1.2 and add 1920x1080 to the sizes. Photos keep the sensor size
+as their maximum.
+---
+ .../libcamera/internal/software_isp/software_isp.h  |  1 +
+ src/android/camera_capabilities.cpp                 | 11 +++++++++--
+ src/libcamera/pipeline/simple/simple.cpp            | 13 ++++++++++++-
+ src/libcamera/software_isp/debayer.cpp              |  9 +++++++++
+ src/libcamera/software_isp/debayer.h                |  4 ++++
+ src/libcamera/software_isp/debayer_cpu.cpp          | 13 ++++++++++++-
+ src/libcamera/software_isp/debayer_cpu.h            |  1 +
+ src/libcamera/software_isp/software_isp.cpp         | 13 +++++++++++++
+ 8 files changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index f5657e0..d30dac0 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -59,6 +59,7 @@ public:
+ 	std::vector<PixelFormat> formats(PixelFormat input);
+ 
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize);
++	SizeRange upscaledSizes(PixelFormat inputFormat, const Size &inputSize);
+ 
+ 	std::tuple<unsigned int, unsigned int>
+ 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size);
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 31550d1..734ff57 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -516,7 +516,13 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 	std::vector<Size> cameraResolutions;
+ 	std::copy_if(camera3Resolutions.begin(), camera3Resolutions.end(),
+ 		     std::back_inserter(cameraResolutions),
+-		     [&](const Size &res) { return res < maxRes; });
++		     [&](const Size &res) {
++			     /*
++			      * Video in 1080p may need a slight upscaling, the
++			      * validation below tells if that is possible.
++			      */
++			     return res < maxRes || res == Size{ 1920, 1080 };
++		     });
+ 
+ 	/*
+ 	 * The Camera3 specification suggests adding 1/2 and 1/4 of the maximum
+@@ -733,7 +739,8 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 			 * use the same frame durations as collected for
+ 			 * the YUV/RGB streams.
+ 			 */
+-			if (androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888) {
++			if (androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888 &&
++			    res.width <= maxRes.width && res.height <= maxRes.height) {
+ 				streamConfigurations_.push_back({
+ 					res, HAL_PIXEL_FORMAT_BLOB,
+ 					minFrameDuration, maxFrameDuration,
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 180d870..d5a5e6c 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -333,6 +333,8 @@ public:
+ 		Size captureSize;
+ 		std::vector<PixelFormat> outputFormats;
+ 		SizeRange outputSizes;
++		/* For NV12 from the software ISP, which can upscale a little */
++		SizeRange upscaledSizes;
+ 	};
+ 
+ 	std::vector<Stream> streams_;
+@@ -751,11 +753,15 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ 				/* Do not use swIsp for unsupported pixelFormat's. */
+ 				config.outputFormats = { pixelFormat };
+ 				config.outputSizes = config.captureSize;
++			} else {
++				config.upscaledSizes = swIsp_->upscaledSizes(pixelFormat, format.size);
+ 			}
+ 		} else {
+ 			config.outputFormats = { pixelFormat };
+ 			config.outputSizes = config.captureSize;
+ 		}
++		if (config.upscaledSizes.max.isNull())
++			config.upscaledSizes = config.outputSizes;
+ 
+ 		configs_.push_back(config);
+ 	}
+@@ -1368,7 +1374,12 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 			}
+ 		}
+ 
+-		if (!raw && !pipeConfig_->outputSizes.contains(cfg.size)) {
++		/* Only the largest configuration can be too small for a stream. */
++		const SizeRange &validSizes = cfg.pixelFormat == formats::NV12
++						      ? pipeConfig_->upscaledSizes
++						      : pipeConfig_->outputSizes;
++
++		if (!raw && !validSizes.contains(cfg.size)) {
+ 			Size adjustedSize = pipeConfig_->captureSize;
+ 			/*
+ 			 * The converter (when present) may not be able to output
+diff --git a/src/libcamera/software_isp/debayer.cpp b/src/libcamera/software_isp/debayer.cpp
+index 8b90126..77c5653 100644
+--- a/src/libcamera/software_isp/debayer.cpp
++++ b/src/libcamera/software_isp/debayer.cpp
+@@ -155,6 +155,15 @@ void Debayer::processOutputs(uint32_t frame, FrameBuffer *input,
+  * \return The valid size ranges or an empty range if there are none
+  */
+ 
++/**
++ * \fn virtual SizeRange Debayer::upscaledSizes(PixelFormat inputFormat, const Size &inputSize)
++ * \brief Get the output sizes supported for NV12, including slight upscaling
++ * \param[in] inputFormat The input format
++ * \param[in] inputSize The input size
++ *
++ * \return The valid size ranges or an empty range if there are none
++ */
++
+ /**
+  * \fn const SharedFD &Debayer::getStatsFD()
+  * \brief Get the file descriptor for the statistics
+diff --git a/src/libcamera/software_isp/debayer.h b/src/libcamera/software_isp/debayer.h
+index 62255b5..c60ef49 100644
+--- a/src/libcamera/software_isp/debayer.h
++++ b/src/libcamera/software_isp/debayer.h
+@@ -57,6 +57,10 @@ public:
+ 	virtual void stop() {}
+ 
+ 	virtual SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) = 0;
++	virtual SizeRange upscaledSizes(PixelFormat inputFormat, const Size &inputSize)
++	{
++		return sizes(inputFormat, inputSize);
++	}
+ 
+ 	virtual const SharedFD &getStatsFD() = 0;
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index bc359b9..e33cfed 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -808,13 +808,14 @@ int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
+ 		return -EINVAL;
+ 
+ 	const SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
++	const SizeRange scaledRange = upscaledSizes(inputCfg.pixelFormat, inputCfg.size);
+ 
+ 	nv12Outputs_.clear();
+ 	for (const StreamConfiguration &cfg : outputCfgs) {
+ 		auto [stride, frameSize] = strideAndFrameSize(cfg.pixelFormat, cfg.size);
+ 
+ 		if (cfg.pixelFormat != formats::NV12 ||
+-		    !outSizeRange.contains(cfg.size) || cfg.stride != stride) {
++		    !scaledRange.contains(cfg.size) || cfg.stride != stride) {
+ 			LOG(Debayer, Error)
+ 				<< "Invalid NV12 output " << cfg.toString()
+ 				<< " stride " << cfg.stride;
+@@ -1592,4 +1593,14 @@ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+ 			 patternSize.width, patternSize.height);
+ }
+ 
++SizeRange DebayerCpu::upscaledSizes(PixelFormat inputFormat, const Size &inputSize)
++{
++	SizeRange range = sizes(inputFormat, inputSize);
++
++	if (range.hStep && range.vStep)
++		range.max = upscaled(range.max).alignedDownTo(range.hStep, range.vStep);
++
++	return range;
++}
++
+ } /* namespace libcamera */
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index a6f4135..617e89f 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -51,6 +51,7 @@ public:
+ 	int start() override;
+ 	void stop() override;
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
++	SizeRange upscaledSizes(PixelFormat inputFormat, const Size &inputSize) override;
+ 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
+ 
+ private:
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 7a94d9f..d3c176f 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -257,6 +257,19 @@ SizeRange SoftwareIsp::sizes(PixelFormat inputFormat, const Size &inputSize)
+ 	return debayer_->sizes(inputFormat, inputSize);
+ }
+ 
++/**
++ * \brief Get the output sizes supported for NV12, including slight upscaling
++ * \param[in] inputFormat The input format
++ * \param[in] inputSize The input frame size
++ * \return The valid size range or an empty range if there are none
++ */
++SizeRange SoftwareIsp::upscaledSizes(PixelFormat inputFormat, const Size &inputSize)
++{
++	ASSERT(debayer_);
++
++	return debayer_->upscaledSizes(inputFormat, inputSize);
++}
++
+ /**
+  * Get the output stride and the frame size in bytes for the given output format and size
+  * \param[in] outputFormat The output format
+-- 
+2.47.3
+

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+androidboot.hardware = "yunluo"
+androidboot.boot_devices = "soc/11270000.ufshci"
+androidboot.selinux = "enforcing"
+androidboot.serialno = "yunluo-mainline"
+androidboot.verifiedbootstate = "orange"
+androidboot.init_fatal_reboot_target = "bootloader"
+androidboot.product.hardware.sku = "widevine"
+kernel.binder.impl = "rust"
+kernel.printk.devkmsg = "on"
+kernel.loop.max_part = 7
+kernel.firmware_class.path = "/vendor/firmware/"
+androidboot.slot_suffix = "_b"
+
+# Vorstufe bindet LUN 2 ein und sperrt die Partitionen des Geraets
+yunluo.speicher = "intern"
+# Die Boot-LUNs mit dem Preloader bekommen kein Blockgeraet, und Schreibbefehle gehen nur an LUN 2
+kernel.scsi_mod.scan = "manual"
+kernel.ufshcd_core.write_lun = 2
+kernel.ufs_mediatek.plain = 1

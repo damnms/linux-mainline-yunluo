@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- tablet_core_hardware.xml nennt einen Kompass, das Tablet hat keinen Magnetsensor -->
+<permissions>
+    <unavailable-feature name="android.hardware.sensor.compass" />
+</permissions>

@@ -1,0 +1,615 @@
+From ac452d92a8d5cda364f72ec8a5830d392a94d8fb Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 12/19] feat(ipa): expose longer in low light
+
+The exposure was limited to the shortest frame, 17 ms at the rear and
+11 ms at the front camera, and needed over 45 frames to settle.
+
+- Compute the exposure from the mean brightness and correct large
+  deviations in one step.
+- Lengthen the frames up to 66 ms by the vertical blanking, or as far as
+  the application allows. Prefer exposure to gain, and gain to 4x to
+  longer frames. Apply up to 4x digital gain at last.
+- Use steps of 10 ms against the flicker of lamps.
+- Match the controls with the frame number of the sensor, and correct the
+  gain of gc08a3 and the delays of hi846.
+---
+ src/ipa/libipa/camera_sensor_helper.cpp       |   2 +-
+ src/ipa/simple/algorithms/agc.cpp             | 331 +++++++++++-------
+ src/ipa/simple/algorithms/agc.h               |  18 +-
+ src/ipa/simple/soft_simple.cpp                |  15 +-
+ src/libcamera/pipeline/simple/simple.cpp      |  33 +-
+ .../sensor/camera_sensor_properties.cpp       |   7 +-
+ 6 files changed, 267 insertions(+), 139 deletions(-)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index ce9c6a7..38c32ef 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -515,7 +515,7 @@ public:
+ 	{
+ 		/* From datasheet: 64 at 10bits. */
+ 		blackLevel_ = 4096;
+-		gain_ = AnalogueGainLinear{ 100, 0, 0, 1024 };
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 1024 };
+ 	}
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("gc08a3", CameraSensorHelperGc08a3)
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index a13a755..3022dc7 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -9,11 +9,12 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <numeric>
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+ 
+-#include "control_ids.h"
++#include <libcamera/control_ids.h>
+ 
+ namespace libcamera {
+ 
+@@ -21,107 +22,177 @@ LOG_DEFINE_CATEGORY(IPASoftExposure)
+ 
+ namespace ipa::soft::algorithms {
+ 
+-/*
+- * The number of bins to use for the optimal exposure calculations.
+- */
+-static constexpr unsigned int kExposureBinsCount = 5;
++namespace {
+ 
+-/*
+- * The exposure is optimal when the mean sample value of the histogram is
+- * in the middle of the range.
+- */
+-static constexpr float kExposureOptimal = kExposureBinsCount / 2.0;
++using namespace std::literals::chrono_literals;
+ 
+-/*
+- * This implements the hysteresis for the exposure adjustment.
+- * It is small enough to have the exposure close to the optimal, and is big
+- * enough to prevent the exposure from wobbling around the optimal value.
+- */
+-static constexpr float kExposureSatisfactory = 0.2;
++/* Wanted mean brightness of the linear image, 0 is black and 1 white */
++constexpr double kTarget = 0.19;
+ 
+ /*
+- * Proportional gain for exposure/gain adjustment. Maps the MSV error to a
+- * multiplicative correction factor:
+- *
+- *   factor = 1.0 + kExpProportionalGain * error
+- *
+- * With kExpProportionalGain = 0.04:
+- *   - max error ~2.5 -> factor 1.10 (~10% step, same as before)
+- *   - error 1.0      -> factor 1.04 (~4% step)
+- *   - error 0.3      -> factor 1.012 (~1.2% step)
+- *
+- * This replaces the fixed 10% bang-bang step with a proportional correction
+- * that converges smoothly and avoids overshooting near the target.
++ * This share of the pixels may be brighter than kHighlight. To get there, the
++ * mean may fall to kMinTarget of its target, a lamp must not darken the room.
+  */
+-static constexpr float kExpProportionalGain = 0.04;
++constexpr double kHighlightShare = 0.02;
++constexpr double kHighlight = 0.95;
++constexpr double kMinTarget = 0.6;
+ 
+-/*
+- * Maximum multiplicative step per frame, to bound the correction when the
+- * scene changes dramatically.
+- */
+-static constexpr float kExpMaxStep = 0.15;
++/* Deviation that needs no correction, to keep the brightness calm */
++constexpr double kTolerance = 0.08;
++
++/* The largest correction at once. Small ones are damped to look smooth. */
++constexpr double kMaxFactor = 32.0;
++constexpr double kSmallFactor = 2.0;
++constexpr double kDamping = 0.8;
++
++/* Gain to use before the frames get longer than the shortest duration */
++constexpr double kGainBeforeSlow = 4.0;
+ 
+-Agc::Agc()
++/* More than this makes little but noise visible */
++constexpr double kMaxDigitalGain = 4.0;
++
++/* Lamps flicker with twice the mains frequency of 50 Hz */
++constexpr utils::Duration kFlickerPeriod = 10ms;
++
++constexpr int64_t kMinFrameDuration = 33333;
++constexpr int64_t kMaxFrameDuration = 66667;
++
++} /* namespace */
++
++int Agc::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
+ {
++	if (context.vblankSupported) {
++		const std::array<int64_t, 2> def{ kMinFrameDuration, kMaxFrameDuration };
++		context.ctrlMap[&controls::FrameDurationLimits] =
++			ControlInfo(kMinFrameDuration, kMaxFrameDuration,
++				    Span<const int64_t, 2>(def));
++	}
++
++	return 0;
+ }
+ 
+-void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV)
++int Agc::configure(IPAContext &context,
++		   [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+-	int32_t &exposure = frameContext.sensor.exposure;
+-	double &again = frameContext.sensor.gain;
++	minFrameDuration_ = std::chrono::microseconds(kMinFrameDuration);
++	maxFrameDuration_ = std::chrono::microseconds(kMaxFrameDuration);
++	context.activeState.agc.digitalGain = 1.0;
++	context.activeState.agc.vblank = context.configuration.agc.vblankMin;
+ 
+-	double error = kExposureOptimal - exposureMSV;
++	return 0;
++}
+ 
+-	if (std::abs(error) <= kExposureSatisfactory)
++void Agc::queueRequest([[maybe_unused]] IPAContext &context,
++		       [[maybe_unused]] const uint32_t frame,
++		       [[maybe_unused]] IPAFrameContext &frameContext,
++		       const ControlList &controls)
++{
++	const auto limits = controls.get(controls::FrameDurationLimits);
++	if (!limits)
+ 		return;
+ 
+-	/*
+-	 * Compute a proportional correction factor. The sign of the error
+-	 * determines the direction: positive error means too dark (increase),
+-	 * negative means too bright (decrease).
+-	 */
+-	float step = std::clamp(static_cast<float>(error) * kExpProportionalGain,
+-				-kExpMaxStep, kExpMaxStep);
+-	float factor = 1.0f + step;
+-
+-	if (factor > 1.0f) {
+-		/* Scene too dark: increase exposure first, then gain. */
+-		if (exposure < context.configuration.agc.exposureMax) {
+-			int32_t next = static_cast<int32_t>(exposure * factor);
+-			exposure = std::max(next, exposure + 1);
+-		} else {
+-			double next = again * factor;
+-			if (next - again < context.configuration.agc.againMinStep)
+-				again += context.configuration.agc.againMinStep;
+-			else
+-				again = next;
+-		}
+-	} else {
+-		/* Scene too bright: decrease gain first, then exposure. */
+-		if (again > context.configuration.agc.again10) {
+-			double next = again * factor;
+-			if (again - next < context.configuration.agc.againMinStep)
+-				again -= context.configuration.agc.againMinStep;
+-			else
+-				again = next;
+-		} else {
+-			int32_t next = static_cast<int32_t>(exposure * factor);
+-			exposure = std::min(next, exposure - 1);
+-		}
++	const int64_t min = (*limits)[0] ? (*limits)[0] : kMinFrameDuration;
++	const int64_t max = (*limits)[1] ? (*limits)[1] : kMaxFrameDuration;
++
++	minFrameDuration_ = std::chrono::microseconds(min);
++	maxFrameDuration_ = std::chrono::microseconds(std::max(min, max));
++}
++
++void Agc::prepare(IPAContext &context, [[maybe_unused]] const uint32_t frame,
++		  [[maybe_unused]] IPAFrameContext &frameContext,
++		  DebayerParams *params)
++{
++	params->gains *= static_cast<float>(context.activeState.agc.digitalGain);
++}
++
++/* Factor by which the image has to get brighter to be right */
++double Agc::correction(const IPAContext &context, const SwIspStats *stats) const
++{
++	const auto &histogram = stats->yHistogram;
++	const uint64_t pixels =
++		std::accumulate(histogram.begin(), histogram.end(), uint64_t(0));
++	if (!pixels)
++		return 1.0;
++
++	/* The sums are of 8 bit values, but keep the fractions of the mean. */
++	const double black = context.activeState.blc.level;
++	const double range = 255.0 - black;
++	const double sum = 0.299 * stats->sum_.r() + 0.587 * stats->sum_.g() +
++			   0.114 * stats->sum_.b();
++	const double mean = std::max((sum / pixels - black) / range, 0.0005);
++
++	/* The brightness that all but kHighlightShare of the pixels are below */
++	const uint64_t share = std::max<uint64_t>(pixels * kHighlightShare, 1);
++	uint64_t above = 0;
++	unsigned int bin = histogram.size();
++	while (bin > 0 && above < share)
++		above += histogram[--bin];
++
++	const double binSize = 256.0 / histogram.size();
++	const double bright =
++		std::max(((bin + 1) * binSize - 1 - black) / range, 0.01);
++
++	const double factor = kTarget / mean;
++
++	return std::max(std::min(factor, kHighlight / bright), factor * kMinTarget);
++}
++
++/*
++ * Split the wanted exposure into exposure time, analogue and digital gain.
++ * What one of them cannot do exactly is left to the next.
++ */
++void Agc::distribute(IPAContext &context, double total)
++{
++	const auto &config = context.configuration.agc;
++	auto &state = context.activeState.agc;
++
++	const utils::Duration line = config.lineDuration;
++	const double height = context.configuration.sensorInfo.outputSize.height;
++	const auto linesFor = [&](utils::Duration frameDuration) -> int32_t {
++		return std::clamp<double>(std::floor(frameDuration / line),
++					  height + config.vblankMin,
++					  height + config.vblankMax);
++	};
++
++	int32_t minLines = height + config.vblankMin;
++	int32_t maxLines = minLines;
++	int32_t shortExposure = config.exposureMax;
++	int32_t longExposure = config.exposureMax;
++
++	if (context.vblankSupported) {
++		/* Lines the exposure has to be shorter than the frame */
++		const int32_t margin = minLines - config.exposureMax;
++
++		minLines = linesFor(minFrameDuration_);
++		maxLines = linesFor(maxFrameDuration_);
++		shortExposure = minLines - margin;
++		longExposure = maxLines - margin;
++
++		/* The sensor may not know a frame as short as wanted. */
++		maxLines = std::max(maxLines, minLines);
++		longExposure = std::max(longExposure, shortExposure);
+ 	}
+ 
+-	exposure = std::clamp(exposure, context.configuration.agc.exposureMin,
+-			      context.configuration.agc.exposureMax);
+-	again = std::clamp(again, context.configuration.agc.againMin,
+-			   context.configuration.agc.againMax);
++	double exposure = total / config.againMin;
++	if (exposure > shortExposure)
++		exposure = std::clamp<double>(total / kGainBeforeSlow,
++					      shortExposure, longExposure);
+ 
+-	context.activeState.agc.exposure = exposure;
+-	context.activeState.agc.again = again;
++	/* A whole number of flicker periods shows no bands. */
++	const double flicker = kFlickerPeriod / line;
++	if (exposure >= flicker)
++		exposure = std::floor(exposure / flicker) * flicker;
+ 
+-	LOG(IPASoftExposure, Debug)
+-		<< "exposureMSV " << exposureMSV
+-		<< " error " << error << " factor " << factor
+-		<< " exp " << exposure << " again " << again;
++	state.exposure = std::clamp<int32_t>(exposure, config.exposureMin, longExposure);
++	state.again = std::clamp(total / state.exposure, config.againMin, config.againMax);
++	state.digitalGain = std::clamp(total / state.exposure / state.again,
++				       1.0, kMaxDigitalGain);
++
++	if (context.vblankSupported) {
++		const int32_t margin = height + config.vblankMin - config.exposureMax;
++
++		state.vblank = std::max(minLines, state.exposure + margin) - height;
++	}
+ }
+ 
+ void Agc::process(IPAContext &context,
+@@ -130,66 +201,66 @@ void Agc::process(IPAContext &context,
+ 		  const SwIspStats *stats,
+ 		  ControlList &metadata)
+ {
+-	utils::Duration exposureTime =
+-		context.configuration.agc.lineDuration * frameContext.sensor.exposure;
++	auto &state = context.activeState.agc;
++	const auto &config = context.configuration.agc;
++
++	const utils::Duration exposureTime =
++		config.lineDuration * frameContext.sensor.exposure;
+ 	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+ 	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
++	metadata.set(controls::DigitalGain, state.digitalGain);
++
++	if (context.vblankSupported) {
++		const utils::Duration frameDuration =
++			config.lineDuration *
++			(context.configuration.sensorInfo.outputSize.height +
++			 frameContext.sensor.vblank);
++		metadata.set(controls::FrameDuration, frameDuration.get<std::micro>());
++	}
++
++	metadata.set(controls::AeState, state.settled ? controls::AeStateConverged
++						      : controls::AeStateSearching);
+ 
+-	if (!context.activeState.agc.valid) {
+-		/*
+-		 * Init active-state from sensor values in case updateExposure()
+-		 * does not run for the first frame.
+-		 */
+-		context.activeState.agc.exposure = frameContext.sensor.exposure;
+-		context.activeState.agc.again = frameContext.sensor.gain;
+-		context.activeState.agc.valid = true;
++	if (!state.valid) {
++		/* Start with what the sensor uses until there are statistics. */
++		state.exposure = frameContext.sensor.exposure;
++		state.again = frameContext.sensor.gain;
++		state.valid = true;
+ 	}
+ 
+-	if (!stats->valid) {
+-		/*
+-		 * Use the new exposure and gain values calculated the last time
+-		 * there were valid stats.
+-		 */
+-		frameContext.sensor.exposure = context.activeState.agc.exposure;
+-		frameContext.sensor.gain = context.activeState.agc.again;
++	/* The autofocus compares images, they have to be equally bright. */
++	if (!stats->valid || context.activeState.af.scanning)
+ 		return;
+-	}
+ 
+ 	/*
+-	 * Calculate Mean Sample Value (MSV) according to formula from:
+-	 * https://www.araa.asn.au/acra/acra2007/papers/paper84final.pdf
++	 * The statistics are of the exposure this frame had, which may differ
++	 * from the one set last. The digital gain comes after them.
+ 	 */
+-	const auto &histogram = stats->yHistogram;
+-	const unsigned int blackLevelHistIdx =
+-		context.activeState.blc.level / (256 / SwIspStats::kYHistogramSize);
+-	const unsigned int histogramSize =
+-		SwIspStats::kYHistogramSize - blackLevelHistIdx;
+-	const unsigned int yHistValsPerBin = histogramSize / kExposureBinsCount;
+-	const unsigned int yHistValsPerBinMod =
+-		histogramSize / (histogramSize % kExposureBinsCount + 1);
+-	int exposureBins[kExposureBinsCount] = {};
+-	unsigned int denom = 0;
+-	unsigned int num = 0;
+-
+-	if (yHistValsPerBin == 0) {
+-		LOG(IPASoftExposure, Debug)
+-			<< "Not adjusting exposure due to insufficient histogram data";
++	const double measured = static_cast<double>(frameContext.sensor.exposure) *
++				frameContext.sensor.gain;
++	const double current = measured * state.digitalGain;
++	const double wanted = measured * correction(context, stats);
++	const double factor = wanted / current;
++
++	state.settled = std::abs(factor - 1.0) <= kTolerance;
++	if (state.settled)
+ 		return;
+-	}
+ 
+-	for (unsigned int i = 0; i < histogramSize; i++) {
+-		unsigned int idx = (i - (i / yHistValsPerBinMod)) / yHistValsPerBin;
+-		exposureBins[idx] += histogram[blackLevelHistIdx + i];
+-	}
++	double step = std::clamp(factor, 1 / kMaxFactor, kMaxFactor);
++	if (step < kSmallFactor && step > 1 / kSmallFactor)
++		step = std::pow(step, kDamping);
+ 
+-	for (unsigned int i = 0; i < kExposureBinsCount; i++) {
+-		LOG(IPASoftExposure, Debug) << i << ": " << exposureBins[i];
+-		denom += exposureBins[i];
+-		num += exposureBins[i] * (i + 1);
+-	}
++	distribute(context, current * step);
++
++	/* At its limits it cannot get any closer. */
++	const double after = state.exposure * state.again * state.digitalGain;
++	state.settled = std::abs(after / current - 1.0) < 0.01;
+ 
+-	float exposureMSV = (denom == 0 ? 0 : static_cast<float>(num) / denom);
+-	updateExposure(context, frameContext, exposureMSV);
++	LOG(IPASoftExposure, Debug)
++		<< "Frame " << frame << " factor " << factor << " from "
++		<< frameContext.sensor.exposure << " * " << frameContext.sensor.gain
++		<< " to " << state.exposure << " * " << state.again << " * "
++		<< state.digitalGain << ", vblank " << state.vblank;
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index 112d9f5..8d80842 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -7,6 +7,8 @@
+ 
+ #pragma once
+ 
++#include <libcamera/base/utils.h>
++
+ #include "algorithm.h"
+ 
+ namespace libcamera {
+@@ -16,16 +18,28 @@ namespace ipa::soft::algorithms {
+ class Agc : public Algorithm
+ {
+ public:
+-	Agc();
++	Agc() = default;
+ 	~Agc() = default;
+ 
++	int init(IPAContext &context, const ValueNode &tuningData) override;
++	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
++	void queueRequest(IPAContext &context, const uint32_t frame,
++			  IPAFrameContext &frameContext,
++			  const ControlList &controls) override;
++	void prepare(IPAContext &context, const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     DebayerParams *params) override;
+ 	void process(IPAContext &context, const uint32_t frame,
+ 		     IPAFrameContext &frameContext,
+ 		     const SwIspStats *stats,
+ 		     ControlList &metadata) override;
+ 
+ private:
+-	void updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV);
++	double correction(const IPAContext &context, const SwIspStats *stats) const;
++	void distribute(IPAContext &context, double total);
++
++	utils::Duration minFrameDuration_;
++	utils::Duration maxFrameDuration_;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index aaf3ad6..15145b3 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -238,6 +238,12 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 		context_.configuration.agc.exposureMin = 1;
+ 	}
+ 
++	if (context_.vblankSupported) {
++		const ControlInfo &vblankInfo = sensorInfoMap_.find(V4L2_CID_VBLANK)->second;
++		context_.configuration.agc.vblankMin = vblankInfo.min().get<int32_t>();
++		context_.configuration.agc.vblankMax = vblankInfo.max().get<int32_t>();
++	}
++
+ 	int32_t againMin = gainInfo.min().get<int32_t>();
+ 	int32_t againMax = gainInfo.max().get<int32_t>();
+ 	int32_t againDef = gainInfo.def().get<int32_t>();
+@@ -323,6 +329,9 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
+ 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
+ 	frameContext.sensor.gain = camHelper_ ? camHelper_->gain(again) : again;
++	if (context_.vblankSupported)
++		frameContext.sensor.vblank =
++			sensorControls.get(V4L2_CID_VBLANK).get<int32_t>();
+ 
+ 	ControlList metadata(controls::controls);
+ 	for (const auto &algo : algorithms())
+@@ -338,8 +347,10 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 
+ 	ControlList ctrls(sensorInfoMap_);
+ 
+-	auto &againNew = frameContext.sensor.gain;
+-	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
++	const double againNew = context_.activeState.agc.again;
++	if (context_.vblankSupported)
++		ctrls.set(V4L2_CID_VBLANK, context_.activeState.agc.vblank);
++	ctrls.set(V4L2_CID_EXPOSURE, context_.activeState.agc.exposure);
+ 	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+ 		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
+ 
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 56dea35..cfcb0e4 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -193,11 +193,13 @@ class SimplePipelineHandler;
+ 
+ struct SimpleFrameInfo {
+ 	SimpleFrameInfo(uint32_t f, Request *r, bool m)
+-		: frame(f), request(r), metadataRequired(m), metadataProcessed(false)
++		: frame(f), sensorSequence(f), request(r), metadataRequired(m), metadataProcessed(false)
+ 	{
+ 	}
+ 
+ 	uint32_t frame;
++	/* Number the frame has on the sensor side, which may skip some */
++	uint32_t sensorSequence;
+ 	Request *request;
+ 	bool metadataRequired;
+ 	bool metadataProcessed;
+@@ -577,6 +579,9 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		{ V4L2_CID_ANALOGUE_GAIN, { delays.gainDelay, false } },
+ 		{ V4L2_CID_EXPOSURE, { delays.exposureDelay, false } },
+ 	};
++	/* The frame length limits the exposure and has to be written first. */
++	if (sensor_->controls().count(V4L2_CID_VBLANK))
++		params[V4L2_CID_VBLANK] = { delays.vblankDelay, true };
+ 	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
+ 
+ 	LOG(SimplePipeline, Debug)
+@@ -957,10 +962,15 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		}
+ 	}
+ 
+-	if (request)
++	if (request) {
+ 		request->_d()->metadata().set(controls::SensorTimestamp,
+ 					      buffer->metadata().timestamp);
+ 
++		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++		if (info)
++			info->sensorSequence = buffer->metadata().sequence;
++	}
++
+ 	/*
+ 	 * Queue the captured and the request buffer to the converter or Software
+ 	 * ISP if format conversion is needed. If there's no queued request, just
+@@ -1044,8 +1054,10 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
++	const SimpleFrameInfo *info = frameInfo_.find(frame);
++
+ 	swIsp_->processStats(frame, bufferId,
+-			     delayedCtrls_->get(frame));
++			     delayedCtrls_->get(info ? info->sensorSequence : frame));
+ }
+ 
+ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
+@@ -1661,6 +1673,21 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::soft::IPAConfigInfo configInfo;
++		/* The range of the exposure has to belong to the shortest frames. */
++		const ControlInfoMap &sensorControls = data->sensor_->controls();
++		const auto vblank = sensorControls.find(V4L2_CID_VBLANK);
++		if (vblank != sensorControls.end()) {
++			ControlList ctrls(sensorControls);
++			ctrls.set(V4L2_CID_VBLANK, vblank->second.min().get<int32_t>());
++			ret = data->sensor_->setControls(&ctrls);
++			if (ret)
++				return ret;
++			data->sensor_->device()->updateControlInfo();
++		}
++
++		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
++		if (ret)
++			return ret;
+ 		configInfo.sensorControls = data->sensor_->controls();
+ 		if (data->sensor_->focusLens())
+ 			configInfo.lensControls = data->sensor_->focusLens()->controls();
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 930c37b..f7df7b8 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -149,7 +149,12 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				 * 9: "Resolution Pattern"
+ 				 */
+ 			},
+-			.sensorDelays = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
+ 		} },
+ 		{ "hm1246", {
+ 			.unitCellSize = { 3000, 3000 },
+-- 
+2.47.3
+

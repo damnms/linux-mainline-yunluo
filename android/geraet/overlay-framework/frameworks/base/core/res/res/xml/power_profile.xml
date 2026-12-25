@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0
+     Nach der Vorgabe von AOSP. Angepasst sind Akku und CPU-Gruppen. 0.1 heisst wie dort: nicht gemessen.
+     Den Verbrauch insgesamt nimmt Android vom Ladungszaehler, diese Werte verteilen ihn nur auf die Apps. -->
+<device name="Android">
+  <item name="ambient.on.display0">0.1</item>
+  <item name="screen.on.display0">0.1</item>
+  <item name="screen.full.display0">0.1</item>
+  <item name="bluetooth.active">0.1</item>
+  <item name="bluetooth.on">0.1</item>
+  <item name="wifi.on">0.1</item>
+  <item name="wifi.active">0.1</item>
+  <item name="wifi.scan">0.1</item>
+  <item name="audio">0.1</item>
+  <item name="video">0.1</item>
+  <item name="camera.flashlight">0.1</item>
+  <item name="camera.avg">0.1</item>
+  <item name="gps.on">0</item>
+  <array name="cpu.clusters.cores">
+    <value>6</value>
+    <value>2</value>
+  </array>
+  <array name="cpu.speeds.cluster0">
+    <value>2000000</value>
+  </array>
+  <array name="cpu.speeds.cluster1">
+    <value>2200000</value>
+  </array>
+  <array name="cpu.active.cluster0">
+    <value>0.1</value>
+  </array>
+  <array name="cpu.active.cluster1">
+    <value>0.1</value>
+  </array>
+  <array name="cpu.active">
+    <value>0.1</value>
+  </array>
+  <item name="cpu.idle">0.1</item>
+  <array name="memory.bandwidths">
+    <value>22.7</value>
+  </array>
+  <item name="battery.capacity">8000</item>
+</device>

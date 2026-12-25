@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Redmi Pad mit offiziellem Kernel (Versuch, nur lokal). Beruehrt keinen Teil des normalen Baus. -->
+<manifest>
+  <project path="device/mainline/common" name="LineageOS/android_device_mainline_common" />
+  <project path="hardware/mainline/common" name="LineageOS/android_hardware_mainline_common" />
+  <project path="external/drm_hwcomposer-upstream" name="LineageOS/android_external_drm_hwcomposer-upstream" clone-depth="1" />
+  <project path="external/minigbm-upstream" name="LineageOS/android_external_minigbm-upstream" clone-depth="1" />
+  <project path="external/linux-firmware-mainline" name="LineageOS/android_external_linux-firmware-mainline" clone-depth="1" />
+  <project path="external/mesa" name="LineageOS/android_external_mesa" clone-depth="1" />
+  <project path="vendor/mainline" name="LineageOS/android_vendor_mainline" clone-depth="1" />
+  <project path="external/alsa-lib" name="LineageOS/android_external_alsa-lib" clone-depth="1" />
+  <project path="external/alsa-ucm-conf" name="LineageOS/android_external_alsa-ucm-conf" clone-depth="1" />
+  <project path="external/libdisplay-info-upstream" name="LineageOS/android_external_libdisplay-info-upstream" clone-depth="1" />
+  <project path="prebuilts/mesa-build-dep" name="LineageOS/android_prebuilts_mesa-build-dep" clone-depth="1" />
+</manifest>

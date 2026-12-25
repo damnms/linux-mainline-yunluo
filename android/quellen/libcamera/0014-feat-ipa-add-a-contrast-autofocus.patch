@@ -1,0 +1,630 @@
+From c4236d59c162be2be75af2d7d80b87f364e99d4a Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Tue, 22 Dec 2026 16:03:45 +0100
+Subject: [PATCH 14/19] feat(ipa): add a contrast autofocus
+
+Measure the contrast at several lens positions until it has passed its
+maximum, and fit a parabola through the best one and its neighbours.
+Support single and continuous focus and windows. In continuous mode a lasting change of the
+image starts a new search. The exposure stays fixed while searching.
+---
+ src/ipa/simple/algorithms/af.cpp      | 481 ++++++++++++++++++++++++++
+ src/ipa/simple/algorithms/af.h        | 105 ++++++
+ src/ipa/simple/algorithms/meson.build |   1 +
+ 3 files changed, 587 insertions(+)
+ create mode 100644 src/ipa/simple/algorithms/af.cpp
+ create mode 100644 src/ipa/simple/algorithms/af.h
+
+diff --git a/src/ipa/simple/algorithms/af.cpp b/src/ipa/simple/algorithms/af.cpp
+new file mode 100644
+index 0000000..65727be
+--- /dev/null
++++ b/src/ipa/simple/algorithms/af.cpp
+@@ -0,0 +1,481 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Contrast based autofocus
++ */
++
++#include "af.h"
++
++#include <algorithm>
++#include <cmath>
++#include <stdint.h>
++
++#include <libcamera/base/log.h>
++
++#include <libcamera/control_ids.h>
++
++namespace libcamera {
++
++LOG_DEFINE_CATEGORY(IPASoftAf)
++
++namespace ipa::soft::algorithms {
++
++namespace {
++
++/* Distance of the measured lens positions, about half the width of the peak */
++constexpr int32_t kScanStep = 28;
++
++/*
++ * The frame being read out and the one being exposed still show the old
++ * position when the lens gets a new one. A long way takes another frame.
++ */
++constexpr uint32_t kSettleFrames = 3;
++constexpr int32_t kLongWay = 100;
++
++/* Frames to wait for the exposure to settle before a scan */
++constexpr unsigned int kMaxWait = 45;
++
++/* A scan is over when the contrast fell this far below its maximum */
++constexpr double kPastPeak = 0.75;
++
++/* Less difference between the best and the worst position is only noise */
++constexpr double kMinContrastRatio = 1.12;
++
++/* The best position has to be about as good as in the scan */
++constexpr double kMinVerify = 0.85;
++
++/* Relative change and number of frames for a new scan in continuous mode */
++constexpr double kSceneChange = 0.35;
++constexpr unsigned int kSceneChangeFrames = 6;
++constexpr double kSceneSteady = 0.12;
++constexpr unsigned int kSceneSteadyFrames = 5;
++
++} /* namespace */
++
++int Af::init(IPAContext &context, const ValueNode &tuningData)
++{
++	if (!context.lens.present) {
++		LOG(IPASoftAf, Warning) << "No lens to focus with";
++		return 0;
++	}
++
++	const auto range = tuningData["range"].get<std::vector<int32_t>>();
++	const auto infinity = tuningData["infinity"].get<int32_t>();
++	const auto stepsPerDioptre = tuningData["stepsPerDioptre"].get<double>();
++
++	if (!range || range->size() != 2 || !infinity ||
++	    !stepsPerDioptre || *stepsPerDioptre <= 0 ||
++	    (*range)[0] < context.lens.min || (*range)[1] > context.lens.max ||
++	    (*range)[0] >= (*range)[1]) {
++		LOG(IPASoftAf, Error) << "Invalid lens positions in tuning file";
++		return -EINVAL;
++	}
++
++	farEnd_ = (*range)[0];
++	nearEnd_ = (*range)[1];
++	infinity_ = std::clamp(*infinity, farEnd_, nearEnd_);
++	stepsPerDioptre_ = *stepsPerDioptre;
++	enabled_ = true;
++
++	context.ctrlMap[&controls::AfMode] = ControlInfo(controls::AfModeValues);
++	context.ctrlMap[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
++	context.ctrlMap[&controls::AfPause] = ControlInfo(controls::AfPauseValues);
++	context.ctrlMap[&controls::AfMetering] = ControlInfo(controls::AfMeteringValues);
++	context.ctrlMap[&controls::AfWindows] =
++		ControlInfo(Rectangle{}, Rectangle(65535, 65535, 65535, 65535),
++			    Rectangle{});
++	context.ctrlMap[&controls::LensPosition] =
++		ControlInfo(0.0f, positionToDioptres(nearEnd_), 0.0f);
++
++	return 0;
++}
++
++int Af::configure(IPAContext &context, const IPAConfigInfo &configInfo)
++{
++	sensorInfo_ = configInfo.sensorInfo;
++	windows_.clear();
++	points_.clear();
++
++	mode_ = controls::AfModeManual;
++	state_ = controls::AfStateIdle;
++	pauseState_ = controls::AfPauseStateRunning;
++	phase_ = Phase::Rest;
++	waited_ = 0;
++	settled_ = 0;
++	changeFrame_ = 0;
++	best_ = 0;
++	reference_ = 0;
++	last_ = 0;
++	changed_ = 0;
++	steady_ = 0;
++
++	if (enabled_)
++		context.activeState.af.lensPosition = infinity_;
++
++	return 0;
++}
++
++float Af::positionToDioptres(int32_t position) const
++{
++	return std::max(position - infinity_, 0) / stepsPerDioptre_;
++}
++
++int32_t Af::dioptresToPosition(float dioptres) const
++{
++	const float position = infinity_ + dioptres * stepsPerDioptre_;
++
++	return std::clamp<float>(std::round(position), farEnd_, nearEnd_);
++}
++
++void Af::setMode(IPAContext &context, int32_t mode)
++{
++	if (mode == mode_)
++		return;
++
++	/*
++	 * A scan that shall lock the focus when it is done does the same as a
++	 * triggered one. Applications may trigger one frame before they switch
++	 * to the auto mode.
++	 */
++	if (mode_ == controls::AfModeContinuous && mode == controls::AfModeAuto &&
++	    pauseState_ == controls::AfPauseStatePausing) {
++		mode_ = mode;
++		pauseState_ = controls::AfPauseStateRunning;
++		return;
++	}
++
++	cancelScan(context);
++	mode_ = mode;
++	state_ = controls::AfStateIdle;
++	pauseState_ = controls::AfPauseStateRunning;
++
++	if (mode_ == controls::AfModeContinuous)
++		requestScan(context);
++}
++
++void Af::requestScan(IPAContext &context)
++{
++	/* The exposure still has to settle, it is only frozen while scanning. */
++	context.activeState.af.scanning = false;
++	state_ = controls::AfStateScanning;
++	phase_ = Phase::Wait;
++	waited_ = 0;
++	changed_ = 0;
++	steady_ = 0;
++}
++
++void Af::cancelScan(IPAContext &context)
++{
++	if (phase_ == Phase::Rest)
++		return;
++
++	phase_ = Phase::Rest;
++	state_ = controls::AfStateIdle;
++	context.activeState.af.scanning = false;
++}
++
++void Af::moveLens(IPAContext &context, uint32_t frame, int32_t position)
++{
++	int32_t &current = context.activeState.af.lensPosition;
++
++	settled_ = frame + kSettleFrames + (std::abs(position - current) > kLongWay);
++	current = position;
++}
++
++void Af::queueRequest(IPAContext &context,
++		      const uint32_t frame,
++		      [[maybe_unused]] IPAFrameContext &frameContext,
++		      const ControlList &controls)
++{
++	if (!enabled_)
++		return;
++
++	const Report before{ mode_, state_, pauseState_ };
++	const std::vector<Rectangle> oldWindows = windows_;
++
++	const auto metering = controls.get(controls::AfMetering);
++	if (metering && *metering == controls::AfMeteringAuto)
++		windows_.clear();
++
++	const auto windows = controls.get(controls::AfWindows);
++	if (windows && metering.value_or(controls::AfMeteringWindows) ==
++			       controls::AfMeteringWindows)
++		windows_.assign(windows->begin(), windows->end());
++
++	const auto mode = controls.get(controls::AfMode);
++	if (mode)
++		setMode(context, *mode);
++
++	switch (mode_) {
++	case controls::AfModeManual: {
++		const auto dioptres = controls.get(controls::LensPosition);
++		if (dioptres)
++			context.activeState.af.lensPosition =
++				dioptresToPosition(*dioptres);
++		break;
++	}
++
++	case controls::AfModeAuto: {
++		const auto trigger = controls.get(controls::AfTrigger);
++		if (!trigger)
++			break;
++
++		if (*trigger == controls::AfTriggerCancel) {
++			cancelScan(context);
++			state_ = controls::AfStateIdle;
++		} else if (phase_ == Phase::Rest)
++			requestScan(context);
++		break;
++	}
++
++	case controls::AfModeContinuous: {
++		/* Something else shall be sharp. */
++		if (windows_ != oldWindows &&
++		    pauseState_ == controls::AfPauseStateRunning)
++			requestScan(context);
++
++		const auto pause = controls.get(controls::AfPause);
++		if (!pause)
++			break;
++
++		if (*pause == controls::AfPauseResume) {
++			if (pauseState_ == controls::AfPauseStatePaused &&
++			    state_ == controls::AfStateIdle)
++				requestScan(context);
++			pauseState_ = controls::AfPauseStateRunning;
++		} else if (*pause == controls::AfPauseDeferred &&
++			   phase_ != Phase::Rest) {
++			pauseState_ = controls::AfPauseStatePausing;
++		} else {
++			cancelScan(context);
++			pauseState_ = controls::AfPauseStatePaused;
++		}
++		break;
++	}
++	}
++
++	/* Frames that are on their way do not know about the change yet. */
++	if (mode_ != before.mode || state_ != before.state ||
++	    pauseState_ != before.pauseState) {
++		before_ = before;
++		changeFrame_ = frame;
++	}
++}
++
++/*
++ * The windows are in the coordinates of the pixel array, the measurement in
++ * those of the image. Several windows are measured as one that contains all.
++ */
++Rectangle Af::focusWindow(const IPAContext &context) const
++{
++	const Size &output = context.configuration.sensorInfo.outputSize;
++	const Rectangle &crop = context.configuration.sensorInfo.analogCrop;
++	const Rectangle image(output);
++
++	if (!windows_.empty() && !crop.isNull()) {
++		int left = INT32_MAX, top = INT32_MAX, right = 0, bottom = 0;
++
++		for (const Rectangle &w : windows_) {
++			if (w.isNull())
++				continue;
++			left = std::min(left, w.x);
++			top = std::min(top, w.y);
++			right = std::max<int>(right, w.x + w.width);
++			bottom = std::max<int>(bottom, w.y + w.height);
++		}
++
++		if (right > left && bottom > top) {
++			const Rectangle all(left - crop.x, top - crop.y,
++					    right - left, bottom - top);
++			const Rectangle window =
++				all.scaledBy(output, crop.size()).boundedTo(image);
++
++			/* A tiny window has more noise than contrast. */
++			if (!window.isNull())
++				return window.size()
++					.expandedTo(output / 10)
++					.centeredTo(window.center())
++					.enclosedIn(image);
++		}
++	}
++
++	return (output * 2 / 5).centeredTo(image.center());
++}
++
++void Af::prepare(IPAContext &context,
++		 [[maybe_unused]] const uint32_t frame,
++		 [[maybe_unused]] IPAFrameContext &frameContext,
++		 DebayerParams *params)
++{
++	params->focusWindow = {};
++	if (enabled_ && mode_ != controls::AfModeManual)
++		params->focusWindow = focusWindow(context);
++}
++
++void Af::finish(IPAContext &context, int32_t state)
++{
++	phase_ = Phase::Rest;
++	state_ = state;
++	context.activeState.af.scanning = false;
++	if (pauseState_ == controls::AfPauseStatePausing)
++		pauseState_ = controls::AfPauseStatePaused;
++
++	/* The next measurement becomes the reference. */
++	reference_ = 0;
++	changed_ = 0;
++	steady_ = 0;
++}
++
++void Af::endScan(IPAContext &context, uint32_t frame)
++{
++	auto [worst, best] = std::minmax_element(
++		points_.begin(), points_.end(),
++		[](const Point &a, const Point &b) { return a.contrast < b.contrast; });
++
++	best_ = best->contrast;
++
++	if (best->contrast < worst->contrast * kMinContrastRatio) {
++		LOG(IPASoftAf, Debug)
++			<< "No contrast, " << worst->contrast << " to " << best->contrast;
++		moveLens(context, frame, infinity_);
++		finish(context, controls::AfStateFailed);
++		return;
++	}
++
++	int32_t position = best->position;
++	if (best != points_.begin() && best + 1 != points_.end()) {
++		/* Vertex of the parabola through the best point and its neighbours */
++		const double before = (best - 1)->contrast;
++		const double after = (best + 1)->contrast;
++		const double curve = before - 2 * best->contrast + after;
++
++		if (curve < 0)
++			position += std::lround(0.5 * kScanStep * (before - after) / curve);
++	}
++
++	moveLens(context, frame, std::clamp(position, farEnd_, nearEnd_));
++	phase_ = Phase::Verify;
++}
++
++/* Start another scan when the contrast changed and is steady again. */
++void Af::watchScene(IPAContext &context, double contrast)
++{
++	if (!reference_) {
++		reference_ = contrast;
++		last_ = contrast;
++		return;
++	}
++
++	const bool changed =
++		std::abs(contrast - reference_) > kSceneChange * reference_;
++	const bool steady = std::abs(contrast - last_) < kSceneSteady * last_;
++	last_ = contrast;
++
++	changed_ = changed ? changed_ + 1 : 0;
++	steady_ = steady ? steady_ + 1 : 0;
++
++	if (changed_ >= kSceneChangeFrames && steady_ >= kSceneSteadyFrames) {
++		LOG(IPASoftAf, Debug)
++			<< "Scene changed, contrast " << reference_ << " to " << contrast;
++		requestScan(context);
++	}
++}
++
++void Af::process(IPAContext &context, const uint32_t frame,
++		 [[maybe_unused]] IPAFrameContext &frameContext,
++		 const SwIspStats *stats, ControlList &metadata)
++{
++	if (!enabled_)
++		return;
++
++	const SwIspStats::Focus &focus = stats->focus;
++
++	if (focus.samples && focus.differences) {
++		/*
++		 * Relative to the brightness, so that a changing light does
++		 * not move the peak. The black level is an 8 bit value, the
++		 * brightness the sum of four 10 bit ones.
++		 */
++		const double brightness =
++			std::max(static_cast<double>(focus.brightness) / focus.samples -
++					 context.activeState.blc.level * 16.0,
++				 16.0);
++		const double contrast = static_cast<double>(focus.contrast) /
++					focus.differences / (brightness * brightness);
++
++		switch (phase_) {
++		case Phase::Rest:
++			if (mode_ == controls::AfModeContinuous &&
++			    pauseState_ == controls::AfPauseStateRunning &&
++			    frame >= settled_)
++				watchScene(context, contrast);
++			break;
++
++		case Phase::Wait:
++			if (!context.activeState.agc.settled && ++waited_ < kMaxWait)
++				break;
++
++			context.activeState.af.scanning = true;
++			points_.clear();
++			moveLens(context, frame, farEnd_);
++			phase_ = Phase::Scan;
++			break;
++
++		case Phase::Scan: {
++			if (frame < settled_)
++				break;
++
++			const int32_t position = context.activeState.af.lensPosition;
++			points_.push_back({ position, contrast });
++			LOG(IPASoftAf, Debug)
++				<< "Frame " << frame << " position " << position
++				<< " contrast " << contrast
++				<< " brightness " << brightness;
++
++			double maximum = 0;
++			for (const Point &p : points_)
++				maximum = std::max(maximum, p.contrast);
++
++			const size_t n = points_.size();
++			const bool past = n > 2 &&
++					  points_[n - 1].contrast < kPastPeak * maximum &&
++					  points_[n - 2].contrast < kPastPeak * maximum;
++
++			if (past || position == nearEnd_)
++				endScan(context, frame);
++			else
++				moveLens(context, frame,
++					 std::min(position + kScanStep, nearEnd_));
++			break;
++		}
++
++		case Phase::Verify:
++			if (frame < settled_)
++				break;
++
++			LOG(IPASoftAf, Debug)
++				<< "Frame " << frame << " focused at "
++				<< context.activeState.af.lensPosition
++				<< " contrast " << contrast << " of " << best_;
++			finish(context, contrast < kMinVerify * best_
++						? controls::AfStateFailed
++						: controls::AfStateFocused);
++			break;
++		}
++	}
++
++	const Report report = frame < changeFrame_
++				      ? before_
++				      : Report{ mode_, state_, pauseState_ };
++	metadata.set(controls::AfMode, report.mode);
++	metadata.set(controls::AfState, report.state);
++	if (report.mode == controls::AfModeContinuous)
++		metadata.set(controls::AfPauseState, report.pauseState);
++	metadata.set(controls::LensPosition,
++		     positionToDioptres(context.activeState.af.lensPosition));
++}
++
++REGISTER_IPA_ALGORITHM(Af, "Af")
++
++} /* namespace ipa::soft::algorithms */
++
++} /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/af.h b/src/ipa/simple/algorithms/af.h
+new file mode 100644
+index 0000000..6026719
+--- /dev/null
++++ b/src/ipa/simple/algorithms/af.h
+@@ -0,0 +1,105 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Contrast based autofocus
++ */
++
++#pragma once
++
++#include <vector>
++
++#include <libcamera/geometry.h>
++
++#include "algorithm.h"
++
++namespace libcamera {
++
++namespace ipa::soft::algorithms {
++
++class Af : public Algorithm
++{
++public:
++	Af() = default;
++	~Af() = default;
++
++	int init(IPAContext &context, const ValueNode &tuningData) override;
++	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
++	void queueRequest(IPAContext &context, const uint32_t frame,
++			  IPAFrameContext &frameContext,
++			  const ControlList &controls) override;
++	void prepare(IPAContext &context, const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     DebayerParams *params) override;
++	void process(IPAContext &context, const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     const SwIspStats *stats,
++		     ControlList &metadata) override;
++
++private:
++	enum class Phase {
++		/* The lens stays where it is */
++		Rest,
++		/* A scan is due, the exposure has to settle first */
++		Wait,
++		/* Measure from the far to the near end */
++		Scan,
++		/* On the way to the best position, to be measured once more */
++		Verify,
++	};
++
++	struct Point {
++		int32_t position;
++		double contrast;
++	};
++
++	void setMode(IPAContext &context, int32_t mode);
++	void requestScan(IPAContext &context);
++	void cancelScan(IPAContext &context);
++	void moveLens(IPAContext &context, uint32_t frame, int32_t position);
++	void endScan(IPAContext &context, uint32_t frame);
++	void finish(IPAContext &context, int32_t state);
++	void watchScene(IPAContext &context, double contrast);
++	Rectangle focusWindow(const IPAContext &context) const;
++
++	float positionToDioptres(int32_t position) const;
++	int32_t dioptresToPosition(float dioptres) const;
++
++	/* From the tuning file */
++	int32_t farEnd_;
++	int32_t nearEnd_;
++	int32_t infinity_;
++	float stepsPerDioptre_;
++
++	bool enabled_ = false;
++	IPACameraSensorInfo sensorInfo_;
++	std::vector<Rectangle> windows_;
++
++	struct Report {
++		int32_t mode;
++		int32_t state;
++		int32_t pauseState;
++	};
++
++	int32_t mode_;
++	int32_t state_;
++	int32_t pauseState_;
++	/* What to report for frames before the one with the last request */
++	Report before_;
++	uint32_t changeFrame_ = 0;
++
++	Phase phase_;
++	unsigned int waited_;
++	/* First frame that shows the lens at its new position */
++	uint32_t settled_;
++	std::vector<Point> points_;
++	double best_;
++
++	/* To notice that the scene changed */
++	double reference_;
++	double last_;
++	unsigned int changed_;
++	unsigned int steady_;
++};
++
++} /* namespace ipa::soft::algorithms */
++
++} /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/meson.build b/src/ipa/simple/algorithms/meson.build
+index 73c6372..1cd58d5 100644
+--- a/src/ipa/simple/algorithms/meson.build
++++ b/src/ipa/simple/algorithms/meson.build
+@@ -2,6 +2,7 @@
+ 
+ soft_simple_ipa_algorithms = files([
+     'adjust.cpp',
++    'af.cpp',
+     'awb.cpp',
+     'agc.cpp',
+     'blc.cpp',
+-- 
+2.47.3
+

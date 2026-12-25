@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:44:28 +0100
+Subject: [PATCH 4/6] feat(simple): support mt6789-camif with several processed
+ streams
+
+An unset buffer count is no longer reported as an adjustment: the Android
+HAL leaves it at 0 and takes an adjusted configuration as an error.
+---
+ src/libcamera/pipeline/simple/simple.cpp | 42 +++++++++++++++++++++---
+ 1 file changed, 37 insertions(+), 5 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index e26f438..fb3f1ac 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -28,6 +28,7 @@
+ #include <libcamera/camera.h>
+ #include <libcamera/color_space.h>
+ #include <libcamera/control_ids.h>
++#include <libcamera/formats.h>
+ #include <libcamera/geometry.h>
+ #include <libcamera/pixel_format.h>
+ #include <libcamera/stream.h>
+@@ -261,6 +262,7 @@ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "intel-ipu6", {}, true },
+ 	{ "intel-ipu7", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
++	{ "mt6789-camif", {}, true },
+ 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
+@@ -1152,6 +1154,32 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 		status = Adjusted;
+ 	}
+ 
++	/*
++	 * Cap the number of processed streams to what the software ISP can
++	 * produce, and use the only format it can scale when there are several.
++	 */
++	if (data_->swIsp_) {
++		const unsigned int maxOutputs = data_->swIsp_->maxOutputs();
++		unsigned int processedCount = 0;
++
++		for (auto it = config_.begin(); it != config_.end();) {
++			if (!isRaw(*it) && ++processedCount > maxOutputs) {
++				it = config_.erase(it);
++				status = Adjusted;
++			} else {
++				++it;
++			}
++		}
++
++		for (StreamConfiguration &cfg : config_) {
++			if (processedCount > 1 && maxOutputs > 1 && !isRaw(cfg) &&
++			    cfg.pixelFormat != formats::NV12) {
++				cfg.pixelFormat = formats::NV12;
++				status = Adjusted;
++			}
++		}
++	}
++
+ 	/* Find the largest stream sizes. */
+ 	Size maxProcessedStreamSize;
+ 	Size maxRawStreamSize;
+@@ -1310,7 +1338,9 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 				cfg.colorSpace = ColorSpace::Srgb;
+ 				break;
+ 			case PixelFormatInfo::ColourEncodingYUV:
+-				cfg.colorSpace = ColorSpace::Sycc;
++				/* The software ISP produces limited range BT.601. */
++				cfg.colorSpace = data_->swIsp_ ? ColorSpace::Smpte170m
++							       : ColorSpace::Sycc;
+ 				break;
+ 			default:
+ 				cfg.colorSpace = ColorSpace::Raw;
+@@ -1385,7 +1415,8 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 		else if (bufferCount > kNumBuffersMax)
+ 			cfg.bufferCount = kNumBuffersMax;
+ 
+-		if (cfg.bufferCount != bufferCount) {
++		/* 0 means unspecified, a default isn't an adjustment. */
++		if (bufferCount && cfg.bufferCount != bufferCount) {
+ 			LOG(SimplePipeline, Debug)
+ 				<< "Adjusting bufferCount from " << bufferCount
+ 				<< " to " << cfg.bufferCount;
+@@ -1883,11 +1914,12 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 	if (info.swIspEnabled) {
+ 		/*
+ 		 * When the software ISP is enabled, the simple pipeline handler
+-		 * exposes the raw stream, giving a total of two streams. This
+-		 * is mutually exclusive with the presence of a converter.
++		 * exposes the raw stream and up to three processed streams (the
++		 * actual number depends on the debayer implementation). This is
++		 * mutually exclusive with the presence of a converter.
+ 		 */
+ 		ASSERT(!converter_);
+-		numStreams = 2;
++		numStreams = 4;
+ 	}
+ 
+ 	swIspEnabled_ = info.swIspEnabled;

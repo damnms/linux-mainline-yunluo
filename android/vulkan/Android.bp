@@ -1,0 +1,28 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// PanVK (Mesa), fertig gebaut. kopieren.sh legt sie mit diesem Ordner in den Baum.
+cc_prebuilt_library_shared {
+    name: "vulkan.panfrost",
+    srcs: ["vulkan.panfrost.so"],
+    vendor: true,
+    relative_install_path: "hw",
+    compile_multilib: "64",
+    shared_libs: [
+        "libc",
+        "libc++",
+        "libdl",
+        "libdrm",
+        "libhardware",
+        "liblog",
+        "libm",
+        "libnativewindow",
+        "libsync",
+        "libui",
+        "libz",
+    ],
+    strip: {
+        none: true,
+    },
+}

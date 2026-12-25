@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+ro.sf.lcd_density=280
+ro.opengles.version=196610
+# Zwei Grafikgeraete: panfrost rechnet, mediatek-drm zeigt an
+vendor.minigbm.generic_backend=dumb_generic
+# yunluo-module.sh laedt mediatek-drm zuerst, es ist card0 und gibt den Bildspeicher
+vendor.minigbm.device=/dev/dri/card0
+ro.crypto.volume.filenames_mode=aes-256-cts
+# Das Display ist kopfueber eingebaut; Touch liefert schon die Koordinaten der aufrechten Lage
+ro.surface_flinger.primary_display_orientation=ORIENTATION_180
+# Bildrate: 90 Hz bei Bewegung und Beruehrung, nach 3 s Ruhe 60 Hz, Videos passend zu ihrer Rate
+ro.surface_flinger.set_idle_timer_ms=3000
+ro.surface_flinger.set_touch_timer_ms=3000
+ro.surface_flinger.use_content_detection_for_refresh_rate=true
+# Der Bildtreiber meldet die Einbaulage noch nicht ("panel orientation"), sonst gilt dessen "keine Drehung"
+debug.sf.ignore_hwc_physical_display_orientation=true
+# Keine Tasten am Geraet: Navigationsleiste zeigen, sonst fehlen Zurueck, Start und Uebersicht
+qemu.hw.mainkeys=0
+# Encoder: den Schalter ro.vendor.v4l2_codec2.encoder.supported.h264 setzt init.yunluo.rc. Hier wie concurrent-instances in media_codecs_c2.xml
+ro.vendor.v4l2_codec2.encode_concurrent_instances=4
+# Wi-Fi Direct sucht ueber eine eigene Schnittstelle ohne Netzwerkgeraet, wlan0 bleibt daneben verbunden
+wifi.direct.interface=p2p-dev-wlan0

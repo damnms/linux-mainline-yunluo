@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:30:47 +0100
+Subject: [PATCH 1/3] test: add h264_request_test
+
+Decodes a raw .h264 file the way the service does and prints frames per
+second and the MD5 of the I420 output.
+---
+ h264_request_test/Android.bp          |  13 ++
+ h264_request_test/h264_request_test.c | 243 ++++++++++++++++++++++++++
+ 2 files changed, 256 insertions(+)
+ create mode 100644 h264_request_test/Android.bp
+ create mode 100644 h264_request_test/h264_request_test.c
+
+diff --git a/h264_request_test/Android.bp b/h264_request_test/Android.bp
+new file mode 100644
+index 0000000..a50db1a
+--- /dev/null
++++ b/h264_request_test/Android.bp
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: Apache-2.0
++
++cc_binary {
++    name: "h264_request_test",
++    vendor: true,
++    compile_multilib: "64",
++    srcs: ["h264_request_test.c"],
++    cflags: ["-Wall"],
++    shared_libs: [
++        "libavcodec",
++        "libavutil",
++    ],
++}
+diff --git a/h264_request_test/h264_request_test.c b/h264_request_test/h264_request_test.c
+new file mode 100644
+index 0000000..6185705
+--- /dev/null
++++ b/h264_request_test/h264_request_test.c
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// Decodes a raw .h264 file the way the Codec2 service does and prints frames
++// per second and the MD5 of the I420 output. Reference on the PC:
++//   ffmpeg -i x.h264 -fps_mode passthrough -pix_fmt yuv420p -f rawvideo - | md5sum
++//   ffmpeg -i x.h264 -fps_mode passthrough -pix_fmt yuv420p -f framemd5 -   (for -f)
++
++#include <errno.h>
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "libavcodec/avcodec.h"
++#include "libavcodec/v4l2_request_h264.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/log.h"
++#include "libavutil/md5.h"
++#include "libavutil/mem.h"
++
++enum { MODE_HARDWARE, MODE_SOFTWARE, MODE_AUTO };
++
++static int mode = MODE_HARDWARE, multislice, per_frame, no_md5;
++static FILE *out;
++static struct AVMD5 *md5;
++static uint8_t *i420;
++static int i420_size;
++static int frames, damaged, width, height;
++static double copy_time;
++
++static double now(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec + ts.tv_nsec / 1e9;
++}
++
++static void print_md5(const char *what, const uint8_t sum[16]) {
++    printf("%s", what);
++    for (int i = 0; i < 16; i++) printf("%02x", sum[i]);
++    printf("\n");
++}
++
++static AVCodecContext *open_decoder(int hardware) {
++    const AVCodec *codec = avcodec_find_decoder_by_name("h264");
++    AVCodecContext *ctx = codec ? avcodec_alloc_context3(codec) : NULL;
++
++    if (!ctx) return NULL;
++    if (hardware) {
++        ctx->get_format = av_v4l2request_get_format;
++        ctx->thread_count = 1;
++        if (multislice) ctx->hwaccel_flags |= AV_V4L2REQUEST_FLAG_MULTISLICE;
++    } else {
++        ctx->thread_count = 0;
++    }
++    if (avcodec_open2(ctx, codec, NULL) < 0) avcodec_free_context(&ctx);
++    return ctx;
++}
++
++static int output(AVFrame *frame) {
++    double start = now();
++    int hardware = av_v4l2request_is_frame(frame);
++    uint8_t *dst[4];
++    int linesize[4], size, ret = 0;
++
++    if (hardware) ret = av_v4l2request_finish(frame);
++    if (ret < 0) {
++        fprintf(stderr, "frame %d damaged\n", frames);
++        damaged++;
++    }
++    if (!hardware && frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_YUVJ420P) {
++        fprintf(stderr, "not 8 bit 4:2:0\n");
++        return -1;
++    }
++
++    size = av_image_get_buffer_size(AV_PIX_FMT_YUV420P, frame->width, frame->height, 1);
++    if (size > i420_size) {
++        av_free(i420);
++        i420 = av_mallocz(size);
++        i420_size = size;
++        if (!i420) return -1;
++    }
++    av_image_fill_arrays(dst, linesize, i420, AV_PIX_FMT_YUV420P, frame->width, frame->height, 1);
++    if (hardware) {
++        if (ret >= 0) ret = av_v4l2request_copy(frame, dst, linesize, 1);
++    } else {
++        av_image_copy(dst, linesize, (const uint8_t **)frame->data, frame->linesize,
++                      AV_PIX_FMT_YUV420P, frame->width, frame->height);
++    }
++    width = frame->width;
++    height = frame->height;
++    copy_time += now() - start;
++
++    if (!no_md5) av_md5_update(md5, i420, size);
++    if (per_frame) {
++        char what[32];
++        uint8_t sum[16];
++        av_md5_sum(sum, i420, size);
++        snprintf(what, sizeof(what), "%6d ", frames);
++        print_md5(what, sum);
++    }
++    if (out) fwrite(i420, 1, size, out);
++    frames++;
++    return 0;
++}
++
++static int receive(AVCodecContext *ctx, AVFrame *frame) {
++    int ret;
++
++    while ((ret = avcodec_receive_frame(ctx, frame)) >= 0) {
++        ret = output(frame);
++        av_frame_unref(frame);
++        if (ret < 0) return ret;
++    }
++    return ret == AVERROR(EAGAIN) || ret == AVERROR_EOF ? 0 : ret;
++}
++
++// Sends one access unit, falls back to software like the Codec2 component
++static int decode(AVCodecContext **ctx, AVPacket *packet, AVFrame *frame) {
++    static int software;
++    int ret = avcodec_send_packet(*ctx, packet);
++    enum AVV4L2RequestState state;
++
++    if (mode != MODE_SOFTWARE && !software && packet) {
++        state = av_v4l2request_state(*ctx);
++        if (state == AV_V4L2REQUEST_FAILED || (state == AV_V4L2REQUEST_SOFTWARE && !frames)) {
++            if (mode == MODE_HARDWARE) {
++                fprintf(stderr, "hardware does not decode this stream\n");
++                return -1;
++            }
++            fprintf(stderr, "falling back to software after %d frames\n", frames);
++            software = 1;
++            avcodec_free_context(ctx);
++            *ctx = open_decoder(0);
++            if (!*ctx) return -1;
++            ret = avcodec_send_packet(*ctx, packet);
++        }
++    }
++    if (ret < 0) fprintf(stderr, "send: %s\n", av_err2str(ret));
++    return receive(*ctx, frame);
++}
++
++int main(int argc, char **argv) {
++    AVCodecParserContext *parser = av_parser_init(AV_CODEC_ID_H264);
++    AVPacket *packet = av_packet_alloc();
++    AVFrame *frame = av_frame_alloc();
++    AVCodecContext *ctx, *parse_ctx;
++    const char *out_name = NULL;
++    uint8_t *data, *pos, sum[16];
++    double start, total;
++    long size, left;
++    FILE *in;
++    int opt, ret = 0;
++
++    av_log_set_level(AV_LOG_INFO);
++    while ((opt = getopt(argc, argv, "sambfvo:")) != -1) {
++        switch (opt) {
++            case 's': mode = MODE_SOFTWARE; break;
++            case 'a': mode = MODE_AUTO; break;
++            case 'm': multislice = 1; break;
++            case 'b': no_md5 = 1; break;
++            case 'f': per_frame = 1; break;
++            case 'v': av_log_set_level(AV_LOG_DEBUG); break;
++            case 'o': out_name = optarg; break;
++            default: optind = argc; break;
++        }
++    }
++    if (optind != argc - 1) {
++        fprintf(stderr,
++                "usage: %s [-s|-a] [-m] [-b] [-f] [-v] [-o out.yuv] file.h264\n"
++                "  -s  software decoder\n"
++                "  -a  hardware, software if it does not work (default: hardware or error)\n"
++                "  -m  hardware also for pictures with several slices\n"
++                "  -b  benchmark, no MD5\n"
++                "  -f  MD5 of each frame\n"
++                "  -v  debug messages of FFmpeg\n",
++                argv[0]);
++        return 1;
++    }
++
++    in = fopen(argv[optind], "rb");
++    if (!in || fseek(in, 0, SEEK_END) || (size = ftell(in)) <= 0 || fseek(in, 0, SEEK_SET) ||
++        !(data = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE)) ||
++        fread(data, 1, size, in) != (size_t)size) {
++        fprintf(stderr, "%s: %s\n", argv[optind], strerror(errno));
++        return 1;
++    }
++    fclose(in);
++    if (out_name && !(out = fopen(out_name, "wb"))) {
++        fprintf(stderr, "%s: %s\n", out_name, strerror(errno));
++        return 1;
++    }
++
++    if (mode != MODE_SOFTWARE && !av_v4l2request_available()) {
++        fprintf(stderr, "no H.264 request API decoder found\n");
++        if (mode == MODE_HARDWARE) return 2;
++        mode = MODE_SOFTWARE;
++    }
++    ctx = open_decoder(mode != MODE_SOFTWARE);
++    parse_ctx = avcodec_alloc_context3(NULL);
++    md5 = av_md5_alloc();
++    if (!ctx || !parse_ctx || !parser || !packet || !frame || !md5) return 1;
++    parse_ctx->codec_type = AVMEDIA_TYPE_VIDEO;
++    parse_ctx->codec_id = AV_CODEC_ID_H264;
++    av_md5_init(md5);
++
++    start = now();
++    for (pos = data, left = size; ret >= 0;) {
++        int chunk = left > 1 << 20 ? 1 << 20 : (int)left;
++        int used = av_parser_parse2(parser, parse_ctx, &packet->data, &packet->size, pos, chunk,
++                                    AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
++        pos += used;
++        left -= used;
++        if (packet->size)
++            ret = decode(&ctx, packet, frame);
++        else if (!chunk)
++            break;
++    }
++    if (ret >= 0) ret = decode(&ctx, NULL, frame);
++    total = now() - start;
++
++    if (ret >= 0) {
++        printf("%dx%d, %d frames, %d damaged, %.1f fps (%.2f s, of it %.2f s waiting and copying)%s\n",
++               width, height, frames, damaged, frames / total, total, copy_time,
++               no_md5 && !out && !per_frame ? "" : ", slowed by MD5 or output, use -b for speed");
++        if (!no_md5) {
++            av_md5_final(md5, sum);
++            print_md5("MD5 ", sum);
++        }
++    }
++
++    if (out) fclose(out);
++    avcodec_free_context(&ctx);
++    avcodec_free_context(&parse_ctx);
++    av_parser_close(parser);
++    av_packet_free(&packet);
++    av_frame_free(&frame);
++    av_free(md5);
++    av_free(i420);
++    av_free(data);
++    return ret < 0 || damaged ? 3 : 0;
++}

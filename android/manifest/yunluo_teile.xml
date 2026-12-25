@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Needed besides yunluo_mainline.xml, pinned to the commits of the maintainer's tree -->
+<manifest>
+  <!-- Thermal service and the template of wpa_supplicant.conf -->
+  <project path="hardware/mediatek" name="LineageOS/android_hardware_mediatek" revision="e8bc72c3c011a408fdb7be28dbf8c783e3cc1b62" upstream="lineage-24.0" />
+  <!-- Only kernel-headers is used, see TARGET_KERNEL_SOURCE in BoardConfig.mk -->
+  <project path="device/xiaomi/yunluo-kernel" name="damnms/android_device_xiaomi_yunluo-kernel" remote="github" revision="refs/tags/yunluo-24.0-20261220-3" upstream="lineage-24.0" clone-depth="1" />
+</manifest>

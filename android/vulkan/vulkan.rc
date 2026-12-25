@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Vulkan is off until "setprop persist.vendor.yunluo.vulkan 1" (as root) and a reboot, see vulkan.mk.
+# load-bpf-programs is the last trigger before zygote; the persist properties are loaded in post-fs-data.
+# ro.boot.yunluo.vulkan is only set by a boot image that keeps Vulkan off (bau/android-start.sh ... ohne-vulkan)
+on load-bpf-programs && property:persist.vendor.yunluo.vulkan=1 && property:ro.boot.yunluo.vulkan=""
+    setprop ro.hardware.vulkan panfrost
+    # Declares the features in /vendor/etc/permissions/sku_vulkan
+    setprop ro.boot.product.vendor.sku vulkan
+    # PanVK asks for this consent on Valhall v9
+    setprop debug.mesa.pan.i.want.a.broken.vulkan.driver 1
+    # Apps only: HWUI and SurfaceFlinger stay on OpenGL
+    setprop debug.hwui.renderer skiagl
+    setprop debug.renderengine.backend skiaglthreaded

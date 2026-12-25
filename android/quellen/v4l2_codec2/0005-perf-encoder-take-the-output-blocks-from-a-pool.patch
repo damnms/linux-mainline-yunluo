@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@localhost>
+Date: Wed, 23 Dec 2026 19:46:09 +0100
+Subject: [PATCH 5/5] perf(encoder): take the output blocks from a pool
+
+The interface asked for the BLOB allocator, which the default of
+debug.stagefright.c2-poolmask leaves out. The framework then used the
+basic pool, which allocates and clears 2 MB for every frame.
+
+Claude Code (Anthropic) wrote this change.
+---
+ components/EncodeInterface.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/components/EncodeInterface.cpp b/components/EncodeInterface.cpp
+index 20a9604..7a42753 100644
+--- a/components/EncodeInterface.cpp
++++ b/components/EncodeInterface.cpp
+@@ -28,9 +28,8 @@ namespace {
+ 
+ // Use basic linear block pool/allocator as default.
+ constexpr C2BlockPool::local_id_t kDefaultOutputBlockPool = C2BlockPool::BASIC_LINEAR;
+-// Default input and output allocators.
++// Default input allocator.
+ constexpr C2Allocator::id_t kDefaultInputAllocator = C2PlatformAllocatorStore::GRALLOC;
+-constexpr C2Allocator::id_t kDefaultOutputAllocator = C2PlatformAllocatorStore::BLOB;
+ 
+ // The default output framerate in frames per second.
+ // TODO: increase to 60 fps in the future.
+@@ -358,7 +357,8 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
+ 
+     C2Allocator::id_t inputAllocators[] = {kDefaultInputAllocator};
+ 
+-    C2Allocator::id_t outputAllocators[] = {kDefaultOutputAllocator};
++    // The framework falls back to unpooled blocks if the pool mask lacks the allocator.
++    C2Allocator::id_t outputAllocators[] = {GetPreferredLinearAllocatorId(GetCodec2PoolMask())};
+ 
+     addParameter(
+             DefineParam(mInputAllocatorIds, C2_PARAMKEY_INPUT_ALLOCATORS)

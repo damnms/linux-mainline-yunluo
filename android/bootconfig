@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+androidboot.hardware = "yunluo"
+androidboot.boot_devices = "any"
+androidboot.selinux = "permissive"
+androidboot.serialno = "yunluo-mainline"
+androidboot.verifiedbootstate = "orange"
+androidboot.init_fatal_reboot_target = "bootloader"
+androidboot.product.hardware.sku = "widevine"
+kernel.binder.impl = "rust"
+kernel.printk.devkmsg = "on"
+kernel.loop.max_part = 7
+kernel.firmware_class.path = "/vendor/firmware/"
+androidboot.slot_suffix = "_a"

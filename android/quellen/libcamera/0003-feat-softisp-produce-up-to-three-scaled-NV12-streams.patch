@@ -1,0 +1,1018 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:44:28 +0100
+Subject: [PATCH 3/6] feat(softisp): produce up to three scaled NV12 streams on
+ the CPU
+
+- convert to NV12 with libyuv, BT.601 limited range
+- scale each output from one raw frame, with a crop to its aspect ratio
+- debayer at half size when no output needs more
+---
+ .../internal/software_isp/software_isp.h      |   9 +-
+ src/libcamera/dma_buf_allocator.cpp           |   4 +
+ src/libcamera/software_isp/debayer.cpp        |  23 +
+ src/libcamera/software_isp/debayer.h          |   4 +
+ src/libcamera/software_isp/debayer_cpu.cpp    | 476 ++++++++++++++++--
+ src/libcamera/software_isp/debayer_cpu.h      |  53 ++
+ src/libcamera/software_isp/meson.build        |   3 +
+ src/libcamera/software_isp/software_isp.cpp   |  72 ++-
+ src/meson.build                               |   6 +-
+ 9 files changed, 597 insertions(+), 53 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index 4f72dce..f5657e0 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -54,6 +54,7 @@ public:
+ 	int loadConfiguration([[maybe_unused]] const std::string &filename) { return 0; }
+ 
+ 	bool isValid() const;
++	unsigned int maxOutputs() const;
+ 
+ 	std::vector<PixelFormat> formats(PixelFormat input);
+ 
+@@ -80,7 +81,7 @@ public:
+ 	int queueBuffers(uint32_t frame, FrameBuffer *input,
+ 			 const std::map<const Stream *, FrameBuffer *> &outputs);
+ 
+-	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output);
++	void process(uint32_t frame, FrameBuffer *input, std::vector<FrameBuffer *> outputs);
+ 
+ 	Signal<FrameBuffer *> inputBufferReady;
+ 	Signal<FrameBuffer *> outputBufferReady;
+@@ -101,6 +102,12 @@ private:
+ 	DmaBufAllocator dmaHeap_;
+ 	bool ccmEnabled_;
+ 
++	struct Output {
++		const Stream *stream;
++		std::vector<unsigned int> planeSizes;
++	};
++	std::vector<Output> outputs_;
++
+ 	std::unique_ptr<ipa::soft::IPAProxySoft> ipa_;
+ 	std::deque<FrameBuffer *> queuedInputBuffers_;
+ 	std::deque<FrameBuffer *> queuedOutputBuffers_;
+diff --git a/src/libcamera/dma_buf_allocator.cpp b/src/libcamera/dma_buf_allocator.cpp
+index d8c62dd..a41bc11 100644
+--- a/src/libcamera/dma_buf_allocator.cpp
++++ b/src/libcamera/dma_buf_allocator.cpp
+@@ -344,6 +344,10 @@ void DmaSyncer::sync(uint64_t step)
+ 		ret = ioctl(fd_.get(), DMA_BUF_IOCTL_SYNC, &sync);
+ 	} while (ret && (errno == EINTR || errno == EAGAIN));
+ 
++	/* Buffers backed by a memfd are always coherent and can't be synced. */
++	if (ret && errno == ENOTTY)
++		return;
++
+ 	if (ret) {
+ 		ret = errno;
+ 		LOG(DmaBufAllocator, Error)
+diff --git a/src/libcamera/software_isp/debayer.cpp b/src/libcamera/software_isp/debayer.cpp
+index 56446f5..8b90126 100644
+--- a/src/libcamera/software_isp/debayer.cpp
++++ b/src/libcamera/software_isp/debayer.cpp
+@@ -65,6 +65,29 @@ Debayer::~Debayer()
+ {
+ }
+ 
++/**
++ * \brief Process one input buffer into several output buffers
++ * \param[in] frame The frame number
++ * \param[in] input The input buffer
++ * \param[in] outputs One entry per configured output stream, in configuration
++ * order, null for the streams that are not part of the request
++ * \param[in] params The debayer parameters
++ *
++ * The default implementation supports a single output only.
++ */
++void Debayer::processOutputs(uint32_t frame, FrameBuffer *input,
++			     std::vector<FrameBuffer *> outputs,
++			     const DebayerParams &params)
++{
++	process(frame, input, outputs[0], params);
++}
++
++/**
++ * \fn unsigned int Debayer::maxOutputs() const
++ * \brief Get the number of output streams that can be produced from one input
++ * \return The maximum number of output streams
++ */
++
+ /**
+  * \fn int Debayer::configure()
+  * \brief Configure the debayer object according to the passed in parameters
+diff --git a/src/libcamera/software_isp/debayer.h b/src/libcamera/software_isp/debayer.h
+index 28f1b85..62255b5 100644
+--- a/src/libcamera/software_isp/debayer.h
++++ b/src/libcamera/software_isp/debayer.h
+@@ -49,6 +49,10 @@ public:
+ 	virtual uint32_t preferredInputStride([[maybe_unused]] const PixelFormat &inputFormat, [[maybe_unused]] const Size &size) { return 0; }
+ 
+ 	virtual void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params) = 0;
++	virtual void processOutputs(uint32_t frame, FrameBuffer *input,
++				    std::vector<FrameBuffer *> outputs,
++				    const DebayerParams &params);
++	virtual unsigned int maxOutputs() const { return 1; }
+ 	virtual int start() { return 0; }
+ 	virtual void stop() {}
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 49382b4..5224e90 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,13 +12,18 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+ 
+ #include <linux/dma-buf.h>
+ 
++#include <libyuv/convert_from_argb.h>
++#include <libyuv/scale.h>
++
+ #include <libcamera/base/thread.h>
++#include <libcamera/base/utils.h>
+ 
+ #include <libcamera/formats.h>
+ 
+@@ -50,6 +55,8 @@ private:
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
+ 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	void processNv12(uint32_t frame, const uint8_t *src);
++	void copyLine(std::vector<uint8_t> &buffer, const uint8_t *src);
+ 
+ 	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
+ 	static constexpr unsigned int kMaxLineBuffers = 5;
+@@ -62,6 +69,10 @@ private:
+ 	unsigned int lineBufferPadding_;
+ 	unsigned int lineBufferIndex_;
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
++	/* Two lines of XRGB8888, only used for NV12 output */
++	std::vector<uint8_t> rgbLines_;
++	unsigned int leftPadding_;
++	unsigned int rightPadding_;
+ 	bool enableInputMemcpy_;
+ };
+ 
+@@ -93,7 +104,7 @@ DebayerCpuThread::DebayerCpuThread(DebayerCpu *debayer, unsigned int threadIndex
+  * \param[in] cm The camera manager
+  */
+ DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm)
+-	: Debayer(cm), stats_(std::move(stats))
++	: Debayer(cm), stats_(std::move(stats)), nv12_(false)
+ {
+ 	/*
+ 	 * Reading from uncached buffers may be very slow.
+@@ -110,6 +121,8 @@ DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &c
+ 	bool enableInputMemcpy =
+ 		configuration.option<bool>({ "software_isp", "copy_input_buffer" }).value_or(true);
+ 
++	enableInputMemcpy_ = enableInputMemcpy;
++
+ 	unsigned int threadCount =
+ 		configuration.option<unsigned int>({ "software_isp", "threads" }).value_or(kDefaultThreads);
+ 	threadCount = std::clamp(threadCount, kMinThreads, kMaxThreads);
+@@ -131,18 +144,24 @@ DebayerCpu::~DebayerCpu() = default;
+ #define GAMMA(value) \
+ 	*dst++ = gammaLut_[std::clamp(value, 0, static_cast<int>(gammaLut_.size()) - 1)]
+ 
+-#define STORE_PIXEL(b_, g_, r_)                         \
+-	if constexpr (ccmEnabled) {                     \
+-		const CcmColumn &blue = blueCcm_[b_];   \
+-		const CcmColumn &green = greenCcm_[g_]; \
+-		const CcmColumn &red = redCcm_[r_];     \
++/*
++ * The index is cut to 8 bits, so that stray bits above the pixel value don't
++ * read outside of the tables.
++ */
++#define LUT(table, value) table[static_cast<uint8_t>(value)]
++
++#define STORE_PIXEL(b_, g_, r_)                                \
++	if constexpr (ccmEnabled) {                            \
++		const CcmColumn &blue = LUT(blueCcm_, b_);     \
++		const CcmColumn &green = LUT(greenCcm_, g_);   \
++		const CcmColumn &red = LUT(redCcm_, r_);       \
+ 		GAMMA(blue.b + green.b + red.b);        \
+ 		GAMMA(blue.g + green.g + red.g);        \
+ 		GAMMA(blue.r + green.r + red.r);        \
+ 	} else {                                        \
+-		*dst++ = blue_[b_];                     \
+-		*dst++ = green_[g_];                    \
+-		*dst++ = red_[r_];                      \
++		*dst++ = LUT(blue_, b_);                       \
++		*dst++ = LUT(green_, g_);                      \
++		*dst++ = LUT(red_, r_);                        \
+ 	}                                               \
+ 	if constexpr (addAlphaByte)                     \
+ 		*dst++ = 255;                           \
+@@ -423,6 +442,47 @@ void DebayerCpu::debayer12P_RGRG_BGR888(uint8_t *dst, const uint8_t *src[])
+ 	}
+ }
+ 
++/*
++ * Produce one XRGB8888 pixel from each 2x2 Bayer block, without interpolation.
++ * The CSI-2 packed formats have one or more bytes of low bits after each group
++ * of pixels, these are skipped.
++ */
++template<typename pixel_t, unsigned int shift, bool ccmEnabled>
++void DebayerCpu::debayerHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *line1)
++{
++	constexpr bool addAlphaByte = true;
++	const pixel_t *redLine = reinterpret_cast<const pixel_t *>(redY_ ? line1 : line0);
++	const pixel_t *blueLine = reinterpret_cast<const pixel_t *>(redY_ ? line0 : line1);
++	const unsigned int redX = redX_;
++	const unsigned int blueX = 1 - redX_;
++	/* Number of 2 pixel blocks before the low bits, 0 if there are none */
++	unsigned int group = 0;
++
++	if (inputConfig_.bpp == 10)
++		group = 2;
++	else if (inputConfig_.bpp == 12)
++		group = 1;
++
++	const unsigned int width = window_.width / 2;
++	unsigned int left = group;
++
++	for (unsigned int x = 0; x < width;) {
++		const unsigned int r = redLine[redX] >> shift;
++		const unsigned int g = (redLine[blueX] + blueLine[redX]) >> (shift + 1);
++		const unsigned int b = blueLine[blueX] >> shift;
++
++		redLine += 2;
++		blueLine += 2;
++		if (group && --left == 0) {
++			redLine++;
++			blueLine++;
++			left = group;
++		}
++
++		STORE_PIXEL(b, g, r)
++	}
++}
++
+ /*
+  * Setup the Debayer object according to the passed in parameters.
+  * Return 0 on success, a negative errno value on failure
+@@ -437,7 +497,8 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 						   formats::ARGB8888,
+ 						   formats::BGR888,
+ 						   formats::XBGR8888,
+-						   formats::ABGR8888 };
++						   formats::ABGR8888,
++						   formats::NV12 };
+ 
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+@@ -487,6 +548,12 @@ int DebayerCpu::getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &c
+ 		return 0;
+ 	}
+ 
++	/* Bits per pixel of the luma plane */
++	if (outputFormat == formats::NV12) {
++		config.bpp = 8;
++		return 0;
++	}
++
+ 	LOG(Debayer, Info)
+ 		<< "Unsupported output format " << outputFormat.toString();
+ 	return -EINVAL;
+@@ -545,6 +612,7 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 	switch (outputFormat) {
+ 	case formats::XRGB8888:
+ 	case formats::ARGB8888:
++	case formats::NV12: /* Converted from XRGB8888 */
+ 		addAlphaByte = true;
+ 		[[fallthrough]];
+ 	case formats::RGB888:
+@@ -659,6 +727,15 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	inputConfig_.stride = inputCfg.stride;
++	inputSize_ = inputCfg.size;
++	nv12_ = false;
++
++	if (!outputCfgs.empty() && outputCfgs[0].get().pixelFormat == formats::NV12) {
++		ccmEnabled_ = ccmEnabled;
++		params_.gamma = 1.0;
++
++		return configureNv12(inputCfg, outputCfgs);
++	}
+ 
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+@@ -724,6 +801,81 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	return 0;
+ }
+ 
++int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
++			      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs)
++{
++	if (outputCfgs.size() > kMaxOutputs)
++		return -EINVAL;
++
++	const SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
++
++	nv12Outputs_.clear();
++	for (const StreamConfiguration &cfg : outputCfgs) {
++		auto [stride, frameSize] = strideAndFrameSize(cfg.pixelFormat, cfg.size);
++
++		if (cfg.pixelFormat != formats::NV12 ||
++		    !outSizeRange.contains(cfg.size) || cfg.stride != stride) {
++			LOG(Debayer, Error)
++				<< "Invalid NV12 output " << cfg.toString()
++				<< " stride " << cfg.stride;
++			return -EINVAL;
++		}
++
++		nv12Outputs_.push_back({ cfg.size, stride });
++	}
++
++	int ret = setDebayerFunctions(inputCfg.pixelFormat, formats::NV12,
++				      ccmEnabled_);
++	if (ret)
++		return ret;
++
++	const BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++
++	redX_ = bayer.order == BayerFormat::BGGR || bayer.order == BayerFormat::GRBG;
++	redY_ = bayer.order == BayerFormat::BGGR || bayer.order == BayerFormat::GBRG;
++
++	if (bayer.packing == BayerFormat::Packing::CSI2)
++		debayerHalf_ = ccmEnabled_ ? &DebayerCpu::debayerHalf<uint8_t, 0, true>
++					   : &DebayerCpu::debayerHalf<uint8_t, 0, false>;
++	else if (bayer.bitDepth == 8)
++		debayerHalf_ = ccmEnabled_ ? &DebayerCpu::debayerHalf<uint8_t, 0, true>
++					   : &DebayerCpu::debayerHalf<uint8_t, 0, false>;
++	else if (bayer.bitDepth == 10)
++		debayerHalf_ = ccmEnabled_ ? &DebayerCpu::debayerHalf<uint16_t, 2, true>
++					   : &DebayerCpu::debayerHalf<uint16_t, 2, false>;
++	else
++		debayerHalf_ = ccmEnabled_ ? &DebayerCpu::debayerHalf<uint16_t, 4, true>
++					   : &DebayerCpu::debayerHalf<uint16_t, 4, false>;
++
++	/*
++	 * Always debayer the whole image, the outputs are scaled from it. Both
++	 * dimensions need to be a multiple of 4 to get even half sizes.
++	 */
++	window_.width = outSizeRange.max.width & ~3;
++	window_.height = outSizeRange.max.height & ~3;
++	window_.x = ((inputSize_.width - window_.width) / 2) &
++		    ~(inputConfig_.patternSize.width - 1);
++	window_.y = ((inputSize_.height - window_.height) / 2) &
++		    ~(inputConfig_.patternSize.height - 1);
++
++	stats_->setWindow(Rectangle(window_.size()));
++
++	unsigned int yStart = 0;
++	const unsigned int linesPerThread = (window_.height / threads_.size()) & ~3;
++	unsigned int i;
++
++	for (i = 0; i < (threads_.size() - 1); i++) {
++		threads_[i]->configure(yStart, yStart + linesPerThread);
++		yStart += linesPerThread;
++	}
++	threads_[i]->configure(yStart, window_.height);
++
++	nv12Temp_.clear();
++	nv12_ = true;
++
++	return 0;
++}
++
+ /**
+  * \brief Configure thread to process a specific part of the image
+  * \param[in] yStart y coordinate of first line to process
+@@ -747,6 +899,17 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
+ 			lineBuffers_[i].resize(lineBufferLength_);
+ 	}
++
++	/* Without pixels next to the window the padding is made up. */
++	const Rectangle &window = debayer_->window_;
++	const unsigned int inputWidth = debayer_->inputSize_.width;
++	const unsigned int patternWidth = inputConfig.patternSize.width;
++
++	leftPadding_ = window.x >= static_cast<int>(patternWidth) ? lineBufferPadding_ : 0;
++	rightPadding_ = window.x + window.width + patternWidth <= inputWidth
++		      ? lineBufferPadding_ : 0;
++
++	rgbLines_.resize(window.width * 4 * 2);
+ }
+ 
+ /*
+@@ -781,12 +944,39 @@ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
+ 	if (getOutputConfig(outputFormat, config) != 0)
+ 		return std::make_tuple(0, 0);
+ 
++	/* Same layout as the buffers from minigbm, luma followed by chroma */
++	if (outputFormat == formats::NV12) {
++		unsigned int stride = (size.width + 63) & ~63;
++		return std::make_tuple(stride, stride * size.height +
++					       stride * ((size.height + 1) / 2));
++	}
++
+ 	/* round up to multiple of 8 for 64 bits alignment */
+ 	unsigned int stride = (size.width * config.bpp / 8 + 7) & ~7;
+ 
+ 	return std::make_tuple(stride, stride * size.height);
+ }
+ 
++/*
++ * Copy one input line including the padding on both sides. At the borders of
++ * the input image the padding is a copy of the outermost Bayer pattern, which
++ * keeps the colour of each position.
++ */
++void DebayerCpuThread::copyLine(std::vector<uint8_t> &buffer, const uint8_t *src)
++{
++	uint8_t *dst = buffer.data();
++	const unsigned int length = lineBufferLength_ - 2 * lineBufferPadding_;
++
++	memcpy(dst + lineBufferPadding_ - leftPadding_, src - leftPadding_,
++	       leftPadding_ + length + rightPadding_);
++
++	if (!leftPadding_)
++		memcpy(dst, dst + lineBufferPadding_, lineBufferPadding_);
++	if (!rightPadding_)
++		memcpy(dst + lineBufferPadding_ + length, dst + length,
++		       lineBufferPadding_);
++}
++
+ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+ {
+ 	const unsigned int patternHeight = debayer_->inputConfig_.patternSize.height;
+@@ -795,9 +985,7 @@ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+ 		return;
+ 
+ 	for (unsigned int i = 0; i < patternHeight; i++) {
+-		memcpy(lineBuffers_[i].data(),
+-		       linePointers[i + 1] - lineBufferPadding_,
+-		       lineBufferLength_);
++		copyLine(lineBuffers_[i], linePointers[i + 1]);
+ 		linePointers[i + 1] = lineBuffers_[i].data() + lineBufferPadding_;
+ 	}
+ 
+@@ -823,9 +1011,7 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
+ 	if (!enableInputMemcpy_)
+ 		return;
+ 
+-	memcpy(lineBuffers_[lineBufferIndex_].data(),
+-	       linePointers[patternHeight] - lineBufferPadding_,
+-	       lineBufferLength_);
++	copyLine(lineBuffers_[lineBufferIndex_], linePointers[patternHeight]);
+ 	linePointers[patternHeight] = lineBuffers_[lineBufferIndex_].data() + lineBufferPadding_;
+ 
+ 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
+@@ -845,9 +1031,12 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+ 	       window.x * debayer_->inputConfig_.bpp / 8;
+ 	/* Adjust dst for yStart_ */
+-	dst += yStart_ * debayer_->outputConfig_.stride;
++	if (dst)
++		dst += yStart_ * debayer_->outputConfig_.stride;
+ 
+-	if (debayer_->inputConfig_.patternSize.height == 2)
++	if (debayer_->nv12_)
++		processNv12(frame, src);
++	else if (debayer_->inputConfig_.patternSize.height == 2)
+ 		process2(frame, src, dst);
+ 	else
+ 		process4(frame, src, dst);
+@@ -924,6 +1113,63 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 	}
+ }
+ 
++/*
++ * Debayer two lines at a time to XRGB8888 and convert these to NV12 while they
++ * are still in the cache. All supported formats have a pattern height of 2.
++ */
++void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
++{
++	const DebayerCpu::Nv12Image &target = debayer_->nv12Target_;
++	const unsigned int inputStride = debayer_->inputConfig_.stride;
++	const unsigned int inputHeight = debayer_->inputSize_.height;
++	const Rectangle &window = debayer_->window_;
++	const bool half = debayer_->nv12Half_;
++	const unsigned int outWidth = half ? window.width / 2 : window.width;
++	const unsigned int rgbStride = window.width * 4;
++	uint8_t *rgb = rgbLines_.data();
++	/* Holds [0] previous- [1] current- [2] next-line */
++	const uint8_t *linePointers[3];
++
++	/* [x] becomes [x - 1] after initial shiftLinePointers() call */
++	linePointers[1] = window.y + yStart_ ? src - inputStride : src + inputStride;
++	linePointers[2] = src;
++
++	setupInputMemcpy(linePointers);
++
++	for (unsigned int y = yStart_; y < yEnd_; y += 2) {
++		shiftLinePointers(linePointers, src);
++		memcpyNextLine(linePointers);
++		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
++
++		if (half)
++			(debayer_->*debayer_->debayerHalf_)(rgb + (y & 2) / 2 * rgbStride,
++							    linePointers[1],
++							    linePointers[2]);
++		else
++			debayer_->debayer0(rgb, linePointers);
++		src += inputStride;
++
++		shiftLinePointers(linePointers, src);
++		if (window.y + y + 2 < inputHeight)
++			memcpyNextLine(linePointers);
++		else
++			linePointers[2] = linePointers[0];
++
++		if (!half)
++			debayer_->debayer1(rgb + rgbStride, linePointers);
++		src += inputStride;
++
++		if (half && !(y & 2))
++			continue;
++
++		const unsigned int outY = half ? (y - 2) / 2 : y;
++		libyuv::ARGBToNV12(rgb, rgbStride,
++				   target.y + outY * target.yStride, target.yStride,
++				   target.uv + outY / 2 * target.uvStride, target.uvStride,
++				   outWidth, 2);
++	}
++}
++
+ void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+ 	unsigned int outputStride = debayer_->outputConfig_.stride;
+@@ -1089,6 +1335,28 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		return;
+ 	}
+ 
++	runThreads(frame, in.planes()[0].data(), out.planes()[0].data());
++
++	metadata.planes()[0].bytesused = out.planes()[0].size();
++
++	dmaSyncers.clear();
++
++	/* Measure before emitting signals */
++	bench_.finishFrame();
++
++	/*
++	 * Buffer ids are currently not used, so pass zeros as its parameter.
++	 *
++	 * \todo Pass real bufferId once stats buffer passing is changed.
++	 */
++	stats_->finishFrame(frame, 0);
++	outputBufferReady.emit(output);
++	inputBufferReady.emit(input);
++}
++
++/* Run all threads on one frame and wait for them to finish. */
++void DebayerCpu::runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst)
++{
+ 	stats_->startFrame(frame);
+ 
+ 	workPendingMutex_.lock();
+@@ -1097,30 +1365,165 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+-				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), out.planes()[0].data());
+-
+-	{
+-		MutexLocker locker(workPendingMutex_);
+-		workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
+-			return workPending_ == 0;
+-		});
++				     ConnectionTypeQueued, frame, src, dst);
++
++	MutexLocker locker(workPendingMutex_);
++	workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
++		return workPending_ == 0;
++	});
++}
++
++DebayerCpu::Nv12Image DebayerCpu::tempImage(const Size &size)
++{
++	const unsigned int stride = (size.width + 63) & ~63;
++	const size_t ySize = stride * size.height;
++
++	/* Sized for the full resolution once, to not reallocate on changes. */
++	if (nv12Temp_.size() < ySize * 3 / 2)
++		nv12Temp_.resize(ySize * 3 / 2);
++
++	return { nv12Temp_.data(), nv12Temp_.data() + ySize, stride, stride, size };
++}
++
++/*
++ * Buffers may come from an allocator with its own stride. A FrameBuffer has no
++ * stride, but the length of the luma plane gives it away.
++ */
++bool DebayerCpu::nv12FromBuffer(const FrameBuffer *buffer,
++				const MappedFrameBuffer &mapped,
++				const Size &size, unsigned int defaultStride,
++				Nv12Image *image)
++{
++	if (!mapped.isValid() || mapped.planes().size() != 2)
++		return false;
++
++	const unsigned int chromaHeight = (size.height + 1) / 2;
++	const size_t yLength = buffer->planes()[0].length;
++	const size_t uvLength = buffer->planes()[1].length;
++	unsigned int stride = defaultStride;
++
++	if (yLength % size.height == 0 && yLength / size.height >= size.width)
++		stride = yLength / size.height;
++
++	if (yLength < static_cast<size_t>(stride) * size.height ||
++	    uvLength < static_cast<size_t>(stride) * chromaHeight)
++		return false;
++
++	*image = { mapped.planes()[0].data(), mapped.planes()[1].data(),
++		   stride, stride, size };
++	return true;
++}
++
++/* Scale to the size of dst, cropping src to its aspect ratio. */
++bool DebayerCpu::scaleNv12(const Nv12Image &src, const Nv12Image &dst)
++{
++	Size crop = src.size.boundedToAspectRatio(dst.size).alignedDownTo(2, 2);
++	const unsigned int x = ((src.size.width - crop.width) / 2) & ~1;
++	const unsigned int y = ((src.size.height - crop.height) / 2) & ~1;
++
++	return !libyuv::NV12Scale(src.y + y * src.yStride + x, src.yStride,
++				  src.uv + y / 2 * src.uvStride + x, src.uvStride,
++				  crop.width, crop.height,
++				  dst.y, dst.yStride, dst.uv, dst.uvStride,
++				  dst.size.width, dst.size.height,
++				  libyuv::kFilterBilinear);
++}
++
++void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
++				std::vector<FrameBuffer *> outputs,
++				const DebayerParams &params)
++{
++	if (!nv12_) {
++		process(frame, input, outputs[0], params);
++		return;
+ 	}
+ 
+-	metadata.planes()[0].bytesused = out.planes()[0].size();
++	bench_.startFrame();
++
++	std::vector<DmaSyncer> dmaSyncers;
++	dmaSyncBegin(dmaSyncers, input, nullptr);
++
++	updateLookupTables(params);
++
++	const Size fullSize = window_.size();
++	const Size halfSize = fullSize / 2;
++	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
++	std::vector<MappedFrameBuffer> maps;
++	std::array<Nv12Image, kMaxOutputs> images = {};
++	bool valid = in.isValid();
++
++	/* The cheap half resolution will do if no output is larger than that. */
++	nv12Half_ = true;
++
++	maps.reserve(outputs.size());
++
++	for (auto [i, output] : utils::enumerate(outputs)) {
++		if (!output)
++			continue;
++
++		for (const FrameBuffer::Plane &plane : output->planes())
++			dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Write);
++
++		const Nv12Output &cfg = nv12Outputs_[i];
++		maps.emplace_back(output, MappedFrameBuffer::MapFlag::Write);
++		if (!nv12FromBuffer(output, maps.back(), cfg.size, cfg.stride, &images[i]))
++			valid = false;
++
++		if (cfg.size.width > halfSize.width || cfg.size.height > halfSize.height)
++			nv12Half_ = false;
++	}
++
++	if (valid) {
++		const Size size = nv12Half_ ? halfSize : fullSize;
++		int direct = -1;
++
++		/*
++		 * Debayer straight to an output of the right size if there is
++		 * no other output, which would have to read from it.
++		 */
++		if (maps.size() == 1) {
++			for (unsigned int i = 0; i < outputs.size(); i++) {
++				if (outputs[i] && images[i].size == size)
++					direct = i;
++			}
++		}
++
++		nv12Target_ = direct >= 0 ? images[direct] : tempImage(size);
++		runThreads(frame, in.planes()[0].data(), nullptr);
++
++		for (unsigned int i = 0; i < outputs.size(); i++) {
++			if (outputs[i] && static_cast<int>(i) != direct)
++				valid &= scaleNv12(nv12Target_, images[i]);
++		}
++	}
++
++	if (!valid)
++		LOG(Debayer, Error) << "Failed to produce NV12 for frame " << frame;
++
++	for (auto [i, output] : utils::enumerate(outputs)) {
++		if (!output)
++			continue;
++
++		FrameMetadata &metadata = output->_d()->metadata();
++		metadata.status = valid ? input->metadata().status
++					: FrameMetadata::FrameError;
++		metadata.sequence = input->metadata().sequence;
++		metadata.timestamp = input->metadata().timestamp;
++		for (unsigned int plane = 0; plane < output->planes().size(); plane++)
++			metadata.planes()[plane].bytesused = output->planes()[plane].length;
++	}
+ 
+ 	dmaSyncers.clear();
+ 
+ 	/* Measure before emitting signals */
+ 	bench_.finishFrame();
+ 
+-	/*
+-	 * Buffer ids are currently not used, so pass zeros as its parameter.
+-	 *
+-	 * \todo Pass real bufferId once stats buffer passing is changed.
+-	 */
+ 	stats_->finishFrame(frame, 0);
+-	outputBufferReady.emit(output);
++
++	for (FrameBuffer *output : outputs) {
++		if (output)
++			outputBufferReady.emit(output);
++	}
+ 	inputBufferReady.emit(input);
+ }
+ 
+@@ -1164,6 +1567,13 @@ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+ 		return {};
+ 	}
+ 
++	/* The input copy makes up the border, the whole image can be used. */
++	if (enableInputMemcpy_ && patternSize.height == 2)
++		return SizeRange(patternSize,
++				 inputSize.alignedDownTo(patternSize.width,
++							 patternSize.height),
++				 patternSize.width, patternSize.height);
++
+ 	return SizeRange(Size(patternSize.width, patternSize.height),
+ 			 Size((inputSize.width - 2 * patternSize.width) & ~(patternSize.width - 1),
+ 			      (inputSize.height - 2 * borderHeight) & ~(patternSize.height - 1)),
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 5281c65..fa4dacf 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -21,6 +21,7 @@
+ #include <libcamera/camera_manager.h>
+ 
+ #include "libcamera/internal/bayer_format.h"
++#include "libcamera/internal/mapped_framebuffer.h"
+ #include "libcamera/internal/software_isp/debayer_params.h"
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
+@@ -43,6 +44,10 @@ public:
+ 	std::tuple<unsigned int, unsigned int>
+ 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size) override;
+ 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params) override;
++	void processOutputs(uint32_t frame, FrameBuffer *input,
++			    std::vector<FrameBuffer *> outputs,
++			    const DebayerParams &params) override;
++	unsigned int maxOutputs() const override { return kMaxOutputs; }
+ 	int start() override;
+ 	void stop() override;
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
+@@ -120,6 +125,29 @@ private:
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer12P_RGRG_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 
++	/* Merge each 2x2 Bayer block of two lines to one XRGB8888 pixel */
++	template<typename pixel_t, unsigned int shift, bool ccmEnabled>
++	void debayerHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *line1);
++
++	/* An NV12 image in memory */
++	struct Nv12Image {
++		uint8_t *y;
++		uint8_t *uv;
++		unsigned int yStride;
++		unsigned int uvStride;
++		Size size;
++	};
++
++	int configureNv12(const StreamConfiguration &inputCfg,
++			  const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs);
++	Nv12Image tempImage(const Size &size);
++	static bool nv12FromBuffer(const FrameBuffer *buffer,
++				   const MappedFrameBuffer &mapped,
++				   const Size &size, unsigned int defaultStride,
++				   Nv12Image *image);
++	static bool scaleNv12(const Nv12Image &src, const Nv12Image &dst);
++	void runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst);
++
+ 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
+ 	static int getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config);
+ 	int setupStandardBayerOrder(BayerFormat::Order order);
+@@ -157,6 +185,31 @@ private:
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+ 
++	/*
++	 * NV12 output. The image is debayered to a single NV12 image at full or
++	 * half resolution, which is then scaled for each of the outputs.
++	 */
++	static constexpr unsigned int kMaxOutputs = 3;
++	struct Nv12Output {
++		Size size;
++		unsigned int stride;
++	};
++	bool nv12_;
++	std::vector<Nv12Output> nv12Outputs_;
++	std::vector<uint8_t> nv12Temp_;
++	using debayerHalfFn = void (DebayerCpu::*)(uint8_t *dst, const uint8_t *line0,
++						   const uint8_t *line1);
++	debayerHalfFn debayerHalf_;
++	/* Position of the red pixel in the 2x2 Bayer block */
++	unsigned int redX_;
++	unsigned int redY_;
++	/* Per-frame target of the debayer threads, valid while they run */
++	Nv12Image nv12Target_;
++	bool nv12Half_;
++
++	Size inputSize_;
++	bool enableInputMemcpy_;
++
+ 	static constexpr unsigned int kMinThreads = 1;
+ 	static constexpr unsigned int kMaxThreads = 8;
+ 	static constexpr unsigned int kDefaultThreads = 2;
+diff --git a/src/libcamera/software_isp/meson.build b/src/libcamera/software_isp/meson.build
+index 15f9e40..aae263a 100644
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -27,6 +27,9 @@ libcamera_internal_sources += files([
+     'swstats_cpu.cpp',
+ ])
+ 
++# The CPU debayer produces NV12 with libyuv.
++libcamera_deps += [libyuv_dep]
++
+ if mesa_works
+     config_h.set('HAVE_DEBAYER_EGL', 1)
+     libcamera_internal_sources += files([
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index c73a16c..7a94d9f 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -221,6 +221,17 @@ bool SoftwareIsp::isValid() const
+ 	return !!debayer_;
+ }
+ 
++/**
++ * \brief Get the number of processed streams that can be produced concurrently
++ * \return The maximum number of processed streams
++ */
++unsigned int SoftwareIsp::maxOutputs() const
++{
++	ASSERT(debayer_);
++
++	return debayer_->maxOutputs();
++}
++
+ /**
+   * \brief Get the output formats supported for the given input format
+   * \param[in] inputFormat The input format
+@@ -296,6 +307,19 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 	if (ret < 0)
+ 		return ret;
+ 
++	outputs_.clear();
++	for (const StreamConfiguration &cfg : outputCfgs) {
++		auto [stride, frameSize] = strideAndFrameSize(cfg.pixelFormat, cfg.size);
++		Output output{ cfg.stream(), { frameSize } };
++
++		if (cfg.pixelFormat == formats::NV12) {
++			const unsigned int ySize = stride * cfg.size.height;
++			output.planeSizes = { ySize, frameSize - ySize };
++		}
++
++		outputs_.push_back(std::move(output));
++	}
++
+ 	LOG(SoftwareIsp, Info)
+ 		<< "Input " << inputCfg.size
+ 		<< "-" << BayerFormat::fromPixelFormat(inputCfg.pixelFormat)
+@@ -317,11 +341,12 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+ {
+ 	ASSERT(debayer_ != nullptr);
+ 
+-	/* single output for now */
+-	if (stream == nullptr)
+-		return -EINVAL;
++	for (const Output &output : outputs_) {
++		if (output.stream == stream)
++			return dmaHeap_.exportBuffers(count, output.planeSizes, buffers);
++	}
+ 
+-	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
++	return -EINVAL;
+ }
+ 
+ /**
+@@ -352,22 +377,32 @@ int SoftwareIsp::queueBuffers(uint32_t frame, FrameBuffer *input,
+ 	if (outputs.empty())
+ 		return -EINVAL;
+ 
+-	/* We only support a single stream for now. */
+-	if (outputs.size() != 1)
+-		return -EINVAL;
++	/* Sort the buffers in configuration order. */
++	std::vector<FrameBuffer *> buffers(outputs_.size(), nullptr);
++	unsigned int count = 0;
+ 
+-	for (auto [stream, buffer] : outputs) {
+-		if (!buffer)
++	for (unsigned int i = 0; i < outputs_.size(); i++) {
++		auto it = outputs.find(outputs_[i].stream);
++		if (it == outputs.end())
++			continue;
++		if (!it->second)
+ 			return -EINVAL;
++
++		buffers[i] = it->second;
++		count++;
+ 	}
+ 
+-	queuedInputBuffers_.push_back(input);
++	if (count != outputs.size())
++		return -EINVAL;
+ 
+-	for (const auto &[stream, buffer] : outputs) {
+-		queuedOutputBuffers_.push_back(buffer);
+-		process(frame, input, buffer);
++	queuedInputBuffers_.push_back(input);
++	for (FrameBuffer *buffer : buffers) {
++		if (buffer)
++			queuedOutputBuffers_.push_back(buffer);
+ 	}
+ 
++	process(frame, input, std::move(buffers));
++
+ 	return 0;
+ }
+ 
+@@ -422,13 +457,16 @@ void SoftwareIsp::stop()
+  * \brief Passes the input framebuffer to the ISP worker to process
+  * \param[in] frame The frame number
+  * \param[in] input The input framebuffer
+- * \param[out] output The framebuffer to write the processed frame to
++ * \param[out] outputs The framebuffers to write the processed frame to, one
++ * per configured output, null for outputs to be skipped
+  */
+-void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output)
++void SoftwareIsp::process(uint32_t frame, FrameBuffer *input,
++			  std::vector<FrameBuffer *> outputs)
+ {
+ 	ipa_->computeParams(frame);
+-	debayer_->invokeMethod(&Debayer::process,
+-			       ConnectionTypeQueued, frame, input, output, debayerParams_);
++	debayer_->invokeMethod(&Debayer::processOutputs,
++			       ConnectionTypeQueued, frame, input,
++			       std::move(outputs), debayerParams_);
+ }
+ 
+ void SoftwareIsp::saveIspParams()
+diff --git a/src/meson.build b/src/meson.build
+index 8422038..c3f433d 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -27,7 +27,8 @@ else
+     ipa_sign_module = false
+ endif
+ 
+-# libyuv, used by the Android adaptation layer and the virtual pipeline handler.
++# libyuv, used by the Android adaptation layer, the software ISP and the
++# virtual pipeline handler.
+ # Fallback to a subproject if libyuv isn't found, as it's typically not provided
+ # by distributions. Where libyuv is provided by a distribution, it may not
+ # always supply a pkg-config implementation, requiring cxx.find_library() to
+@@ -42,7 +43,8 @@ else
+     libyuv_dep = dependency('', required : false)
+ endif
+ 
+-if (pipelines.contains('virtual') or get_option('android').allowed()) and \
++if (pipelines.contains('virtual') or pipelines.contains('simple') or \
++    get_option('android').allowed()) and \
+    not libyuv_dep.found()
+     cmake = import('cmake')
+ 

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Sucht nach Sensoren am ConfigFS, es gibt dort keine
+dontaudit hal_sensors_default configfs:dir search;
+# Name des Messwandlers im Geraetebaum
+r_dir_file(hal_sensors_default, vendor_sysfs_iio)
+# Liest beim Suchen jedes modalias unter /sys, auch das der Tasten am PMIC
+dontaudit hal_sensors_default sysfs:file r_file_perms;
+# Die Platinenfuehler bleiben zu: Der Dienst meldete sie sonst den Apps als Umgebungstemperatur
+dontaudit hal_sensors_default sysfs:dir r_dir_perms;

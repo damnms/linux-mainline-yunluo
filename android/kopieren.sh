@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# kopieren.sh [alltag]: Geraetebaum, Module, Firmware fuer Touch und Funk in den LineageOS-Baum legen (device/xiaomi/yunluo_mainline).
+# Dazu Widevine, wenn geraet/schalter.mk es einschaltet: geschlossene Dateien und eine Aenderung in hardware/interfaces.
+# Dazu Vulkan, wenn es dort eingeschaltet ist. VULKAN=DATEI: andere Bibliothek
+# "alltag" nimmt die Module des Alltagskernels (out-android-alltag) und signiert sie. LINEAGE=ORDNER: anderer Baum, zum Probieren
+set -eu
+hier=$(cd "$(dirname "$0")" && pwd); aus=out-android${1:+-$1}; kern=$hier/../bau/$aus
+neben=$(cd "$hier/../.." && pwd); baum=${LINEAGE:-$neben/lineage}; ziel=$baum/device/xiaomi/yunluo_mainline
+# Ohne Zeitstempel der Quelle: ninja vergleicht Zeiten und uebersaehe sonst Aenderungen, die aelter als der letzte Bau sind
+rsync -rlp --checksum --delete --exclude=/module --exclude=/firmware --exclude=/connsys --exclude=/vorstufe --exclude=/vulkan "$hier/geraet/" "$ziel/"
+mkdir -p "$ziel/module" "$ziel/firmware" "$ziel/connsys" "$ziel/vorstufe"; rm -f "$ziel"/module/*.ko
+sed "s,^,$kern/," "$kern/modules.order" | sed 's/\.o$/.ko/' | while read -r f; do
+	aarch64-linux-gnu-strip --strip-debug -o "$ziel/module/${f##*/}" "$f"
+done
+# Funktreiber: vorher treiber/bauen.sh out-android LLVM=1 (oder out-android-alltag)
+cp "$hier/../treiber/$aus/module/"*.ko "$ziel/module/"
+# Zuletzt signieren: strip entfernt die Signatur. Ohne sie laedt der Alltagskernel nichts
+if grep -qx CONFIG_MODULE_SIG=y "$kern/.config"; then
+	k=$(sed -n 's/^CONFIG_MODULE_SIG_KEY="\(.*\)"$/\1/p' "$kern/.config")
+	for f in "$ziel"/module/*.ko; do "$kern/scripts/sign-file" sha256 "$k" "$k" "$f"; done
+fi
+# Dienste, die auch die Vorstufe benutzt
+for f in slotgut kmsglog; do cmp -s "$hier/vorstufe/$f.c" "$ziel/vorstufe/$f.c" || cp "$hier/vorstufe/$f.c" "$ziel/vorstufe/"; done
+cmp -s "$hier/../mini-linux/quelle/connsys.c" "$ziel/connsys/connsys.c" || cp "$hier/../mini-linux/quelle/connsys.c" "$ziel/connsys/"
+f=$hier/../wlan/firmware
+for f in "$hier"/../touch/firmware/*.bin "$f"/*.bin "$f/WMT_SOC.cfg" "$f/txpowerctrl.cfg" "$hier/../mini-linux/wifi.cfg"; do cp -L "$f" "$ziel/firmware/"; done
+# Widevine. Die Dateien kommen vom eigenen Tablet (android/geschlossen-holen.sh) und duerfen in kein Repository
+g=$baum/vendor/xiaomi/yunluo_geschlossen/widevine; q=${WIDEVINE:-$neben/yunluo-tee/geschlossen/widevine}
+p=$hier/quellen/hardware_interfaces/matrix-7.patch; m=$baum/hardware/interfaces
+if grep -qx 'YUNLUO_WIDEVINE := true' "$hier/geraet/schalter.mk"; then
+	(cd "$q" && sha256sum --quiet -c SHA256) || { echo "Widevine: Dateien fehlen oder sind veraendert: $q"; exit 1; }
+	mkdir -p "$g"; ! git -C "$g" rev-parse --show-toplevel >/dev/null 2>&1 || { echo "Widevine: $g liegt in einem Repository"; exit 1; }
+	rsync -rlp --checksum --delete "$q/" "$g/"
+	# Der alte Eintrag fuer HIDL-DRM ist auf dieser Stufe verboten. Gilt fuer den ganzen Baum, auch fuer das normale ROM
+	git -C "$m" apply -R --check "$p" 2>/dev/null || git -C "$m" apply "$p"
+else
+	rm -rf "$g"; ! git -C "$m" apply -R --check "$p" 2>/dev/null || git -C "$m" apply -R "$p"
+fi
+# WLAN ohne HAL: nach dem Hotspot wieder an, Hotspot auch auf 5 GHz. Aendert nur Wege ohne HAL, das normale ROM bleibt gleich
+m=$baum/packages/modules/Wifi
+for p in "$hier"/quellen/wifi/*.patch; do git -C "$m" apply -R --check "$p" 2>/dev/null || git -C "$m" apply "$p" || exit 1; done
+# Schluesselspeicher im TEE, ebenso vom eigenen Tablet
+g=$baum/vendor/xiaomi/yunluo_geschlossen/tee; q=${TEE:-$neben/yunluo-tee/geschlossen/tee}
+if grep -qx 'YUNLUO_TEE := true' "$hier/geraet/schalter.mk"; then
+	(cd "$q" && sha256sum --quiet -c SHA256) || { echo "TEE: Dateien fehlen oder sind veraendert: $q"; exit 1; }
+	for f in isee isee-rpmb; do [ -f "$ziel/module/$f.ko" ] || { echo "TEE: Modul fehlt: $f.ko, vorher treiber/bauen.sh $aus LLVM=1"; exit 1; }; done
+	mkdir -p "$g"; ! git -C "$g" rev-parse --show-toplevel >/dev/null 2>&1 || { echo "TEE: $g liegt in einem Repository"; exit 1; }
+	rsync -rlp --checksum --delete "$q/" "$g/"
+else
+	rm -rf "$g"
+fi
+# Vulkan. Ohne Schalter kein Ordner: Soong braeuchte sonst die Bibliothek
+if grep -qx 'YUNLUO_VULKAN := true' "$hier/geraet/schalter.mk"; then
+	v=${VULKAN:-$neben/yunluo-vulkan/ausgabe/vulkan.panfrost.so}
+	[ -f "$v" ] || { echo "Vulkan: Bibliothek fehlt: $v"; exit 1; }
+	# Nur Geaendertes ersetzen, eine neue Zeit an Android.bp loest eine Soong-Analyse aus
+	rsync -rp --checksum --delete --exclude=/vulkan.panfrost.so "$hier/vulkan/" "$ziel/vulkan/"
+	rsync -Lp --checksum "$v" "$ziel/vulkan/vulkan.panfrost.so"
+else
+	rm -rf "$ziel/vulkan"
+fi
+ls "$ziel/module" | wc -l
