@@ -85,25 +85,25 @@ First step for the radio as a whole: test with a second device and report the ke
 
 | Part | Runs on | Signed | Effort | Benefit |
 |---|---|---|---|---|
-| [WiFi firmware](#firmware-of-the-radio) | radio | unknown, partly encrypted | very large | high |
-| [Bluetooth firmware](#firmware-of-the-radio) | radio | unknown | very large | high |
-| [Firmware of the radio's processor](#firmware-of-the-radio) | radio | unknown | very large | high |
-| [Touch firmware NT36523](#touch-firmware-nt36523) | touch controller | unknown, checksums | large | medium |
+| [WiFi firmware](#firmware-of-the-radio) | radio | no check in the driver, 14 of 690 KB encrypted with AES | very large | high |
+| [Bluetooth firmware](#firmware-of-the-radio) | radio | no check in the driver | very large | high |
+| [Firmware of the radio's processor](#firmware-of-the-radio) | radio | no check in the driver | very large | high |
+| [Touch firmware NT36523](#touch-firmware-nt36523) | touch controller | no signature known, checksums | large | medium |
 | [SSPM](#sspm) | SoC | yes | large | medium |
 | [MCUPM](#mcupm) | SoC | yes | large | medium |
 | [SPM](#spm) | SoC | yes | large | high |
 | [DPM](#dpm) | SoC | yes | very large | small |
 | [SCP, sensor hub](#scp-sensor-hub) | SoC | yes | medium | medium |
-| [Camera processor CCU and image processing](#camera-processor-ccu-and-image-processing) | SoC and CPU | unknown | very large | medium |
+| [Camera processor CCU and image processing](#camera-processor-ccu-and-image-processing) | SoC and CPU | no check in the driver | very large | medium |
 | [Preloader](#preloader) | CPU | yes | very large | high |
 | [Bootloader LK](#bootloader-lk) | CPU | yes | medium for a second stage | high |
 | [Trusted firmware, BL31](#trusted-firmware-bl31) | CPU | yes | very large | high |
 | [GenieZone, hypervisor](#geniezone-hypervisor) | CPU | yes, probably encrypted | very large | small |
 | [Secure world with KeyMint and Gatekeeper](#secure-world-with-keymint-and-gatekeeper) | CPU | the image yes, its programs unknown | very large | medium |
-| `pi_img`, 8 KB, "picachu" in the boot log | unknown | yes | unknown | unknown |
+| [`pi_img`, "picachu"](#pi_img) | settings for the MCUPM | yes | large | small |
 | Widevine | CPU | – | – | closed, out of scope |
 
-"Signed: yes" means that the image carries two certificates; for nearly all of them the boot log also reports a successful check. The preloader has a format of its own, see there. The tablet the log comes from is unlocked and still checks. What happens after a failed check is unknown, and trying it risks the tablet.
+"No check in the driver" means that the vendor driver loads the file without checking a signature; whether the chip checks one itself is unknown. "Signed: yes" means that the image carries two certificates; for nearly all of them the boot log also reports a successful check. The preloader has a format of its own, see there. The tablet the log comes from is unlocked and still checks. What happens after a failed check is unknown, and trying it risks the tablet.
 
 Not needed, because the tablet works without them: the video processor VCP (switched off in Xiaomi's devicetree), firmware for the Mali-G57 (`panfrost` loads none) and for the video codecs. No use of an audio DSP was found in the devicetree; the CPU handles the sound. The command queue GCE needs no firmware file in the vendor driver; a mainline driver exists for it.
 
@@ -113,8 +113,8 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 |---|---|
 | Does | WiFi: scanning, connection, rates, power saving. Bluetooth: the controller. The third image runs the processor all of them share |
 | Files | `WIFI_RAM_CODE_soc2_2_1d_1.bin` and `soc2_2_ram_wifi_1d_1_hdr.bin`, `soc2_2_ram_bt_1d_1_hdr.bin`, `soc2_2_ram_mcu_1d_1_hdr.bin` in `/vendor/firmware` |
-| Processor | unknown; the drivers call the WiFi core "N9" |
-| Signed | unknown. The driver checks no signature. Three of the five regions of the WiFi file are marked as encrypted, they are about 14 of 690 KB |
+| Processor | the drivers call the WiFi core "N9", the name of an Andes core with the instruction set NDS32. [Notes about the WiFi firmware of other MediaTek SoCs](https://github.com/cyrozap/mediatek-wifi-re) also found NDS32 |
+| Signed | unknown. The driver checks no signature. Three of the five regions of the WiFi file are marked as encrypted with AES, key 3; they are 14 of 690 KB. The two large regions, which go to the main memory, are not encrypted |
 | Known | file formats, load addresses, commands and events: `gen4m`, `wmt` and `mt76` are open. The open drivers of this repository load all four files |
 | Open | which commands the firmware supports beyond those `gen4m` sends; the format of the calibration data compared to `mt76` |
 | First step | a list of commands and answers, recorded with one of the two open drivers |
@@ -129,19 +129,20 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Processor | unknown |
 | Signed | unknown. The driver writes checksums for two parts, code and data; no signature is known |
 | Known | download, checksums, event buffer and the commands for sleep: `mainline/0122`; the double tap: `mainline/0124`. The vendor driver is GPL |
-| Open | raw data of the sensor (32 × 48), the other gestures, all other commands |
-| First step | the other gestures: the GPL driver of the vendor (`drivers/input/touchscreen/nt36523`) shows the events. This needs no change of the firmware |
+| Gestures | the GPL driver knows 14 numbers: 12 to 14 and 16 to 20 for the letters C, W, V, Z, M, O, e and S, 15 for the double tap, 21 to 24 for swipes up, down, left and right, 25 for a tap with the pen |
+| Open | which of these gestures the firmware of this tablet reports; raw data of the sensor (32 × 48); all other commands |
+| First step | log the gesture number in the driver of `mainline/0124` and try the gestures. This needs no change of the firmware |
 | Estimate | gestures small, open firmware large; benefit medium, because the file only works with this panel and Xiaomi has to provide it |
 
 ### SSPM
 
 | | |
 |---|---|
-| Does | power management outside of the CPU. The vendor kernel sends it requests for GPU, memory bus, PMIC, thermal limits and suspend |
+| Does | "Secure System Power Manager": power management outside of the CPU, according to [coreboot](https://github.com/coreboot/blobs/blob/main/soc/mediatek/mt8186/README.md) for example CPU clock and thermal control. The vendor kernel sends it requests for GPU, memory bus, PMIC, thermal limits and suspend |
 | Where | partition `sspm`, image `tinysys-sspm`; registers at `0x10400000`; 1.5 MiB of reserved memory |
 | Processor | unknown |
 | Signed | yes |
-| Known | mailboxes, message numbers and an SCMI node (`arm,scmi`) with one vendor protocol, `0x80`: `drivers/misc/mediatek/sspm` and `mt6789.dts` in the vendor kernel. Coreboot ships the same kind of firmware for the MT8186, also as a binary |
+| Known | mailboxes, message numbers and an SCMI node (`arm,scmi`) with one vendor protocol, `0x80`, with eight features: `qos`, `pmic`, `met`, `gpupm`, `plt`, `smi`, `cm` and `apmcupm`. See `drivers/misc/mediatek/sspm` and `mt6789.dts` in the vendor kernel. Coreboot ships the same kind of firmware for the MT8186, also as a binary |
 | Open | what it does without requests. Under this kernel it runs, but nobody talks to it |
 | First step | the SCMI base protocol from mainline over a mailbox driver, only reading |
 | Estimate | interface medium, open firmware large; benefit medium |
@@ -154,10 +155,23 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `mcupm`, image `tinysys-mcupm-RV33_A`; `0x0c540000`; 1 MiB of reserved memory |
 | Processor | "RV33" according to the name of the image, probably RISC-V like the "RV55" of the [SCP](#scp-sensor-hub) |
 | Signed | yes |
-| Known | message numbers for CPU clock, idle, suspend and voltage: `drivers/misc/mediatek/mcupm` in the vendor kernel. CPU clock and idle states work in mainline without a message to it |
+| Known | eight channels, among them CPU clock, clock hopping, idle, suspend and the voltage calibration, and the mailbox that shows its state: `drivers/misc/mediatek/mcupm` in the vendor kernel. CPU clock and idle states work in mainline without a message to it |
 | Open | how it decides, and what the messages would improve |
 | First step | describe the mailbox and the state it shows in memory, read-only |
 | Estimate | large; benefit medium |
+
+### pi_img
+
+| | |
+|---|---|
+| Does | passes settings for clocks and voltages to the [MCUPM](#mcupm), according to [coreboot](https://github.com/coreboot/blobs/blob/main/soc/mediatek/mt8196/README.md) for the MT8196. The boot log calls it "picachu" |
+| Where | partition `pi_img`, 8 KB |
+| Processor | the bootloader reads it; whether it contains code is unknown |
+| Signed | yes |
+| Known | the bootloader loads it before the kernel starts; Linux does not talk to it |
+| Open | the format |
+| First step | none that helps this tablet: the CPU clock in mainline works without it |
+| Estimate | large; benefit small |
 
 ### SPM
 
@@ -165,24 +179,25 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 |---|---|
 | Does | puts memory, PLLs and the 26 MHz oscillator to sleep when all CPUs sleep |
 | Where | partition `spmfw`, 10 KB; registers at `0x10006000` |
-| Processor | unknown, a small sequencer inside the power manager |
+| Processor | a small sequencer inside the power manager; its registers are called `MD32PCM` |
 | Signed | yes |
-| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0158`. TF-A has an open SPM driver for the MT8186; coreboot ships the program for the sequencer of that SoC as a binary |
-| Open | the instruction set, the conditions that keep the tablet awake, the voltage of the core in sleep |
-| First step | compare the registers before and after a sleep with TF-A's MT8186 driver and document them |
+| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0158`. **The SPM is nearly the one of the MT8186:** all 443 register names of the vendor kernel (`lpm/modules/include/mt6789/spm_reg.h`) exist in [TF-A's open driver for the MT8186](https://github.com/ARM-software/arm-trusted-firmware/tree/master/plat/mediatek/mt8186/drivers/spm), 417 of them at the same address. Coreboot ships the program for the sequencer of the MT8186 as a binary |
+| What keeps it awake | readable, `SRC_REQ_STA_0` to `_4` (from `0x114`) show which part requests power: modem, radio, display, SCP, audio, storage, GCE. `SPM_BK_VTCXO_DUR` (`0x638`) holds how long the oscillator was off. The vendor kernel decodes them in `lpm/modules/debug/mt6789/lpm_logger.c` |
+| Open | the instruction set, the voltage of the core in sleep |
+| First step | show these registers after a sleep in debugfs, as an addition to `mainline/0158` |
 | Estimate | large; benefit high: about 10 mA in standby are left |
 
 ### DPM
 
 | | |
 |---|---|
-| Does | low power states of the memory, according to coreboot, which uses such a firmware for the MT8192 |
+| Does | "DRAM Power Management", low power states of the memory: self-refresh, PLL and DLL off when not in use, according to [coreboot](https://github.com/coreboot/blobs/blob/main/soc/mediatek/mt8188/README.md), which loads such a firmware for the MT8188, MT8192, MT8195 and MT8196 |
 | Where | partition `dpm`, images `dpmpm`, `dpmdm`, `dpmpt` |
-| Processor | unknown |
+| Processor | probably MediaTek's MD32: the SPM switches it with a register called `DRAMC_MD32_PWR_CON` |
 | Signed | yes |
-| Known | nothing beyond the names |
-| Open | everything |
-| First step | look for the interface in the vendor kernel and in coreboot |
+| Known | `dpmpm` is the program (16 KB), `dpmdm` the data (132 bytes). The bootloader loads both. It loads `dpmpt` (119 KB) only while it writes a crash dump. No parameters are passed, and Linux does not talk to it |
+| Open | the instruction set and how it decides |
+| First step | none that helps this tablet: it works without anything from Linux |
 | Estimate | very large, a mistake corrupts memory; benefit small |
 
 ### SCP, sensor hub
@@ -193,7 +208,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `scp`, images `tinysys-scp-RV55_A` and `_dram`; `0x10500000`; 4 MiB of reserved memory |
 | Processor | "RV55" according to the name of the image. The open firmware for the MT8188 uses the same name for its RISC-V core (`rv32i`) |
 | Signed | yes, as far as the bootloader loads it |
-| Known | registers and mailboxes: `drivers/misc/mediatek/scp` in the vendor kernel. Mainline has `mtk_scp` for the MT8186, MT8188, MT8192 and MT8195, which loads a firmware from Linux. The ChromiumOS EC project has [open firmware](https://chromium.googlesource.com/chromiumos/platform/ec/+/refs/heads/firmware-geralt-15842.B-main/chip/mt_scp/) for the SCP of the MT8188 and others |
+| Known | registers and mailboxes: `drivers/misc/mediatek/scp` in the vendor kernel. The devicetree lists its tasks: sensors, location, wake word, ultrasound and speaker processing. Mainline has `mtk_scp` for the MT8186, MT8188, MT8192 and MT8195, which loads a firmware from Linux. The ChromiumOS EC project has [open firmware](https://chromium.googlesource.com/chromiumos/platform/ec/+/refs/heads/firmware-geralt-15842.B-main/chip/mt_scp/) for the SCP of the MT8188 and others |
 | Open | whether Linux may load its own program into the SCP of the MT6789 or whether the secure firmware blocks it |
 | First step | in the rescue system, read the control registers of the SCP and compare them with the MT8188 variant of `mtk_scp` |
 | Estimate | medium if Linux may load it, else not possible; benefit medium: step counter, wake word. **The best candidate for an open firmware on this tablet** |
@@ -205,7 +220,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Does | exposure, white balance and focus for the camera ISP |
 | Files | `lib3a.ccu` in `/vendor/firmware`, 2.6 MB, and many libraries in `/vendor/lib64` (`libcamalgo.*`, `libmtkisp_metadata.so`, tuning per sensor) |
 | Processor | the file is an ELF for ARCv2; the libraries are arm64 |
-| Signed | unknown |
+| Signed | the vendor driver copies the parts of the ELF file into the memory of the CCU by itself, without a check and without a call into the secure firmware |
 | Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0150` |
 | Open | the meaning of the ISP registers |
 | First step | the first ISP stage, which writes raw pictures and statistics: describe its registers from the vendor kernel driver |
@@ -245,7 +260,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `tee`, image `atf`, 192 KB |
 | Processor | the arm64 CPU, EL3 |
 | Signed | yes |
-| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0158`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found |
+| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0158`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found; the closest is the MT8186, see [SPM](#spm) |
 | Open | the other calls of the vendor kernel and the setup of the memory protection |
 | First step | a list of all calls (`MTK_SIP_*`) in the vendor kernel with arguments and effect, compared with TF-A's MT8186 port |
 | Estimate | the list small, a port very large; benefit high. The signature keeps a port off this tablet, but it would serve boards with the same SoC |
@@ -258,9 +273,9 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `gz`, images `gz`, `mkp_service`, `unmap2` |
 | Processor | the arm64 CPU, probably EL2 |
 | Signed | yes. The content looks like random data, so it is probably encrypted |
-| Known | Linux starts in EL1, so KVM is not available. The vendor kernel has the open side in `drivers/misc/mediatek/geniezone` |
+| Known | Linux starts in EL1, so KVM is not available. The vendor kernel has the open side in `drivers/misc/mediatek/geniezone`: calls in the style of Google's Trusty, numbers in `smcall_mtee.h`. The boot log shows `mkp_service` and `unmap2` as loaded, "nebula" and the partition `rkp` as switched off |
 | Open | what stays active under this kernel |
-| First step | list the calls of the vendor driver and check in the rescue system which of them answer |
+| First step | ask it for its version in the rescue system (`SMC_FC_GZ_API_VERSION`, `SMC_FC_GZ_GET_VERSION_STR`) |
 | Estimate | very large; benefit small |
 
 ### Secure world with KeyMint and Gatekeeper
@@ -270,7 +285,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Does | keeps keys and counts wrong PINs, with the RPMB of the internal storage |
 | Where | partition `tee`, image `tee`, 3.2 MB, by MICROTRUST; in `/vendor`: `teei_daemon`, the KeyMint service, `gatekeeper.beanpod.so`, 15 programs in `thh/ta` |
 | Processor | the arm64 CPU, in the secure state |
-| Signed | the image yes; the programs unknown. Four of the 15 have a different file format |
+| Signed | the image yes; the programs unknown. Eleven of the 15 are plain ELF files for arm64; the other four have no ELF header and are probably encrypted |
 | Known | the driver is GPL (`treiber/isee`), with shared memory, interrupt and calls. Android starts with KeyMint and Gatekeeper from there. A PIN works once the driver may write two blocks of the RPMB, which is off by default. `treiber/isee-rpmb` shows every access to the RPMB |
 | Open | the protocol between `teei_daemon`, KeyMint and their programs |
 | First step | an open replacement for `teei_daemon`: record what it reads and writes at the driver. **Keep the RPMB closed**: what is written there cannot be undone |
