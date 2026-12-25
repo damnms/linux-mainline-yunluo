@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # vendor-module.sh QUELLE ZIEL [alltag]: vendor.img mit den Modulen des neuen Kernels, ohne Android-Bau und ohne root.
-# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh und tee.rc.
+# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, tee.rc, sensors.conf und ucm/.
 # Ergaenzt die Teile fuer Hotspot und Wi-Fi Direct. Braucht LINEAGE fuer aapt2, apksigner und die Datei der Faehigkeit; gebaut wird dort nichts.
 # APK_SCHLUESSEL=PFAD ohne Endung (.pk8, .x509.pem): Schluessel fuer die Overlays, ohne ihn der oeffentliche Testschluessel.
 # Legt den Ordner an, in dem die offenen Funktreiber ihre Firmware suchen, wenn er fehlt.
@@ -36,6 +36,9 @@ cat >"$t/dateien" <<'D'
 /bin/yunluo-module.sh init/yunluo-module.sh 0755 2000 yunluo_start_exec
 /bin/yunluo-funk.sh init/yunluo-funk.sh 0755 2000 yunluo_start_exec
 /etc/init/yunluo-tee.rc tee/tee.rc 0644 0 vendor_configs_file
+/etc/sensors/sensors.conf sensors.conf 0644 0 vendor_configs_file
+/etc/alsa/ucm2/conf.d/mt6789-mt6366/mt6789-mt6366.conf ucm/mt6789-mt6366.conf 0644 0 vendor_configs_file
+/etc/alsa/ucm2/conf.d/mt6789-mt6366/HiFi.conf ucm/HiFi.conf 0644 0 vendor_configs_file
 D
 if [ -z "$(regel /etc/init/yunluo-tee.rc "$1" | tr -d '\0')" ]; then echo "ohne TEE: yunluo-tee.rc fehlt in QUELLE"; sed -i '/yunluo-tee.rc/d' "$t/dateien"; fi
 [ "$(regel /lib/modules/mtk-smi.ko "$1" | tr -d '\0')" = u:object_r:vendor_file:s0 ] || { echo "SELinux-Kontext in QUELLE anders als erwartet"; exit 1; }
@@ -49,7 +52,7 @@ for o in WifiResOverlay TetheringResOverlay; do
 	java --enable-native-access=ALL-UNNAMED -jar "$sdk/tools/linux/lib/apksigner.jar" sign --v4-signing-enabled false --key "$APK_SCHLUESSEL.pk8" --cert "$APK_SCHLUESSEL.x509.pem" --out "$t/geraet/${o}YunluoMainline.apk" "$t/$o.apk"
 done
 cp "$L/frameworks/native/data/etc/android.hardware.wifi.direct.xml" "$hier/geraet/p2p_supplicant_overlay.conf" "$t/geraet/"
-cp -r "$hier/geraet/init" "$hier/geraet/tee" "$t/geraet/"
+cp -r "$hier/geraet/init" "$hier/geraet/tee" "$hier/geraet/ucm" "$hier/geraet/sensors.conf" "$t/geraet/"
 # Eigenschaft fuer Wi-Fi Direct aus vendor.prop anhaengen, wenn sie fehlt
 debugfs -R 'cat /build.prop' "$1" 2>/dev/null >"$t/geraet/build.prop"
 grep -q '^wifi.direct.interface=' "$t/geraet/build.prop" || grep '^wifi.direct.interface=' "$hier/geraet/vendor.prop" >>"$t/geraet/build.prop"

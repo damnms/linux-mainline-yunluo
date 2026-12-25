@@ -71,8 +71,8 @@ for m in v4l2-cci dw9714 gc08a3 hi846 mt6789-camif; do lade $m; done
 lade mtk-venc-mt6789
 # Lautstaerke leiser, Huellenschalter
 for m in matrix-keymap mt6779-keypad gpio_keys; do lade $m; done
-# USB-Host: erst die Treiber fuer Geraete, dann der USB-C-Chip, der die Rolle umschaltet
-for m in usb-storage snd-hwdep snd-usbmidi-lib snd-usb-audio typec wusb3801; do lade $m; done
+# USB-Host: erst die Treiber fuer Geraete, dann der Umschalter fuer Kopfhoerer und der USB-C-Chip, der beide schaltet
+for m in usb-storage snd-hwdep snd-usbmidi-lib snd-usb-audio fsa4480 wusb3801; do lade $m; done
 # Vor dem Systemdienst: er fragt nl80211 nur einmal beim Start ab
 lade rfkill
 # Offene Funktreiber (yunluo-funk.sh) senden nur in einem Land, dessen Grenzen sie kennen. Es steht dort, wo auch MediaTeks Treiber es liest
@@ -85,6 +85,8 @@ f=/sys/devices/platform/soc/1100a000.spi/spi_master/spi0/spi0.0/power/wakeup
 [ ! -e $f ] || chown system:system $f
 # Lagesensor und Lichtsensor; der Sensor-HAL wartet auf beide (sensors.conf)
 for m in kfifo_buf industrialio-triggered-buffer bma4xx rohm-bu27030; do lade $m; done
+# Naeherungssensor an den Antennen. Der Treiber haelt ihn im Schlaf, bis jemand einen Wert liest; der Sensor-HAL laesst ihn aus
+for m in sx_common sx9324; do lade $m; done
 # Durch das Deckglas kommt nur ein kleiner Teil des Lichts. Faktor geschaetzt
 for n in /sys/bus/iio/devices/iio:device*/in_illuminance_calibscale; do echo 6500 >$n; done
 # TEE (Schluesselspeicher), nur mit Schalter "tee" im Startbild. Das Tor zum RPMB liest nur. Mit "tee-schreiben" oeffnet es
