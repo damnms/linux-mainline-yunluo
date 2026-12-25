@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # vendor-module.sh QUELLE ZIEL [alltag]: vendor.img mit den Modulen des neuen Kernels, ohne Android-Bau und ohne root.
-# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, tee.rc, sensors.conf und ucm/.
+# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, tee.rc, sensors.conf, ucm/ und das Overlay fuers Framework.
 # Ergaenzt die Teile fuer Hotspot und Wi-Fi Direct. Braucht LINEAGE fuer aapt2, apksigner und die Datei der Faehigkeit; gebaut wird dort nichts.
 # APK_SCHLUESSEL=PFAD ohne Endung (.pk8, .x509.pem): Schluessel fuer die Overlays, ohne ihn der oeffentliche Testschluessel.
 # Legt den Ordner an, in dem die offenen Funktreiber ihre Firmware suchen, wenn er fehlt.
@@ -46,11 +46,25 @@ if [ -z "$(regel /etc/init/yunluo-tee.rc "$1" | tr -d '\0')" ]; then echo "ohne 
 # demselben Paketnamen sie ersetzen, fuer den Alltag deshalb den eigenen Schluessel nehmen
 L=${LINEAGE:?LINEAGE=Quellbaum fehlt}; sdk=$L/prebuilts/sdk; mkdir "$t/geraet"
 if [ -z "${APK_SCHLUESSEL:-}" ]; then APK_SCHLUESSEL=$L/build/make/target/product/security/testkey; echo "ACHTUNG: Overlays mit dem oeffentlichen Testschluessel unterschrieben, nur fuer Tests. Sonst APK_SCHLUESSEL=PFAD ohne Endung"; fi
-for o in WifiResOverlay TetheringResOverlay; do
-	"$sdk/tools/linux/bin/aapt2" compile --dir "$hier/geraet/overlay/$o/res" -o "$t/$o.zip"
-	"$sdk/tools/linux/bin/aapt2" link --no-resource-deduping --no-resource-removal --version-code 37 --version-name 17 --min-sdk-version 37 --target-sdk-version 37 -I "$sdk/current/public/android.jar" --manifest "$hier/geraet/overlay/$o/AndroidManifest.xml" -o "$t/$o.apk" "$t/$o.zip"
-	java --enable-native-access=ALL-UNNAMED -jar "$sdk/tools/linux/lib/apksigner.jar" sign --v4-signing-enabled false --key "$APK_SCHLUESSEL.pk8" --cert "$APK_SCHLUESSEL.x509.pem" --out "$t/geraet/${o}YunluoMainline.apk" "$t/$o.apk"
-done
+# overlay ORDNER_MIT_RES MANIFEST NAME.apk [ZWEITER_ORDNER_MIT_RES]
+overlay() {
+	zwei=; [ -z "${4:-}" ] || { "$sdk/tools/linux/bin/aapt2" compile --dir "$4/res" -o "$t/$3-2.zip"; zwei=$t/$3-2.zip; }
+	"$sdk/tools/linux/bin/aapt2" compile --dir "$1/res" -o "$t/$3.zip"
+	"$sdk/tools/linux/bin/aapt2" link --no-resource-deduping --no-resource-removal --version-code 37 --version-name 17 --min-sdk-version 37 --target-sdk-version 37 -I "$sdk/current/public/android.jar" --manifest "$2" -o "$t/$3" ${zwei:+"$zwei"} "$t/$3.zip"
+	java --enable-native-access=ALL-UNNAMED -jar "$sdk/tools/linux/lib/apksigner.jar" sign --v4-signing-enabled false --key "$APK_SCHLUESSEL.pk8" --cert "$APK_SCHLUESSEL.x509.pem" --out "$t/geraet/$3" "$t/$3"
+}
+for o in WifiResOverlay TetheringResOverlay; do overlay "$hier/geraet/overlay/$o" "$hier/geraet/overlay/$o/AndroidManifest.xml" ${o}YunluoMainline.apk; done
+# Das Overlay fuer das Framework macht im Android-Bau Soong aus overlay-framework und dem von device/mainline/common, mit diesem Namen und diesem Manifest
+fw=framework-res__lineage_yunluo_mainline__auto_generated_rro_vendor.apk
+cat >"$t/fw.xml" <<'M'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="android.auto_generated_rro_vendor__" android:versionCode="1" android:versionName="1.0">
+    <application android:hasCode="false" android:extractNativeLibs="true"/>
+    <uses-sdk android:minSdkVersion="37" android:targetSdkVersion="37"/>
+    <overlay android:targetPackage="android" android:priority="0" android:isStatic="true"/>
+</manifest>
+M
+overlay "$hier/geraet/overlay-framework/frameworks/base/core/res" "$t/fw.xml" $fw "$L/device/mainline/common/overlays/overlay/frameworks/base/core/res"
 cp "$L/frameworks/native/data/etc/android.hardware.wifi.direct.xml" "$hier/geraet/p2p_supplicant_overlay.conf" "$t/geraet/"
 cp -r "$hier/geraet/init" "$hier/geraet/tee" "$hier/geraet/ucm" "$hier/geraet/sensors.conf" "$t/geraet/"
 # Eigenschaft fuer Wi-Fi Direct aus vendor.prop anhaengen, wenn sie fehlt
@@ -62,6 +76,7 @@ cat >>"$t/dateien" <<'D'
 /etc/wifi/p2p_supplicant_overlay.conf p2p_supplicant_overlay.conf 0644 0 vendor_configs_file
 /overlay/WifiResOverlayYunluoMainline.apk WifiResOverlayYunluoMainline.apk 0644 0 vendor_overlay_file
 /overlay/TetheringResOverlayYunluoMainline.apk TetheringResOverlayYunluoMainline.apk 0644 0 vendor_overlay_file
+/overlay/framework-res__lineage_yunluo_mainline__auto_generated_rro_vendor.apk framework-res__lineage_yunluo_mainline__auto_generated_rro_vendor.apk 0644 0 vendor_overlay_file
 D
 while read -r z q m g k; do
 	# Eine neue Datei bekommt den Kontext ihrer Nachbarn
