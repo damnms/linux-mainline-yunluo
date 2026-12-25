@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 00:34:40 +0100
-Subject: [PATCH 02/16] arm64: Hand the bootloader's serial number to the
+Subject: [PATCH 02/20] arm64: Hand the bootloader's serial number to the
  embedded tree
 
 Not for mainline: the bootloader of the Xiaomi Redmi Pad puts the serial
@@ -17,16 +17,16 @@ changes it. The number is not logged.
 Claude Code (Anthropic) wrote the code and this text.
 ---
  arch/arm64/Kconfig                    |  8 +++
- arch/arm64/include/asm/setup.h        | 11 +++-
- arch/arm64/kernel/embedded_dtb.c      | 91 ++++++++++++++++++++++++++-
+ arch/arm64/include/asm/setup.h        | 13 +++-
+ arch/arm64/kernel/embedded_dtb.c      | 89 +++++++++++++++++++++++++++
  arch/arm64/kernel/embedded_dtb_data.S |  7 ++-
  4 files changed, 113 insertions(+), 4 deletions(-)
 
 diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
-index dd207ea3f..874cf4df3 100644
+index bec161b16..88157b9af 100644
 --- a/arch/arm64/Kconfig
 +++ b/arch/arm64/Kconfig
-@@ -2619,6 +2619,14 @@ config ARM64_EMBEDDED_DTB_MTK_WDT
+@@ -2622,6 +2622,14 @@ config ARM64_EMBEDDED_DTB_MTK_WDT
  	depends on ARM64_EMBEDDED_DTB
  	default 0x0
  
@@ -42,10 +42,10 @@ index dd207ea3f..874cf4df3 100644
  	bool
  
 diff --git a/arch/arm64/include/asm/setup.h b/arch/arm64/include/asm/setup.h
-index 7e6259176..30319b024 100644
+index 89049183b..5bdffd3ac 100644
 --- a/arch/arm64/include/asm/setup.h
 +++ b/arch/arm64/include/asm/setup.h
-@@ -3,10 +3,15 @@
+@@ -3,17 +3,22 @@
  #ifndef __ARM64_ASM_SETUP_H
  #define __ARM64_ASM_SETUP_H
  
@@ -63,7 +63,15 @@ index 7e6259176..30319b024 100644
  /*
   * These two variables are used in the head.S file.
   */
-@@ -47,4 +52,6 @@ static inline bool arch_parse_debug_rodata(char *arg)
+ extern phys_addr_t __fdt_pointer __initdata;
+ 
+ #ifdef CONFIG_ARM64_EMBEDDED_DTB
+-extern const u8 embedded_dtb[], embedded_dtb_end[];
++extern u8 embedded_dtb[], embedded_dtb_end[];
+ void select_embedded_dtb(void);
+ #else
+ static inline void select_embedded_dtb(void) { }
+@@ -48,4 +53,6 @@ static inline bool arch_parse_debug_rodata(char *arg)
  }
  #define arch_parse_debug_rodata arch_parse_debug_rodata
  
@@ -71,7 +79,7 @@ index 7e6259176..30319b024 100644
 +
  #endif
 diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
-index 0fa504828..332dbe753 100644
+index bc7aeb7b1..5f9ad61df 100644
 --- a/arch/arm64/kernel/embedded_dtb.c
 +++ b/arch/arm64/kernel/embedded_dtb.c
 @@ -9,6 +9,7 @@
@@ -82,16 +90,7 @@ index 0fa504828..332dbe753 100644
  #include <linux/init.h>
  #include <linux/io.h>
  #include <linux/libfdt.h>
-@@ -23,7 +24,7 @@
- /* The root node's own properties sit at the start of the structure block. */
- #define SCAN_SIZE	SZ_4K
- 
--extern const u8 embedded_dtb[], embedded_dtb_end[];
-+extern u8 embedded_dtb[], embedded_dtb_end[];
- 
- static bool __init boot_fdt_matches(phys_addr_t fdt_phys)
- {
-@@ -81,6 +82,93 @@ static void __init arm_mtk_wdt(void)
+@@ -79,6 +80,93 @@ static void __init arm_mtk_wdt(void)
  static inline void arm_mtk_wdt(void) { }
  #endif
  
@@ -185,7 +184,7 @@ index 0fa504828..332dbe753 100644
  void __init select_embedded_dtb(void)
  {
  	if (!boot_fdt_matches(__fdt_pointer))
-@@ -89,5 +177,6 @@ void __init select_embedded_dtb(void)
+@@ -87,5 +175,6 @@ void __init select_embedded_dtb(void)
  	pr_info("bootloader tree at %pa matches, using the embedded one (%zu bytes)\n",
  		&__fdt_pointer, (size_t)(embedded_dtb_end - embedded_dtb));
  	arm_mtk_wdt();

@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:12:28 +0100
+Subject: [PATCH 171/181] wifi: mt76: mt7615: look for known networks on the
+ MT6789
+
+Android does not reconnect with a dark screen unless the driver offers a
+scheduled scan. Let the firmware do it.
+
+The layout of the command is the one of the vendor driver. Up to the list
+of channels it equals the one of the other chips. Behind it the MT6789
+expects the index of the interface and no address, and the firmware has its
+own plan for the pauses. Leave out empty names like the vendor driver, they
+would stand for every network.
+
+Offer random addresses for both kinds of scans, the firmware supports them.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
+Redmi Pad (MT8781): Android connects with a dark screen.
+---
+ .../wireless/mediatek/mt76/mt7615/mt6789.h    |  2 +
+ .../mediatek/mt76/mt7615/mt6789_main.c        | 37 ++++++++-
+ .../mediatek/mt76/mt7615/mt6789_mcu.c         | 78 +++++++++++++++++++
+ 3 files changed, 116 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+index 1922641c3..01936c365 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+@@ -390,6 +390,8 @@ int mt6789_mcu_set_wmm(struct mt7615_dev *dev, struct ieee80211_vif *vif);
+ int mt6789_mcu_set_ap_power_limit(struct mt7615_dev *dev,
+ 				  struct ieee80211_vif *vif);
+ int mt6789_mcu_set_ps(struct mt7615_dev *dev, struct ieee80211_vif *vif);
++int mt6789_mcu_sched_scan_req(struct mt7615_dev *dev, struct ieee80211_vif *vif,
++			      struct cfg80211_sched_scan_request *sreq);
+ int mt6789_mcu_set_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+ 		      bool connected);
+ int mt6789_mcu_set_roc(struct mt7615_dev *dev, struct mt7615_vif *mvif,
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+index 372bdeb52..74f3a7585 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+@@ -780,6 +780,37 @@ static void mt6789_cancel_hw_scan(struct ieee80211_hw *hw,
+ 	mt76_connac_mcu_cancel_hw_scan(hw->priv, vif);
+ }
+ 
++static int mt6789_sched_scan_start(struct ieee80211_hw *hw,
++				   struct ieee80211_vif *vif,
++				   struct cfg80211_sched_scan_request *req,
++				   struct ieee80211_scan_ies *ies)
++{
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++	int ret;
++
++	/* The firmware would transmit on its own */
++	if (!dev->tx_allowed)
++		return -EBUSY;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	ret = mt6789_mcu_sched_scan_req(dev, vif, req);
++	if (ret)
++		return ret;
++
++	return mt76_connac_mcu_sched_scan_enable(hw->priv, vif, true);
++}
++
++static int mt6789_sched_scan_stop(struct ieee80211_hw *hw,
++				  struct ieee80211_vif *vif)
++{
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	return mt76_connac_mcu_sched_scan_enable(hw->priv, vif, false);
++}
++
+ /* mac80211 gets an answer even when the firmware does not send one */
+ void mt6789_mac_work(struct work_struct *work)
+ {
+@@ -1367,7 +1398,9 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+ 	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+ 	wiphy->iface_combinations = NULL;
+ 	wiphy->n_iface_combinations = 0;
+-	wiphy->max_sched_scan_reqs = 0;
++	wiphy->max_sched_scan_ie_len = 512;
++	wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR |
++			   NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+ 	wiphy->sar_capa = NULL;
+ #ifdef CONFIG_PM
+ 	wiphy->wowlan = &mt6789_wowlan_support;
+@@ -1466,4 +1499,6 @@ const struct ieee80211_ops mt6789_ops = {
+ 	.set_rts_threshold = mt6789_set_rts_threshold,
+ 	.hw_scan = mt6789_hw_scan,
+ 	.cancel_hw_scan = mt6789_cancel_hw_scan,
++	.sched_scan_start = mt6789_sched_scan_start,
++	.sched_scan_stop = mt6789_sched_scan_stop,
+ };
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+index 2dbf8324a..34a25eee2 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+@@ -689,6 +689,83 @@ int mt6789_mcu_set_ps(struct mt7615_dev *dev, struct ieee80211_vif *vif)
+ 				 &req, sizeof(req), false);
+ }
+ 
++/* The elements start right after an odd number of bytes */
++#define MT6789_SCHED_SCAN_IES	1227
++#define MT6789_SCHED_SCAN_LEN	ALIGN(MT6789_SCHED_SCAN_IES, 4)
++
++/*
++ * The firmware looks for known networks while the host sleeps. It has its own
++ * plan for the pauses. The part after the channels is not the one of the other
++ * chips.
++ */
++int mt6789_mcu_sched_scan_req(struct mt7615_dev *dev, struct ieee80211_vif *vif,
++			      struct cfg80211_sched_scan_request *sreq)
++{
++	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
++	int i, len = MT6789_SCHED_SCAN_LEN + sreq->ie_len;
++	struct mt76_connac_sched_scan_req *req;
++	struct sk_buff *skb;
++
++	BUILD_BUG_ON(sizeof(*req) > MT6789_SCHED_SCAN_IES);
++
++	skb = mt76_mcu_msg_alloc(&dev->mt76, NULL, len);
++	if (!skb)
++		return -ENOMEM;
++
++	mvif->scan_seq_num = (mvif->scan_seq_num + 1) & 0x7f;
++
++	req = skb_put_zero(skb, len);
++	req->version = 1;
++	req->seq_num = mvif->scan_seq_num;
++	/* The firmware makes up the address */
++	req->scan_func = !!(sreq->flags & NL80211_SCAN_FLAG_RANDOM_ADDR);
++	req->mt7921.bss_idx = mvif->idx;
++
++	/* An empty name would stand for every network */
++	for (i = 0; i < sreq->n_ssids; i++) {
++		struct cfg80211_ssid *ssid = &sreq->ssids[i];
++
++		if (!ssid->ssid_len || !ssid->ssid[0])
++			continue;
++
++		memcpy(req->ssids[req->ssids_num].ssid, ssid->ssid,
++		       ssid->ssid_len);
++		req->ssids[req->ssids_num++].ssid_len =
++			cpu_to_le32(ssid->ssid_len);
++	}
++
++	for (i = 0; i < sreq->n_match_sets; i++) {
++		struct cfg80211_match_set *set = &sreq->match_sets[i];
++		struct mt76_connac_mcu_scan_match *match;
++
++		if (!set->ssid.ssid_len || !set->ssid.ssid[0])
++			continue;
++
++		match = &req->match[req->match_num++];
++		memcpy(match->ssid, set->ssid.ssid, set->ssid.ssid_len);
++		match->ssid_len = set->ssid.ssid_len;
++		match->rssi_th = cpu_to_le32(set->rssi_thold);
++	}
++
++	/* 0: all channels, 4: those in the list */
++	if (sreq->n_channels <= ARRAY_SIZE(req->channels)) {
++		req->channel_type = sreq->n_channels ? 4 : 0;
++		req->channels_num = sreq->n_channels;
++	}
++	for (i = 0; i < req->channels_num; i++) {
++		struct ieee80211_channel *chan = sreq->channels[i];
++
++		req->channels[i].band = chan->band == NL80211_BAND_2GHZ ? 1 : 2;
++		req->channels[i].channel_num = chan->hw_value;
++	}
++
++	req->ie_len = cpu_to_le16(sreq->ie_len);
++	memcpy((u8 *)req + MT6789_SCHED_SCAN_IES, sreq->ie, sreq->ie_len);
++
++	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
++				     MCU_CE_CMD(SCHED_SCAN_REQ), false);
++}
++
+ int mt6789_mcu_set_rx_filter(struct mt7615_dev *dev, bool allmulti)
+ {
+ 	struct {
+@@ -854,6 +931,7 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
+ 	int len = skb->len - sizeof(*rxd);
+ 
+ 	switch (rxd->eid) {
++	case MCU_EVENT_SCHED_SCAN_DONE:
+ 	case MCU_EVENT_SCAN_DONE:
+ 	case MCU_EVENT_BSS_ABSENCE:
+ 	case MCU_EVENT_BSS_BEACON_LOSS:

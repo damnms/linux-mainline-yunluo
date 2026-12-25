@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:29 +0100
-Subject: [PATCH 011/179] media: i2c: gc08a3: Report the full pixel array as
+Subject: [PATCH 011/181] media: i2c: gc08a3: Report the full pixel array as
  default crop
 
 V4L2_SEL_TGT_CROP_DEFAULT returns the crop of the current mode. The default

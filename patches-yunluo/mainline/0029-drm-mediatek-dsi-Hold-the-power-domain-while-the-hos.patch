@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:25:38 +0700
-Subject: [PATCH 029/179] drm/mediatek: dsi: Hold the power domain while the
+Subject: [PATCH 029/181] drm/mediatek: dsi: Hold the power domain while the
  host is on
 
 The driver does not use runtime PM, so nothing keeps the power domain of

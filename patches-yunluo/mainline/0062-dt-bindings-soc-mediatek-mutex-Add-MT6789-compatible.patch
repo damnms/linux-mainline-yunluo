@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:35 +0000
-Subject: [PATCH 062/179] dt-bindings: soc: mediatek: mutex: Add MT6789
+Subject: [PATCH 062/181] dt-bindings: soc: mediatek: mutex: Add MT6789
  compatible
 
 Document the mediatek,mt6789-disp-mutex compatible string in the

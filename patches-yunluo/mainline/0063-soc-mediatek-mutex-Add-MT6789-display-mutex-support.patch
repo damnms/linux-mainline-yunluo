@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:35 +0000
-Subject: [PATCH 063/179] soc: mediatek: mutex: Add MT6789 display mutex
+Subject: [PATCH 063/181] soc: mediatek: mutex: Add MT6789 display mutex
  support
 
 Add MT6789 display mutex MOD0/SOF mapping and driver data to mtk-mutex.

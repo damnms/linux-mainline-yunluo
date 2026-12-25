@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 23:43:01 +0100
-Subject: [PATCH 096/179] usb: musb: mediatek: Support system sleep
+Subject: [PATCH 096/181] usb: musb: mediatek: Support system sleep
 
 The driver has no suspend functions, so the USB PLL, the bus clock and the
 PHY stay on while the system sleeps. The MCU clock also keeps univpll on.

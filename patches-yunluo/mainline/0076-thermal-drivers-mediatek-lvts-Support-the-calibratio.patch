@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:46 +0000
-Subject: [PATCH 076/179] thermal/drivers/mediatek/lvts: Support the
+Subject: [PATCH 076/181] thermal/drivers/mediatek/lvts: Support the
  calibration with the RC counter
 
 The sensors of MT6789 count with an RC oscillator that differs from chip to
@@ -16,20 +16,20 @@ data. No supported SoC has one yet.
 
 Signed-off-by: sysretq0 <sysretq0@proton.me>
 [damnms: split from "thermal/drivers/mediatek/lvts: Add MT6789 support",
-new text by Claude Code (Anthropic)]
+put a macro argument in brackets, new text by Claude Code (Anthropic)]
 ---
  drivers/thermal/mediatek/lvts_thermal.c | 115 ++++++++++++++++++++++++
  1 file changed, 115 insertions(+)
 
 diff --git a/drivers/thermal/mediatek/lvts_thermal.c b/drivers/thermal/mediatek/lvts_thermal.c
-index e11c0d2f7..1fb690d14 100644
+index e11c0d2f7..f7c4e5915 100644
 --- a/drivers/thermal/mediatek/lvts_thermal.c
 +++ b/drivers/thermal/mediatek/lvts_thermal.c
 @@ -57,6 +57,7 @@
  #define LVTS_IMMD1(__base)		(__base + 0x00A4)
  #define LVTS_IMMD2(__base)		(__base + 0x00A8)
  #define LVTS_IMMD3(__base)		(__base + 0x00AC)
-+#define LVTS_RDATA0(__base)		(__base + 0x00B0)
++#define LVTS_RDATA0(__base)		((__base) + 0x00B0)
  #define LVTS_PROTCTL(__base)	(__base + 0x00C0)
  #define LVTS_PROTTA(__base)		(__base + 0x00C4)
  #define LVTS_PROTTB(__base)		(__base + 0x00C8)

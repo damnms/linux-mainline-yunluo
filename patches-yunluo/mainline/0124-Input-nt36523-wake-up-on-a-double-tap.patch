@@ -1,0 +1,312 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:41:06 +0100
+Subject: [PATCH 124/181] Input: nt36523 - wake up on a double tap
+
+The firmware has a mode in which the controller waits for gestures while
+the panel is off. Use it instead of the deep sleep if the device may wake
+the system, and report a double tap as KEY_WAKEUP. Any other gesture is
+ignored.
+
+The mode needs the bias voltages of the panel and keeps the controller
+running, so it costs power. It is therefore off by default. User space
+switches it on through power/wakeup in sysfs. A change applies when the
+panel goes off the next time, but once disabled no touch wakes the system
+any more.
+
+After system suspend the interrupt thread runs before the SPI controller
+works again, so it waits for the resume of the device.
+
+The command and the format of the reports come from the vendor kernel,
+drivers/input/touchscreen/nt36523, GPL-2.0, Copyright (C) 2010 - 2018
+Novatek, Inc., Copyright (C) 2022 XiaoMi, Inc.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
+Redmi Pad (MT8781): a double tap turns the display on.
+---
+ drivers/input/touchscreen/novatek-nt36523.c | 144 ++++++++++++++++++--
+ 1 file changed, 136 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/input/touchscreen/novatek-nt36523.c b/drivers/input/touchscreen/novatek-nt36523.c
+index 5d241899e..38d7849a5 100644
+--- a/drivers/input/touchscreen/novatek-nt36523.c
++++ b/drivers/input/touchscreen/novatek-nt36523.c
+@@ -10,10 +10,15 @@
+  * switched off the controller goes to deep sleep, after the panel is on
+  * again the firmware is loaded anew, as in the vendor driver.
+  *
++ * If the device may wake the system (power/wakeup in sysfs, off by default),
++ * the controller waits for a double tap instead of going to deep sleep. The
++ * panel has to stay powered for that.
++ *
+  * Register layout and download sequence follow the GPL driver
+  * Copyright (C) 2010 - 2018 Novatek, Inc.
+  */
+ 
++#include <linux/completion.h>
+ #include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/input.h>
+@@ -23,6 +28,8 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/property.h>
+ #include <linux/spi/spi.h>
+ #include <linux/unaligned.h>
+@@ -62,6 +69,7 @@
+ #define NT36523_EVENT_BUF		0x2fe00
+ #define NT36523_EV_HOST_CMD		0x50
+ #define NT36523_CMD_DEEP_SLEEP		0x11
++#define NT36523_CMD_GESTURE		0x13
+ #define NT36523_CMD_FW_CRC		0xae
+ #define NT36523_EV_RESET_STATE		0x60
+ #define NT36523_STATE_INIT		0xa0
+@@ -69,6 +77,13 @@
+ #define NT36523_STATE_MAX		0xaf
+ #define NT36523_EV_FW_INFO		0x78
+ 
++/* First byte of a report in gesture mode, bits 7 to 3 */
++#define NT36523_GESTURE_DOUBLE_TAP	15
++#define NT36523_GESTURE_EXTENDED	30	/* type and gesture follow */
++#define NT36523_EXTENDED_GESTURE	1
++
++#define NT36523_RESUME_TIMEOUT_MS	500
++
+ struct nt36523_part {
+ 	u32 bin;
+ 	u32 sram;
+@@ -90,6 +105,9 @@ struct nt36523 {
+ 	struct drm_panel_follower follower;
+ 	struct work_struct wake_work;
+ 	bool asleep;
++	bool gesture;		/* asleep, but waits for a double tap */
++	bool irq_wake;
++	struct completion resumed;	/* the bus works */
+ };
+ 
+ static int nt36523_xfer(struct nt36523 *ts, size_t len, bool read)
+@@ -451,20 +469,73 @@ static void nt36523_report(struct nt36523 *ts, const u8 *d)
+ 	input_sync(ts->input);
+ }
+ 
++static u8 nt36523_sum(const u8 *d)
++{
++	u8 sum = 0;
++	int i;
++
++	for (i = 0; i < NT36523_POINT_LEN; i++)
++		sum += d[i];
++
++	return sum;
++}
++
++/*
++ * The panel is off. The interrupt may have woken the system, then the SPI
++ * controller works only after its own resume. Anything but a double tap is
++ * ignored, also what the chip says while the panel driver resets it.
++ */
++static void nt36523_gesture(struct nt36523 *ts)
++{
++	struct device *dev = &ts->spi->dev;
++	u8 d[NT36523_POINT_LEN], id;
++
++	if (!device_may_wakeup(dev))
++		return;
++
++	pm_wakeup_event(dev, NT36523_RESUME_TIMEOUT_MS);
++	if (!wait_for_completion_timeout(&ts->resumed,
++					 msecs_to_jiffies(NT36523_RESUME_TIMEOUT_MS))) {
++		dev_warn(dev, "gesture lost, the system did not resume\n");
++		return;
++	}
++
++	scoped_guard(mutex, &ts->lock)
++		if (nt36523_read_page(ts, 0, d, sizeof(d)))
++			return;
++	if (nt36523_sum(d))
++		return;
++
++	id = d[0] >> 3;
++	if (id == NT36523_GESTURE_EXTENDED && d[1] == NT36523_EXTENDED_GESTURE)
++		id = d[2];
++	if (id != NT36523_GESTURE_DOUBLE_TAP)
++		return;
++
++	input_report_key(ts->input, KEY_WAKEUP, 1);
++	input_sync(ts->input);
++	input_report_key(ts->input, KEY_WAKEUP, 0);
++	input_sync(ts->input);
++}
++
+ static irqreturn_t nt36523_irq(int irq, void *data)
+ {
+ 	struct nt36523 *ts = data;
+-	u8 d[NT36523_POINT_LEN], sum = 0;
++	u8 d[NT36523_POINT_LEN];
+ 	int i;
+ 
++	/* Only changes while the interrupt is disabled. */
++	if (ts->gesture) {
++		nt36523_gesture(ts);
++		return IRQ_HANDLED;
++	}
++
+ 	guard(mutex)(&ts->lock);
+ 
+ 	if (nt36523_read_page(ts, 0, d, sizeof(d)))
+ 		return IRQ_HANDLED;
+ 
+-	for (i = 0; i < NT36523_POINT_LEN; i++)
+-		sum += d[i];
+-	if (!sum) {
++	if (!nt36523_sum(d)) {
+ 		ts->bad_reports = 0;
+ 		nt36523_report(ts, d);
+ 		return IRQ_HANDLED;
+@@ -488,23 +559,37 @@ static irqreturn_t nt36523_irq(int irq, void *data)
+ static int nt36523_panel_disabling(struct drm_panel_follower *follower)
+ {
+ 	struct nt36523 *ts = container_of(follower, struct nt36523, follower);
++	bool gesture = device_may_wakeup(&ts->spi->dev);
+ 	int ret;
+ 
+-	cancel_work_sync(&ts->wake_work);
+-	if (ts->asleep)
++	/* The gesture mode needs the firmware, which the panel reset stopped. */
++	if (gesture)
++		flush_work(&ts->wake_work);
++	else
++		cancel_work_sync(&ts->wake_work);
++	if (ts->asleep) {
++		follower->keep_power = ts->gesture;
+ 		return 0;
++	}
+ 
+ 	disable_irq(ts->spi->irq);
+ 	ts->asleep = true;
+ 	scoped_guard(mutex, &ts->lock)
+ 		ret = nt36523_write_u8(ts, NT36523_EVENT_BUF + NT36523_EV_HOST_CMD,
+-				       NT36523_CMD_DEEP_SLEEP);
++				       gesture ? NT36523_CMD_GESTURE :
++						 NT36523_CMD_DEEP_SLEEP);
+ 	if (ret)
+-		dev_warn(&ts->spi->dev, "deep sleep: %d\n", ret);
++		dev_warn(&ts->spi->dev, "%s: %d\n",
++			 gesture ? "gesture mode" : "deep sleep", ret);
+ 
+ 	/* Lift all fingers. */
+ 	input_mt_sync_frame(ts->input);
+ 	input_sync(ts->input);
++
++	ts->gesture = gesture && !ret;
++	follower->keep_power = ts->gesture;
++	if (ts->gesture)
++		enable_irq(ts->spi->irq);
+ 	return 0;
+ }
+ 
+@@ -514,6 +599,11 @@ static void nt36523_wake_work(struct work_struct *work)
+ 	struct nt36523 *ts = container_of(work, struct nt36523, wake_work);
+ 	int ret;
+ 
++	if (ts->gesture) {
++		disable_irq(ts->spi->irq);
++		ts->gesture = false;
++	}
++
+ 	scoped_guard(mutex, &ts->lock) {
+ 		ret = nt36523_start(ts);
+ 		ts->bad_reports = 0;
+@@ -546,6 +636,7 @@ static void nt36523_cancel_wake(void *data)
+ 	struct nt36523 *ts = data;
+ 
+ 	cancel_work_sync(&ts->wake_work);
++	device_init_wakeup(&ts->spi->dev, false);
+ }
+ 
+ /* Find out about a missing panel before the firmware download, that is slow. */
+@@ -570,12 +661,14 @@ static int nt36523_probe(struct spi_device *spi)
+ {
+ 	struct device *dev = &spi->dev;
+ 	struct nt36523 *ts;
++	bool wakeup;
+ 	int ret;
+ 
+ 	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
+ 	if (!ts)
+ 		return -ENOMEM;
+ 	ts->spi = spi;
++	spi_set_drvdata(spi, ts);
+ 	ts->tx = devm_kzalloc(dev, NT36523_CHUNK + 1, GFP_KERNEL);
+ 	ts->rx = devm_kzalloc(dev, 256, GFP_KERNEL);
+ 	if (!ts->tx || !ts->rx)
+@@ -590,6 +683,11 @@ static int nt36523_probe(struct spi_device *spi)
+ 	ret = nt36523_check_panel(dev);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "no panel\n");
++	/* Without a panel to follow the controller never sleeps. */
++	wakeup = drm_is_panel_follower(dev) &&
++		 device_property_read_bool(dev, "wakeup-source");
++	init_completion(&ts->resumed);
++	complete_all(&ts->resumed);
+ 
+ 	spi->mode = SPI_MODE_0;
+ 	spi->bits_per_word = 8;
+@@ -614,6 +712,8 @@ static int nt36523_probe(struct spi_device *spi)
+ 	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->size_y - 1, 0, 0);
+ 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+ 	input_set_abs_params(ts->input, ABS_MT_PRESSURE, 0, NT36523_MAX_PRESSURE, 0, 0);
++	if (wakeup)
++		input_set_capability(ts->input, EV_KEY, KEY_WAKEUP);
+ 	touchscreen_parse_properties(ts->input, true, &ts->prop);
+ 	ret = input_mt_init_slots(ts->input, NT36523_MAX_FINGERS,
+ 				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+@@ -636,10 +736,37 @@ static int nt36523_probe(struct spi_device *spi)
+ 	if (ret)
+ 		return ret;
+ 	ts->follower.funcs = &nt36523_follower_funcs;
++	/* Costs power while the panel is off, so user space has to ask for it. */
++	device_set_wakeup_capable(dev, wakeup);
+ 
+ 	return devm_drm_panel_add_follower(dev, &ts->follower);
+ }
+ 
++static int nt36523_suspend(struct device *dev)
++{
++	struct nt36523 *ts = dev_get_drvdata(dev);
++
++	reinit_completion(&ts->resumed);
++	if (ts->gesture && device_may_wakeup(dev))
++		ts->irq_wake = !enable_irq_wake(ts->spi->irq);
++
++	return 0;
++}
++
++static int nt36523_resume(struct device *dev)
++{
++	struct nt36523 *ts = dev_get_drvdata(dev);
++
++	if (ts->irq_wake)
++		disable_irq_wake(ts->spi->irq);
++	ts->irq_wake = false;
++	complete_all(&ts->resumed);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(nt36523_pm_ops, nt36523_suspend, nt36523_resume);
++
+ static const struct of_device_id nt36523_of_match[] = {
+ 	{ .compatible = "novatek,nt36523-ts" },
+ 	{ }
+@@ -656,6 +783,7 @@ static struct spi_driver nt36523_driver = {
+ 	.driver = {
+ 		.name = "nt36523-ts",
+ 		.of_match_table = nt36523_of_match,
++		.pm = pm_sleep_ptr(&nt36523_pm_ops),
+ 	},
+ 	.probe = nt36523_probe,
+ 	.id_table = nt36523_spi_ids,

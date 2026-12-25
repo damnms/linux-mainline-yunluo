@@ -116,6 +116,7 @@ static int panel_init(struct kunit *test)
 	u->dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_LPM;
 
 	u->l83.dsi = u->dsi;
+	INIT_LIST_HEAD(&u->l83.panel.followers);
 	aktuell = &u->a;
 	bias_fehler = 0;
 	power_off = false;
@@ -314,6 +315,28 @@ static void ganz_aus_und_an(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, u->a.zahl, 4);
 }
 
+/* Der Touch-Chip wartet auf einen Doppeltipp: Reset und Bias bleiben, danach geht es ganz aus */
+static void touch_braucht_strom(struct kunit *test)
+{
+	struct umgebung *u = test->priv;
+	struct drm_panel_follower f = { .keep_power = true };
+	const struct soll s[] = { DCS0(0x28), DCS0(0x10) };
+
+	power_off = true;
+	u->l83.bias = EIN_REGLER;
+	u->l83.vendor = 0x36;
+	list_add(&f.list, &u->l83.panel.followers);
+	KUNIT_EXPECT_EQ(test, l83_unprepare(&u->l83.panel), 0);
+	pruefe(test, s, ARRAY_SIZE(s));
+	KUNIT_EXPECT_FALSE(test, u->l83.unpowered);
+
+	f.keep_power = false;
+	u->l83.asleep = false;
+	KUNIT_EXPECT_EQ(test, l83_unprepare(&u->l83.panel), 0);
+	KUNIT_EXPECT_TRUE(test, u->l83.unpowered);
+	list_del(&f.list);
+}
+
 /* Bias kommt nicht: kein Reset, kein Befehl, Panel bleibt aus */
 static void bias_fehlt(struct kunit *test)
 {
@@ -388,6 +411,7 @@ static void zwei_raten(struct kunit *test)
 
 static struct kunit_case panel_faelle[] = {
 	KUNIT_CASE(ganz_aus_und_an),
+	KUNIT_CASE(touch_braucht_strom),
 	KUNIT_CASE(bias_fehlt),
 	KUNIT_CASE(strom_bleibt_an),
 	KUNIT_CASE(kaltstart_wie_xiaomi),

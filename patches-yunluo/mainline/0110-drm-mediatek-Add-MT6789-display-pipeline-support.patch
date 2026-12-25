@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:24:50 +0700
-Subject: [PATCH 110/179] drm/mediatek: Add MT6789 display pipeline support
+Subject: [PATCH 110/181] drm/mediatek: Add MT6789 display pipeline support
 
 Add the display path of MT6789 to mtk_drm_drv: OVL0, RDMA0, COLOR0, CCORR0,
 AAL0, GAMMA0, POSTMASK0, DITHER0, DSC0 and DSI0.

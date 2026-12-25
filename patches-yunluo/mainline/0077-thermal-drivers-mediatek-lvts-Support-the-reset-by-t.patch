@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:46 +0000
-Subject: [PATCH 077/179] thermal/drivers/mediatek/lvts: Support the reset by
+Subject: [PATCH 077/181] thermal/drivers/mediatek/lvts: Support the reset by
  the hardware
 
 LVTS can reset the SoC on its own when a sensor gets too hot. That works
@@ -20,7 +20,7 @@ own. Claude Code (Anthropic) wrote these changes. Built only.]
  1 file changed, 50 insertions(+)
 
 diff --git a/drivers/thermal/mediatek/lvts_thermal.c b/drivers/thermal/mediatek/lvts_thermal.c
-index 1fb690d14..78062cdcb 100644
+index f7c4e5915..049bb05ca 100644
 --- a/drivers/thermal/mediatek/lvts_thermal.c
 +++ b/drivers/thermal/mediatek/lvts_thermal.c
 @@ -86,6 +86,12 @@

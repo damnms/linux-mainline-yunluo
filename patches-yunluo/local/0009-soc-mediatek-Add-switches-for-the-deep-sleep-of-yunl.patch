@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 00:32:17 +0100
-Subject: [PATCH 09/16] soc: mediatek: Add switches for the deep sleep of
+Subject: [PATCH 09/20] soc: mediatek: Add switches for the deep sleep of
  yunluo
 
 Not for mainline. Not all steps on the way to a deep sleep have passed on
@@ -57,7 +57,7 @@ index 996d4ec85..8152b2702 100644
  obj-$(CONFIG_MTK_REGULATOR_COUPLER) += mtk-regulator-coupler.o
  obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
 diff --git a/drivers/soc/mediatek/mtk-lpm.c b/drivers/soc/mediatek/mtk-lpm.c
-index 1ba456581..27900e002 100644
+index 30d42cbb0..1a8bc1aa2 100644
 --- a/drivers/soc/mediatek/mtk-lpm.c
 +++ b/drivers/soc/mediatek/mtk-lpm.c
 @@ -19,6 +19,7 @@

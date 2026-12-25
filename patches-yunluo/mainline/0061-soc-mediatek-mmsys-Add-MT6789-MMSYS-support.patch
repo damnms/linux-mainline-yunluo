@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:34 +0000
-Subject: [PATCH 061/179] soc: mediatek: mmsys: Add MT6789 MMSYS support
+Subject: [PATCH 061/181] soc: mediatek: mmsys: Add MT6789 MMSYS support
 
 Add MT6789 MMSYS routing table and platform data to mtk-mmsys for the
 OVL0 -> RDMA0 -> COLOR0 -> CCORR0 -> AAL0 -> GAMMA0 -> POSTMASK0 ->

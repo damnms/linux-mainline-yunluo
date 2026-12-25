@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 23:43:17 +0100
-Subject: [PATCH 097/179] dt-bindings: usb: wusb3801: Allow wakeup-source
+Subject: [PATCH 097/181] dt-bindings: usb: wusb3801: Allow wakeup-source
 
 The interrupt of the controller can wake up the system when somebody plugs
 in a cable.

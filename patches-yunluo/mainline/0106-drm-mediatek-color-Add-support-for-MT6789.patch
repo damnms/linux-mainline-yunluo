@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:24:50 +0700
-Subject: [PATCH 106/179] drm/mediatek: color: Add support for MT6789
+Subject: [PATCH 106/181] drm/mediatek: color: Add support for MT6789
 
 COLOR of MT6789 has the registers of MT8173, but starts with shadow
 registers after its power domain was off. Bypass them. Also switch the two

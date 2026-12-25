@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:37 +0000
-Subject: [PATCH 067/179] memory: mtk-smi: Add MT6789 SMI support
+Subject: [PATCH 067/181] memory: mtk-smi: Add MT6789 SMI support
 
 Add MT6789 SMI Common and LARB platform data including GALS support,
 MMU bus selection mask, and per-port outstanding request depth table.

@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:50:14 +0100
+Subject: [PATCH 135/181] dt-bindings: power: supply: bq25890: Describe the way
+ of D+ and D-
+
+The charger can find out the type of the USB port from the data lines, if
+they reach it. The USB controller needs the same lines. A switch on the
+board, one in the USB PHY, or both decide who has them. Describe both.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../bindings/power/supply/bq25890.yaml        | 47 ++++++++++++++++++-
+ 1 file changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/power/supply/bq25890.yaml b/Documentation/devicetree/bindings/power/supply/bq25890.yaml
+index 8ba5c940f..6e48546e8 100644
+--- a/Documentation/devicetree/bindings/power/supply/bq25890.yaml
++++ b/Documentation/devicetree/bindings/power/supply/bq25890.yaml
+@@ -58,8 +58,23 @@ properties:
+ 
+   input-current-limit-microamp:
+     description: |
+-      upper limit for the current drawn from VBUS, also the value set at
+-      startup of a silergy,sy6970
++      upper limit for the current drawn from VBUS. A silergy,sy6970 draws at
++      most 500 mA until it knows the type of the port.
++
++  dpdm-switch-gpios:
++    description: |
++      switch that connects D+ and D- of the USB port to the charger while
++      active, and to the USB controller otherwise
++    maxItems: 1
++
++  phys:
++    description: |
++      USB2 PHY of the port, if D+ and D- reach the charger through a switch
++      in this PHY
++    maxItems: 1
++
++  phy-names:
++    const: usb2-phy
+ 
+   ti,boost-voltage:
+     $ref: /schemas/types.yaml#/definitions/uint32
+@@ -103,6 +118,9 @@ required:
+   - ti,boost-voltage
+   - ti,boost-max-current
+ 
++dependencies:
++  phy-names: [ phys ]
++
+ unevaluatedProperties: false
+ 
+ examples:
+@@ -131,3 +149,28 @@ examples:
+         ti,thermal-regulation-threshold = <120>;
+       };
+     };
++  - |
++    #include <dt-bindings/gpio/gpio.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++    #include <dt-bindings/phy/phy.h>
++    i2c {
++      #address-cells = <1>;
++      #size-cells = <0>;
++
++      charger@6a {
++        compatible = "silergy,sy6970";
++        reg = <0x6a>;
++        interrupts-extended = <&pio 4 IRQ_TYPE_EDGE_FALLING>;
++        input-current-limit-microamp = <2000000>;
++        dpdm-switch-gpios = <&pio 107 GPIO_ACTIVE_HIGH>;
++        phys = <&u2port0 PHY_TYPE_USB2>;
++        phy-names = "usb2-phy";
++        ti,battery-regulation-voltage = <4416000>;
++        ti,charge-current = <1984000>;
++        ti,termination-current = <448000>;
++        ti,precharge-current = <256000>;
++        ti,minimum-sys-voltage = <3500000>;
++        ti,boost-voltage = <4998000>;
++        ti,boost-max-current = <1100000>;
++      };
++    };

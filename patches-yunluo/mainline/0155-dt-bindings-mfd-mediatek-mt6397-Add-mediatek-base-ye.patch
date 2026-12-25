@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:58 +0100
+Subject: [PATCH 155/181] dt-bindings: mfd: mediatek,mt6397: Add
+ mediatek,base-year to the RTC
+
+The RTC stores seven bits of the year. Linux counts them from 1900, the
+firmware and the vendor kernel of some boards from 1968. Describe the year
+such a board starts from, so that both read the same date.
+
+The generic start-year does not help: it shifts the time by an offset and
+does not change what the year register holds.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../devicetree/bindings/mfd/mediatek,mt6397.yaml         | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml
+index 055625362..5aed663bf 100644
+--- a/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml
++++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml
+@@ -84,6 +84,15 @@ properties:
+ 
+       start-year: true
+ 
++      mediatek,base-year:
++        $ref: /schemas/types.yaml#/definitions/uint32
++        description:
++          Year that the value 0 of the 7 bit year register stands for. Set it on
++          boards whose firmware shares the clock and counts from another year
++          than 1900.
++        minimum: 1900
++        maximum: 2100
++
+       nvmem-layout:
+         $ref: /schemas/nvmem/layouts/nvmem-layout.yaml
+         description:

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:46 +0000
-Subject: [PATCH 078/179] thermal/drivers/mediatek/lvts: Add MT6789 support
+Subject: [PATCH 078/181] thermal/drivers/mediatek/lvts: Add MT6789 support
 
 Add LVTS thermal controller data and OF match entry for the MediaTek
 MT6789 SoC (4 controllers, 13 sensors in filtered mode). It uses the
@@ -17,7 +17,7 @@ the other SoCs. Claude Code (Anthropic) wrote these changes. Built only.]
  1 file changed, 90 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/thermal/mediatek/lvts_thermal.c b/drivers/thermal/mediatek/lvts_thermal.c
-index 78062cdcb..ad681dea9 100644
+index 049bb05ca..ec3e4b5e1 100644
 --- a/drivers/thermal/mediatek/lvts_thermal.c
 +++ b/drivers/thermal/mediatek/lvts_thermal.c
 @@ -186,6 +186,8 @@ struct lvts_data {

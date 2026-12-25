@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:53 +0100
+Subject: [PATCH 131/181] dt-bindings: power: supply: bq25890: Add Silergy
+ SY6970
+
+The SY6970 has the register map of the BQ25890 with other defaults and its
+own chip ID. The driver must not reset it, so it is no fallback of the TI
+parts.
+
+input-current-limit-microamp limits what the charger may draw from VBUS on
+boards that do not detect the kind of the source.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ Documentation/devicetree/bindings/power/supply/bq25890.yaml | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/power/supply/bq25890.yaml b/Documentation/devicetree/bindings/power/supply/bq25890.yaml
+index 0ad302ab2..8ba5c940f 100644
+--- a/Documentation/devicetree/bindings/power/supply/bq25890.yaml
++++ b/Documentation/devicetree/bindings/power/supply/bq25890.yaml
+@@ -24,6 +24,7 @@ properties:
+               - ti,bq25895
+               - ti,bq25896
+           - const: ti,bq25890
++      - const: silergy,sy6970
+ 
+   reg:
+     maxItems: 1
+@@ -55,6 +56,11 @@ properties:
+       when battery is charging and it is below minimum system voltage,
+       the system will be regulated above minimum-sys-voltage setting (in uV)
+ 
++  input-current-limit-microamp:
++    description: |
++      upper limit for the current drawn from VBUS, also the value set at
++      startup of a silergy,sy6970
++
+   ti,boost-voltage:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description: VBUS voltage level in boost mode (in uV)

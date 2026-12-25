@@ -1,0 +1,1511 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:53 +0100
+Subject: [PATCH 128/181] media: mediatek: mt6789-vdec: Add VP9
+
+Decode VP9 profile 0 and 2 through the stateless API. The hardware reads
+the compressed header on its own. The driver loads the saved probabilities,
+reads back the updated ones and the symbol counts after the picture, and
+adapts the probabilities with v4l2-vp9.
+
+There is no public documentation of the VP9 block. The addresses and fields
+were worked out from the behaviour of the vendor decoder for the same SoC;
+no code of it was used.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): 17 of 17 clips match a software decoder bit
+by bit, scaled references included. The checks of the frame header are
+tested in QEMU with a stand-in for the hardware only.
+---
+ .../platform/mediatek/vcodec/mt6789/Kconfig   |    3 +-
+ .../platform/mediatek/vcodec/mt6789/Makefile  |    3 +-
+ .../vcodec/mt6789/mtk-vdec-mt6789-drv.c       |   16 +
+ .../vcodec/mt6789/mtk-vdec-mt6789-regs.h      |  101 ++
+ .../vcodec/mt6789/mtk-vdec-mt6789-vp9.c       | 1221 +++++++++++++++++
+ .../mediatek/vcodec/mt6789/mtk-vdec-mt6789.h  |    2 +
+ 6 files changed, 1344 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c
+
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig b/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
+index 2e102dfef..7d885dc9a 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
+@@ -11,10 +11,11 @@ config VIDEO_MEDIATEK_MT6789_VDEC
+ 	select VIDEOBUF2_DMA_SG
+ 	select V4L2_MEM2MEM_DEV
+ 	select V4L2_H264
++	select V4L2_VP9
+ 	select MFD_SYSCON
+ 	help
+ 	  V4L2 stateless M2M hardware video decoder driver for the MediaTek
+-	  MT6789 (Helio G99) VDEC block. It decodes H.264 and HEVC and
++	  MT6789 (Helio G99) VDEC block. It decodes H.264, HEVC and VP9 and
+ 	  programs the hardware registers directly, without requiring
+ 	  proprietary VPU/VCU firmware.
+ 
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/Makefile b/drivers/media/platform/mediatek/vcodec/mt6789/Makefile
+index 4274337b3..997d9f2a2 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/Makefile
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-mtk-vdec-mt6789-y := mtk-vdec-mt6789-drv.o mtk-vdec-mt6789-hevc.o
++mtk-vdec-mt6789-y := mtk-vdec-mt6789-drv.o mtk-vdec-mt6789-hevc.o \
++		     mtk-vdec-mt6789-vp9.o
+ obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VDEC) += mtk-vdec-mt6789.o
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
+index e9309e58a..970991443 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
+@@ -1302,6 +1302,7 @@ static const struct mtk_vdec_codec mtk_vdec_h264_codec = {
+ static const struct mtk_vdec_codec *const mtk_vdec_codecs[] = {
+ 	&mtk_vdec_h264_codec,
+ 	&mtk_vdec_hevc_codec,
++	&mtk_vdec_vp9_codec,
+ };
+ 
+ static int mtk_vdec_prepare_picture(struct mtk_vdec_ctx *ctx,
+@@ -1612,6 +1613,8 @@ static bool mtk_vdec_is_ten_bit(const struct v4l2_ctrl *ctrl,
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_STATELESS_HEVC_SPS:
+ 		return p.p_hevc_sps->bit_depth_luma_minus8;
++	case V4L2_CID_STATELESS_VP9_FRAME:
++		return p.p_vp9_frame->bit_depth == 10;
+ 	default:
+ 		return false;
+ 	}
+@@ -1978,6 +1981,8 @@ static int mtk_vdec_try_ctrl(struct v4l2_ctrl *ctrl)
+ 		if (!ctrl->p_new.p_hevc_sps->pic_width_in_luma_samples)
+ 			return 0;
+ 		return mtk_vdec_hevc_check_sps(ctrl->p_new.p_hevc_sps);
++	case V4L2_CID_STATELESS_VP9_FRAME:
++		return mtk_vdec_vp9_check_frame(ctrl->p_new.p_vp9_frame);
+ 	default:
+ 		return 0;
+ 	}
+@@ -2078,6 +2083,17 @@ static const struct v4l2_ctrl_config mtk_vdec_ctrls[] = {
+ 		.max = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10,
+ 		.menu_skip_mask = BIT(V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE),
+ 	},
++	{
++		.id = V4L2_CID_STATELESS_VP9_FRAME,
++		.ops = &mtk_vdec_ctrl_ops,
++	},
++	{
++		.id = V4L2_CID_MPEG_VIDEO_VP9_PROFILE,
++		.min = V4L2_MPEG_VIDEO_VP9_PROFILE_0,
++		.def = V4L2_MPEG_VIDEO_VP9_PROFILE_0,
++		.max = V4L2_MPEG_VIDEO_VP9_PROFILE_2,
++		.menu_skip_mask = BIT(V4L2_MPEG_VIDEO_VP9_PROFILE_1),
++	},
+ };
+ 
+ static int mtk_vdec_init_ctrls(struct mtk_vdec_ctx *ctx)
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-regs.h b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-regs.h
+index 29c01bb63..5472ecab9 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-regs.h
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-regs.h
+@@ -22,7 +22,9 @@
+ #define VDEC_AVCMV_BASE				0x3000
+ #define VDEC_PP_BASE				0x4000
+ #define VDEC_MISC_BASE				0x5000
++#define VDEC_BS2_BASE				0x6800	/* second bit reader, laid out like VLD */
+ #define VDEC_HEVCVLD_BASE			0x8000
++#define VDEC_VP9VLD_BASE			0x8400
+ #define VDEC_UFO_BASE				0x9800
+ 
+ /* VLD registers (offset from VDEC_VLD_BASE) */
+@@ -48,6 +50,8 @@
+ #define VLD_SCALING_ADDR_LOAD			0x200
+ #define VLD_SCALING_ADDR_COMMIT			0x100
+ #define VLD_SCALING_DATA			0x264
++#define VLD_VP9_FETCH				0x140
++#define VLD_VP9_FETCH_VAL			0x00100014
+ 
+ /* VLDTOP registers (offset from VDEC_VLDTOP_BASE) */
+ #define VLDTOP_FB_Y_ADDR			0x028
+@@ -62,7 +66,12 @@
+ #define VLDTOP_FETCH_CFG			0x09c
+ #define VLDTOP_FETCH_CFG_MASK			GENMASK(12, 0)
+ #define VLDTOP_FETCH_CFG_VAL			0x800
++#define VLDTOP_VP9_TILES			0x0b8
+ #define VLDTOP_BIT_DEPTH			0x100
++#define VLDTOP_VP9_SEG_READ			0x118
++#define VLDTOP_VP9_SEG_WRITE			0x11c
++#define VLDTOP_VP9_SEG_PREFETCH			0x124
++#define VLDTOP_VP9_WDMA				0x188
+ 
+ /* MC registers (offset from VDEC_MC_BASE) */
+ #define MC_VLD_MODE				0x024
+@@ -107,6 +116,16 @@
+ #define MC_PREF_L0_C(i)				(0xb60 + ((i) * 4))
+ #define MC_BREF_L0_C(i)				(0xbe0 + ((i) * 4))
+ #define MC_BREF_L1_C(i)				(0xc60 + ((i) * 4))
++#define MC_VP9_REF_Y(i)				(0xd28 + ((i) * 4))
++#define MC_VP9_REF_C(i)				(0xd34 + ((i) * 4))
++#define MC_VP9_REF_STEP(i)			(0xd40 + ((i) * 4))
++#define MC_VP9_REF_SIZE(i)			(0xd4c + ((i) * 4))
++#define MC_VP9_REF_SCALE_X(i)			(0xd58 + ((i) * 8))
++#define MC_VP9_REF_SCALE_Y(i)			(0xd5c + ((i) * 8))
++#define MC_VP9_REF_PITCH(i)			(0xd70 + ((i) * 4))
++#define MC_VP9_REF_MAX_BLOCK			0xd7c
++#define MC_VP9_REF_SCALED			0xd80
++#define MC_VP9_MI_SIZE				0xd88
+ 
+ /* AVCVLD registers (offset from VDEC_AVCVLD_BASE) */
+ #define AVCVLD_PEEK_BITS			0x000
+@@ -224,9 +243,84 @@
+ #define HEVCMV_L0_POC(i)			(0x338 + ((i) * 4))
+ #define HEVCMV_L1_POC(i)			(0x378 + ((i) * 4))
+ 
++/* VP9MV registers (offset from VDEC_AVCMV_BASE) */
++#define VP9MV_CUR_MV				0x20c
++#define VP9MV_LAST_MV				0x3c0
++#define VP9MV_CTRL				0x3c4
++#define VP9MV_CTRL_USE_LAST			BIT(0)
++
++/* VP9VLD registers (offset from VDEC_VP9VLD_BASE) */
++#define VP9VLD_GET_BITS(n)			((n) * 4)
++#define VP9VLD_GET_LITERAL(n)			(0x080 + ((n) * 4))
++#define VP9VLD_CTRL				0x0a4
++#define VP9VLD_HDR				0x0a8
++#define VP9VLD_HDR_INTER			BIT(0)
++#define VP9VLD_HDR_INTRA_ONLY			BIT(1)
++#define VP9VLD_HDR_LOSSLESS			BIT(2)
++#define VP9VLD_HDR_PARALLEL			BIT(3)
++#define VP9VLD_HDR_ERROR_RES			BIT(4)
++#define VP9VLD_HDR_SEG				BIT(8)
++#define VP9VLD_HDR_SEG_UPDATE_MAP		BIT(9)
++#define VP9VLD_HDR_SEG_TEMPORAL			BIT(10)
++#define VP9VLD_HDR_INTERP_SHIFT			24
++#define VP9VLD_HDR_HIGH_PREC_MV			BIT(31)
++#define VP9VLD_SEG_FEATURES			0x0ac
++#define VP9VLD_REF_MODE				0x0b0
++#define VP9VLD_TX_MODE				0x0b4
++#define VP9VLD_DEC_START			0x0b8
++#define VP9VLD_TILE_CTRL			0x0bc
++#define VP9VLD_TILE_CTRL_DRAM			0x111
++#define VP9VLD_TILES				0x0c4
++#define VP9VLD_UPDATE_PROBS			0x0c8
++#define VP9VLD_UPDATE_DONE			0x0cc
++#define VP9VLD_UPDATE_TX			BIT(0)
++#define VP9VLD_UPDATE_COEF			BIT(1)
++#define VP9VLD_UPDATE_SKIP			BIT(2)
++#define VP9VLD_UPDATE_INTER_MODE		BIT(3)
++#define VP9VLD_UPDATE_INTERP			BIT(4)
++#define VP9VLD_UPDATE_INTRA_INTER		BIT(5)
++#define VP9VLD_UPDATE_COMP_MODE			BIT(6)
++#define VP9VLD_UPDATE_SINGLE_REF		BIT(7)
++#define VP9VLD_UPDATE_COMP_REF			BIT(8)
++#define VP9VLD_UPDATE_Y_MODE			BIT(9)
++#define VP9VLD_UPDATE_PARTITION			BIT(10)
++#define VP9VLD_UPDATE_MV_INT			BIT(11)
++#define VP9VLD_UPDATE_MV_FR			BIT(12)
++#define VP9VLD_UPDATE_MV_HP			BIT(13)
++#define VP9VLD_TILE_INDEX			0x100
++#define VP9VLD_BOOL_INIT			0x110
++#define VP9VLD_BOOL_INIT_DONE			BIT(16)
++#define VP9VLD_BIT_COUNT			0x138
++#define VP9VLD_BIT_COUNT_RST			0x144
++#define VP9VLD_ERROR				0x15c
++#define VP9VLD_PROB_MAIN_ADDR			0x198
++#define VP9VLD_PROB_MAIN_DATA			0x19c
++#define VP9VLD_PROB_SIDE_ADDR			0x1a0
++#define VP9VLD_PROB_SIDE_DATA			0x1a4
++#define VP9VLD_PROB_COEF			0x10000
++#define VP9VLD_PROB_SIDE			0x10060
++#define VP9VLD_PROB_MAIN			0x10180
++#define VP9VLD_CLEAR_COUNTS			0x1a8
++#define VP9VLD_WDMA_SEL				0x1dc
++#define VP9VLD_WDMA_COUNTS			1
++#define VP9VLD_WDMA_PROBS			2
++#define VP9VLD_WDMA_ADDR			0x1e0
++#define VP9VLD_WDMA_START			0x1e8
++#define VP9VLD_WDMA_DONE			0x1ec
++#define VP9VLD_SEG_TREE_PROBS(i)		(0x1f0 + ((i) * 4))
++#define VP9VLD_SEG_PRED_PROBS			0x1f8
++
+ /* PP registers (offset from VDEC_PP_BASE) */
+ #define PP_HEVC_CTRL				0x040
+ #define PP_HEVC_CTRL_VAL			0xf011
++#define PP_VP9_LF				0x0d8
++#define PP_VP9_LF_REF_DELTAS			0x0dc
++#define PP_VP9_LF_MODE_DELTAS			0x0e0
++#define PP_VP9_LF_SEG_CTRL			0x0e4
++#define PP_VP9_LF_SEG_DATA(i)			(0x0e8 + ((i) * 4))
++#define PP_VP9_PIC_SIZE				0x0f0
++#define PP_VP9_LOSSLESS				0x9c0
++#define PP_VP9_LOSSLESS_VAL			0xe00
+ #define PP_SCALING_LOAD				0x504
+ #define PP_SCALING_EN				0x630
+ #define PP_SCALING_DC0				0x634
+@@ -250,6 +344,7 @@
+ #define MISC_CLK_CG_VAL				0x00801ff0
+ #define MISC_CODEC_SEL				0x004
+ #define MISC_CODEC_SEL_PREP			0x03
++#define MISC_CODEC_SEL_VP9			0x03
+ #define MISC_CODEC_SEL_H264			0x10
+ #define MISC_CODEC_SEL_HEVC			0x100
+ #define MISC_DMA_EN				0x028
+@@ -268,14 +363,20 @@
+ #define MISC_GATING_2_VAL			0x51e30182
+ #define MISC_GATING_1_HEVC			0x0000feff
+ #define MISC_GATING_2_HEVC			0x77e30180
++#define MISC_GATING_1_VP9			0x0000fdff
++#define MISC_GATING_2_VP9			0x71e31182
+ #define MISC_CRC_CTRL				0x0ec
+ #define MISC_IDLE_CTRL				0x0f4
+ #define MISC_BW_CFG				0x160
+ #define MISC_BW_CFG_1080P			0x0065ff10
+ #define MISC_BW_CFG_2K				0x001eff10
++#define MISC_BW_CFG_VP9_2K			0x0030ff10
+ #define MISC_GATING_3				0x178
+ #define MISC_GATING_3_VAL			0xfffffe60
+ #define MISC_GATING_3_HEVC			0xfffdfa60
++#define MISC_GATING_3_VP9			0xfffff041
++#define MISC_BW_CFG2				0x1f0
++#define MISC_BW_CFG2_VP9_2K			0x01d00fff
+ 
+ /* Working buffer sizes (matching MT6789 hardware requirements) */
+ #define MTK_VDEC_VLD_WRAP_SIZE			0x1e000
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c
+new file mode 100644
+index 000000000..aa13e83c6
+--- /dev/null
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c
+@@ -0,0 +1,1221 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6789 stateless video decoder driver, VP9 part.
++ *
++ * The hardware reads the compressed header on its own and applies the
++ * probability updates in it. It gets the saved probabilities, and after the
++ * picture it hands back the updated ones and the symbol counts, from which the
++ * driver derives the probabilities for the pictures behind it.
++ *
++ * There is no public documentation of the VP9VLD block. The register layout
++ * was worked out from the behaviour of the vendor decoder for the same SoC; the
++ * fields follow the syntax elements of the VP9 bitstream specification.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/iopoll.h>
++#include <linux/overflow.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++
++#include <media/v4l2-vp9.h>
++#include <media/videobuf2-dma-contig.h>
++
++#include "mtk-vdec-mt6789.h"
++
++#define VP9_NUM_REFS			3
++#define VP9_NUM_SEGMENTS		8
++
++/*
++ * The probabilities as the hardware writes them to memory. The two halves of
++ * its probability memory follow the coefficients, which sit in both.
++ */
++#define VP9_PROBS_SIZE			0xa00
++#define VP9_PROBS_COEF_WORDS		480
++#define VP9_PROBS_MAIN			0x780
++#define VP9_PROBS_MAIN_WORDS		128
++#define VP9_PROBS_SIDE			0x980
++#define VP9_PROBS_SIDE_WORDS		32
++
++/* The symbol counts as the hardware writes them to memory */
++#define VP9_COUNTS_SIZE			0x4000
++#define VP9_COUNTS_EOB			0x0000
++#define VP9_COUNTS_COEF			0x1000
++#define VP9_COUNTS_INTRA_INTER		0x3100
++#define VP9_COUNTS_COMP_MODE		0x3120
++#define VP9_COUNTS_COMP_REF		0x3150
++#define VP9_COUNTS_SINGLE_REF		0x3180
++#define VP9_COUNTS_INTER_MODE		0x31d0
++#define VP9_COUNTS_Y_MODE		0x3240
++#define VP9_COUNTS_UV_MODE		0x3300
++#define VP9_COUNTS_PARTITION		0x3490
++#define VP9_COUNTS_INTERP		0x3590
++#define VP9_COUNTS_TX8			0x35d0
++#define VP9_COUNTS_TX16			0x35e0
++#define VP9_COUNTS_TX32			0x3600
++#define VP9_COUNTS_SKIP			0x3620
++#define VP9_COUNTS_MV_JOINT		0x3650
++#define VP9_COUNTS_MV(comp)		(0x3660 + (comp) * 0xe0)
++#define VP9_COUNTS_MV_SIGN		0x00
++#define VP9_COUNTS_MV_CLASS0		0x08
++#define VP9_COUNTS_MV_CLASSES		0x10
++#define VP9_COUNTS_MV_BITS		0x40
++#define VP9_COUNTS_MV_CLASS0_FR		0xa0
++#define VP9_COUNTS_MV_FR		0xc0
++#define VP9_COUNTS_MV_CLASS0_HP		0xd0
++#define VP9_COUNTS_MV_HP		0xd8
++
++struct vp9_tile {
++	__le32 bits;
++	__le32 addr;
++	__le32 start_bit;
++	__le32 size;
++};
++
++#define VP9_MAX_TILE_ROWS_LOG2		2
++#define VP9_MAX_TILES			(64 << VP9_MAX_TILE_ROWS_LOG2)
++
++struct vp9_size {
++	u16 w;
++	u16 h;
++};
++
++/* What a picture leaves behind for its end and for the next one */
++struct vp9_state {
++	struct vp9_size size;
++	u32 flags;
++	u8 fctx_idx;
++	u8 tx_mode;
++	u8 interp;
++	u8 ref_mode;
++	bool valid;
++};
++
++struct mtk_vdec_vp9 {
++	struct v4l2_vp9_frame_context saved[V4L2_VP9_NUM_FRAME_CTX];
++	struct v4l2_vp9_frame_context cur_probs;
++	struct v4l2_vp9_frame_symbol_counts counts;
++	/* Counts that do not lie in memory the way the V4L2 helpers want them */
++	u32 y_mode[4][10];
++	u32 filter[4][3];
++	u32 skip[3][2];
++	u32 classes[2][11];
++	u32 bits[2][10][2];
++	u32 class0_fp[2][2][4];
++	u32 fp[2][4];
++	u32 sign[2][2];
++	u32 class0[2][2];
++	u32 class0_hp[2][2];
++	u32 hp[2][2];
++
++	struct v4l2_ctrl_vp9_frame frame;
++	struct vp9_state last;
++	struct vp9_state cur;
++	struct vp9_size sizes[VIDEO_MAX_FRAME];
++
++	/* Read for the picture before and written for the current one */
++	struct mtk_vdec_dma_buf mv;
++	struct mtk_vdec_dma_buf seg_map;
++	struct mtk_vdec_dma_buf tiles;
++	struct mtk_vdec_dma_buf probs_buf;
++	struct mtk_vdec_dma_buf counts_buf;
++};
++
++struct vp9_ref {
++	unsigned int index;
++	struct vp9_size size;
++	bool scaled;
++	u32 scale_x;
++	u32 scale_y;
++};
++
++static void __iomem *vdec_vp9vld(struct mtk_vdec_dev *vdec)
++{
++	return vdec->core + VDEC_VP9VLD_BASE;
++}
++
++static const u16 vp9_dc_quant[2][256] = {
++	{
++		4, 8, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19,
++		20, 21, 22, 23, 24, 25, 26, 26, 27, 28, 29, 30, 31, 32, 32,
++		33, 34, 35, 36, 37, 38, 38, 39, 40, 41, 42, 43, 43, 44, 45,
++		46, 47, 48, 48, 49, 50, 51, 52, 53, 53, 54, 55, 56, 57, 57,
++		58, 59, 60, 61, 62, 62, 63, 64, 65, 66, 66, 67, 68, 69, 70,
++		70, 71, 72, 73, 74, 74, 75, 76, 77, 78, 78, 79, 80, 81, 81,
++		82, 83, 84, 85, 85, 87, 88, 90, 92, 93, 95, 96, 98, 99, 101,
++		102, 104, 105, 107, 108, 110, 111, 113, 114, 116, 117, 118,
++		120, 121, 123, 125, 127, 129, 131, 134, 136, 138, 140, 142,
++		144, 146, 148, 150, 152, 154, 156, 158, 161, 164, 166, 169,
++		172, 174, 177, 180, 182, 185, 187, 190, 192, 195, 199, 202,
++		205, 208, 211, 214, 217, 220, 223, 226, 230, 233, 237, 240,
++		243, 247, 250, 253, 257, 261, 265, 269, 272, 276, 280, 284,
++		288, 292, 296, 300, 304, 309, 313, 317, 322, 326, 330, 335,
++		340, 344, 349, 354, 359, 364, 369, 374, 379, 384, 389, 395,
++		400, 406, 411, 417, 423, 429, 435, 441, 447, 454, 461, 467,
++		475, 482, 489, 497, 505, 513, 522, 530, 539, 549, 559, 569,
++		579, 590, 602, 614, 626, 640, 654, 668, 684, 700, 717, 736,
++		755, 775, 796, 819, 843, 869, 896, 925, 955, 988, 1022, 1058,
++		1098, 1139, 1184, 1232, 1282, 1336,
++	},
++	{
++		4, 9, 10, 13, 15, 17, 20, 22, 25, 28, 31, 34, 37, 40, 43, 47,
++		50, 53, 57, 60, 64, 68, 71, 75, 78, 82, 86, 90, 93, 97, 101,
++		105, 109, 113, 116, 120, 124, 128, 132, 136, 140, 143, 147,
++		151, 155, 159, 163, 166, 170, 174, 178, 182, 185, 189, 193,
++		197, 200, 204, 208, 212, 215, 219, 223, 226, 230, 233, 237,
++		241, 244, 248, 251, 255, 259, 262, 266, 269, 273, 276, 280,
++		283, 287, 290, 293, 297, 300, 304, 307, 310, 314, 317, 321,
++		324, 327, 331, 334, 337, 343, 350, 356, 362, 369, 375, 381,
++		387, 394, 400, 406, 412, 418, 424, 430, 436, 442, 448, 454,
++		460, 466, 472, 478, 484, 490, 499, 507, 516, 525, 533, 542,
++		550, 559, 567, 576, 584, 592, 601, 609, 617, 625, 634, 644,
++		655, 666, 676, 687, 698, 708, 718, 729, 739, 749, 759, 770,
++		782, 795, 807, 819, 831, 844, 856, 868, 880, 891, 906, 920,
++		933, 947, 961, 975, 988, 1001, 1015, 1030, 1045, 1061, 1076,
++		1090, 1105, 1120, 1137, 1153, 1170, 1186, 1202, 1218, 1236,
++		1253, 1271, 1288, 1306, 1323, 1342, 1361, 1379, 1398, 1416,
++		1436, 1456, 1476, 1496, 1516, 1537, 1559, 1580, 1601, 1624,
++		1647, 1670, 1692, 1717, 1741, 1766, 1791, 1817, 1844, 1871,
++		1900, 1929, 1958, 1990, 2021, 2054, 2088, 2123, 2159, 2197,
++		2236, 2276, 2319, 2363, 2410, 2458, 2508, 2561, 2616, 2675,
++		2737, 2802, 2871, 2944, 3020, 3102, 3188, 3280, 3375, 3478,
++		3586, 3702, 3823, 3953, 4089, 4236, 4394, 4559, 4737, 4929,
++		5130, 5347,
++	},
++};
++
++static const u16 vp9_ac_quant[2][256] = {
++	{
++		4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
++		23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
++		38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
++		53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
++		68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
++		83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
++		98, 99, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116,
++		118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 138, 140,
++		142, 144, 146, 148, 150, 152, 155, 158, 161, 164, 167, 170,
++		173, 176, 179, 182, 185, 188, 191, 194, 197, 200, 203, 207,
++		211, 215, 219, 223, 227, 231, 235, 239, 243, 247, 251, 255,
++		260, 265, 270, 275, 280, 285, 290, 295, 300, 305, 311, 317,
++		323, 329, 335, 341, 347, 353, 359, 366, 373, 380, 387, 394,
++		401, 408, 416, 424, 432, 440, 448, 456, 465, 474, 483, 492,
++		501, 510, 520, 530, 540, 550, 560, 571, 582, 593, 604, 615,
++		627, 639, 651, 663, 676, 689, 702, 715, 729, 743, 757, 771,
++		786, 801, 816, 832, 848, 864, 881, 898, 915, 933, 951, 969,
++		988, 1007, 1026, 1046, 1066, 1087, 1108, 1129, 1151, 1173,
++		1196, 1219, 1243, 1267, 1292, 1317, 1343, 1369, 1396, 1423,
++		1451, 1479, 1508, 1537, 1567, 1597, 1628, 1660, 1692, 1725,
++		1759, 1793, 1828,
++	},
++	{
++		4, 9, 11, 13, 16, 18, 21, 24, 27, 30, 33, 37, 40, 44, 48, 51,
++		55, 59, 63, 67, 71, 75, 79, 83, 88, 92, 96, 100, 105, 109,
++		114, 118, 122, 127, 131, 136, 140, 145, 149, 154, 158, 163,
++		168, 172, 177, 181, 186, 190, 195, 199, 204, 208, 213, 217,
++		222, 226, 231, 235, 240, 244, 249, 253, 258, 262, 267, 271,
++		275, 280, 284, 289, 293, 297, 302, 306, 311, 315, 319, 324,
++		328, 332, 337, 341, 345, 349, 354, 358, 362, 367, 371, 375,
++		379, 384, 388, 392, 396, 401, 409, 417, 425, 433, 441, 449,
++		458, 466, 474, 482, 490, 498, 506, 514, 523, 531, 539, 547,
++		555, 563, 571, 579, 588, 596, 604, 616, 628, 640, 652, 664,
++		676, 688, 700, 713, 725, 737, 749, 761, 773, 785, 797, 809,
++		825, 841, 857, 873, 889, 905, 922, 938, 954, 970, 986, 1002,
++		1018, 1038, 1058, 1078, 1098, 1118, 1138, 1158, 1178, 1198,
++		1218, 1242, 1266, 1290, 1314, 1338, 1362, 1386, 1411, 1435,
++		1463, 1491, 1519, 1547, 1575, 1603, 1631, 1663, 1695, 1727,
++		1759, 1791, 1823, 1859, 1895, 1931, 1967, 2003, 2039, 2079,
++		2119, 2159, 2199, 2239, 2283, 2327, 2371, 2415, 2459, 2507,
++		2555, 2603, 2651, 2703, 2755, 2807, 2859, 2915, 2971, 3027,
++		3083, 3143, 3203, 3263, 3327, 3391, 3455, 3523, 3591, 3659,
++		3731, 3803, 3876, 3952, 4028, 4104, 4184, 4264, 4348, 4432,
++		4516, 4604, 4692, 4784, 4876, 4972, 5068, 5168, 5268, 5372,
++		5476, 5584, 5692, 5804, 5916, 6032, 6148, 6268, 6388, 6512,
++		6640, 6768, 6900, 7036, 7172, 7312,
++	},
++};
++
++/* ---------------- Probabilities and counts ---------------- */
++
++static void vp9_copy(u8 *image, void *field, size_t len, bool load)
++{
++	if (load)
++		memcpy(field, image, len);
++	else
++		memcpy(image, field, len);
++}
++
++/* Between the memory layout of the hardware and the one of the V4L2 helpers */
++static void vp9_convert_probs(u8 *image, struct v4l2_vp9_frame_context *p,
++			      bool load)
++{
++	struct v4l2_vp9_frame_mv_context *mv = &p->mv;
++	unsigned int i, j, k, l, m;
++	u8 *b;
++
++	for (i = 0; i < 4; i++)
++		for (j = 0; j < 2; j++)
++			for (k = 0; k < 2; k++)
++				for (l = 0; l < 6; l++)
++					for (m = 0; m < (l ? 6 : 3); m++) {
++						b = image + i * 480 + j * 240 +
++						    k * 120 + l * 20 + m * 3;
++						vp9_copy(b, p->coef[i][j][k][l][m],
++							 3, load);
++					}
++
++	b = image + VP9_PROBS_MAIN;
++	for (i = 0; i < 4; i++) {
++		vp9_copy(b + i * 16, p->y_mode[i], 9, load);
++		vp9_copy(b + 0x40 + i * 16, p->interp_filter[i], 2, load);
++	}
++	vp9_copy(b + 0xa0, p->comp_mode, 5, load);
++	vp9_copy(b + 0xb0, p->comp_ref, 5, load);
++	vp9_copy(b + 0xc0, p->single_ref, 10, load);
++	vp9_copy(b + 0xd0, mv->joint, 3, load);
++	for (i = 0; i < 2; i++) {
++		vp9_copy(b + 0xe0 + i * 16, &mv->sign[i], 1, load);
++		vp9_copy(b + 0xe1 + i * 16, mv->classes[i], 10, load);
++		vp9_copy(b + 0x100 + i * 16, &mv->class0_bit[i], 1, load);
++		vp9_copy(b + 0x101 + i * 16, mv->bits[i], 10, load);
++		vp9_copy(b + 0x120 + i * 16, mv->class0_fr[i], 6, load);
++		vp9_copy(b + 0x126 + i * 16, mv->fr[i], 3, load);
++		vp9_copy(b + 0x129 + i * 16, &mv->class0_hp[i], 1, load);
++		vp9_copy(b + 0x12a + i * 16, &mv->hp[i], 1, load);
++	}
++	for (i = 0; i < 10; i++)
++		vp9_copy(b + 0x140 + i * 16, p->uv_mode[i], 9, load);
++
++	b = image + VP9_PROBS_SIDE;
++	for (i = 0; i < 16; i++)
++		vp9_copy(b + i * 4, p->partition[i], 3, load);
++	for (i = 0; i < 7; i++)
++		vp9_copy(b + 0x40 + i * 4, p->inter_mode[i], 3, load);
++	vp9_copy(b + 0x5c, p->skip, 3, load);
++	for (i = 0; i < 2; i++) {
++		vp9_copy(b + 0x60 + i * 4, p->tx8[i], 1, load);
++		vp9_copy(b + 0x68 + i * 4, p->tx16[i], 2, load);
++		vp9_copy(b + 0x70 + i * 4, p->tx32[i], 3, load);
++	}
++	vp9_copy(b + 0x78, p->is_inter, 4, load);
++}
++
++static void vp9_load_probs(struct mtk_vdec_dev *vdec, struct mtk_vdec_vp9 *vp9,
++			   struct v4l2_vp9_frame_context *probs)
++{
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	u8 *image = vp9->probs_buf.va;
++	unsigned int i;
++
++	memset(image, 0, VP9_PROBS_SIZE);
++	vp9_convert_probs(image, probs, false);
++
++	writel(VP9VLD_PROB_COEF, vp9vld + VP9VLD_PROB_MAIN_ADDR);
++	writel(VP9VLD_PROB_COEF, vp9vld + VP9VLD_PROB_SIDE_ADDR);
++	for (i = 0; i < VP9_PROBS_COEF_WORDS; i++)
++		writel(get_unaligned_le32(image + i * 4), vp9vld +
++		       (i % 5 < 4 ? VP9VLD_PROB_MAIN_DATA : VP9VLD_PROB_SIDE_DATA));
++
++	writel(VP9VLD_PROB_MAIN, vp9vld + VP9VLD_PROB_MAIN_ADDR);
++	for (i = 0; i < VP9_PROBS_MAIN_WORDS; i++)
++		writel(get_unaligned_le32(image + VP9_PROBS_MAIN + i * 4),
++		       vp9vld + VP9VLD_PROB_MAIN_DATA);
++
++	writel(VP9VLD_PROB_SIDE, vp9vld + VP9VLD_PROB_SIDE_ADDR);
++	for (i = 0; i < VP9_PROBS_SIDE_WORDS; i++)
++		writel(get_unaligned_le32(image + VP9_PROBS_SIDE + i * 4),
++		       vp9vld + VP9VLD_PROB_SIDE_DATA);
++}
++
++/* Let the hardware write one of its tables to memory */
++static int vp9_dump_table(struct mtk_vdec_dev *vdec, u32 table,
++			  struct mtk_vdec_dma_buf *buf)
++{
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	u32 val;
++
++	writel(0, vdec_vldtop(vdec) + VLDTOP_VP9_WDMA);
++	writel(table, vp9vld + VP9VLD_WDMA_SEL);
++	writel(mtk_vdec_iova32(buf->dma), vp9vld + VP9VLD_WDMA_ADDR);
++	writel(table, vp9vld + VP9VLD_WDMA_START);
++	return readl_poll_timeout(vp9vld + VP9VLD_WDMA_DONE, val, val & BIT(0),
++				  MTK_VDEC_POLL_US, MTK_VDEC_POLL_TIMEOUT_US);
++}
++
++static void vp9_map_coef_counts(struct mtk_vdec_vp9 *vp9)
++{
++	u32 *eob = vp9->counts_buf.va + VP9_COUNTS_EOB;
++	u32 *coef = vp9->counts_buf.va + VP9_COUNTS_COEF;
++	unsigned int i, j, k, l, m;
++
++	for (i = 0; i < 4; i++)
++		for (j = 0; j < 2; j++)
++			for (k = 0; k < 2; k++) {
++				for (l = 0; l < 6; l++) {
++					for (m = 0; m < (l ? 6 : 3); m++) {
++						vp9->counts.coeff[i][j][k][l][m] =
++							(u32 (*)[3])coef;
++						vp9->counts.eob[i][j][k][l][m][0] =
++							eob++;
++						vp9->counts.eob[i][j][k][l][m][1] =
++							coef + 3;
++						coef += 4;
++					}
++					if (!l)
++						eob++;
++				}
++				eob += 2;
++			}
++}
++
++static void vp9_map_counts(struct mtk_vdec_vp9 *vp9)
++{
++	struct v4l2_vp9_frame_symbol_counts *c = &vp9->counts;
++	void *b = vp9->counts_buf.va;
++
++	vp9_map_coef_counts(vp9);
++	c->intra_inter = b + VP9_COUNTS_INTRA_INTER;
++	c->comp = b + VP9_COUNTS_COMP_MODE;
++	c->comp_ref = b + VP9_COUNTS_COMP_REF;
++	c->single_ref = b + VP9_COUNTS_SINGLE_REF;
++	c->mv_mode = b + VP9_COUNTS_INTER_MODE;
++	c->uv_mode = b + VP9_COUNTS_UV_MODE;
++	c->partition = b + VP9_COUNTS_PARTITION;
++	c->tx8p = b + VP9_COUNTS_TX8;
++	c->tx16p = b + VP9_COUNTS_TX16;
++	c->tx32p = b + VP9_COUNTS_TX32;
++	c->mv_joint = b + VP9_COUNTS_MV_JOINT;
++
++	c->y_mode = &vp9->y_mode;
++	c->filter = &vp9->filter;
++	c->skip = &vp9->skip;
++	c->sign = &vp9->sign;
++	c->classes = &vp9->classes;
++	c->class0 = &vp9->class0;
++	c->bits = &vp9->bits;
++	c->class0_fp = &vp9->class0_fp;
++	c->fp = &vp9->fp;
++	c->class0_hp = &vp9->class0_hp;
++	c->hp = &vp9->hp;
++}
++
++static void vp9_gather_counts(struct mtk_vdec_vp9 *vp9)
++{
++	const void *b = vp9->counts_buf.va;
++	unsigned int i;
++
++	for (i = 0; i < 4; i++) {
++		memcpy(vp9->y_mode[i], b + VP9_COUNTS_Y_MODE + i * 0x30,
++		       sizeof(vp9->y_mode[i]));
++		memcpy(vp9->filter[i], b + VP9_COUNTS_INTERP + i * 0x10,
++		       sizeof(vp9->filter[i]));
++	}
++	for (i = 0; i < 3; i++)
++		memcpy(vp9->skip[i], b + VP9_COUNTS_SKIP + i * 0x10,
++		       sizeof(vp9->skip[i]));
++	for (i = 0; i < 2; i++) {
++		const void *mv = b + VP9_COUNTS_MV(i);
++
++		memcpy(vp9->sign[i], mv + VP9_COUNTS_MV_SIGN,
++		       sizeof(vp9->sign[i]));
++		memcpy(vp9->class0[i], mv + VP9_COUNTS_MV_CLASS0,
++		       sizeof(vp9->class0[i]));
++		memcpy(vp9->classes[i], mv + VP9_COUNTS_MV_CLASSES,
++		       sizeof(vp9->classes[i]));
++		memcpy(vp9->bits[i], mv + VP9_COUNTS_MV_BITS,
++		       sizeof(vp9->bits[i]));
++		memcpy(vp9->class0_fp[i], mv + VP9_COUNTS_MV_CLASS0_FR,
++		       sizeof(vp9->class0_fp[i]));
++		memcpy(vp9->fp[i], mv + VP9_COUNTS_MV_FR, sizeof(vp9->fp[i]));
++		memcpy(vp9->class0_hp[i], mv + VP9_COUNTS_MV_CLASS0_HP,
++		       sizeof(vp9->class0_hp[i]));
++		memcpy(vp9->hp[i], mv + VP9_COUNTS_MV_HP, sizeof(vp9->hp[i]));
++	}
++}
++
++static bool vp9_is_intra(u32 flags)
++{
++	return flags & (V4L2_VP9_FRAME_FLAG_KEY_FRAME |
++			V4L2_VP9_FRAME_FLAG_INTRA_ONLY);
++}
++
++/* Probabilities for later pictures: 8.4.2 refresh_probs() */
++static int vp9_refresh_probs(struct mtk_vdec_dev *vdec, struct mtk_vdec_vp9 *vp9)
++{
++	const struct vp9_state *cur = &vp9->cur;
++	struct v4l2_vp9_frame_context *probs = &vp9->cur_probs;
++	struct v4l2_vp9_frame_context *saved = &vp9->saved[cur->fctx_idx];
++	bool intra = vp9_is_intra(cur->flags);
++	int ret;
++
++	if (!(cur->flags & V4L2_VP9_FRAME_FLAG_REFRESH_FRAME_CTX))
++		return 0;
++
++	ret = vp9_dump_table(vdec, VP9VLD_WDMA_PROBS, &vp9->probs_buf);
++	if (ret)
++		return ret;
++	*probs = *saved;
++	vp9_convert_probs(vp9->probs_buf.va, probs, true);
++
++	if (!(cur->flags & (V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT |
++			    V4L2_VP9_FRAME_FLAG_PARALLEL_DEC_MODE))) {
++		ret = vp9_dump_table(vdec, VP9VLD_WDMA_COUNTS, &vp9->counts_buf);
++		if (ret)
++			return ret;
++
++		/*
++		 * The counts adapt the saved probabilities. What is not adapted
++		 * keeps the update out of the header; without an update both
++		 * are the same.
++		 */
++		if (intra) {
++			memcpy(probs->coef, saved->coef, sizeof(probs->coef));
++		} else {
++			*probs = *saved;
++			vp9_gather_counts(vp9);
++		}
++		v4l2_vp9_adapt_coef_probs(probs, &vp9->counts,
++					  vp9->last.valid && (vp9->last.flags &
++					  V4L2_VP9_FRAME_FLAG_KEY_FRAME), intra);
++		if (!intra)
++			v4l2_vp9_adapt_noncoef_probs(probs, &vp9->counts,
++						     cur->ref_mode, cur->interp,
++						     cur->tx_mode, cur->flags);
++	}
++
++	*saved = *probs;
++	return 0;
++}
++
++/* ---------------- Setup of a picture ---------------- */
++
++static void vp9_reset(struct mtk_vdec_dev *vdec)
++{
++	void __iomem *vld = vdec_vld(vdec);
++	void __iomem *misc = vdec_misc(vdec);
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	unsigned int dummy;
++	u32 val;
++
++	regmap_write(vdec->vdecsys, VDECSYS_CKEN_SET, 1);
++	regmap_read(vdec->vdecsys, VDECSYS_CKEN_SET, &dummy);
++	writel(0, misc + MISC_IDLE_CTRL);
++	writel(1, misc + MISC_CRC_CTRL);
++	regmap_write(vdec->vdecsys, VDECSYS_ACTIVE, 1);
++
++	writel(VLD_SW_RESET_ALL, vld + VLD_SW_RESET);
++	writel(MISC_GATING_1_VP9, misc + MISC_GATING_1);
++	writel(MISC_GATING_2_VP9, misc + MISC_GATING_2);
++	writel(MISC_GATING_3_VP9, misc + MISC_GATING_3);
++	writel(0x2, misc + MISC_SW_RESET);
++	writel(0, vld + VLD_SW_RESET);
++
++	writel(MISC_CODEC_SEL_VP9, misc + MISC_CODEC_SEL);
++	writel(1, vp9vld + VP9VLD_CTRL);
++	writel(1, vp9vld + VP9VLD_CLEAR_COUNTS);
++	readl_poll_timeout_atomic(vp9vld + VP9VLD_CLEAR_COUNTS, val,
++				  !(val & BIT(0)), 1, 1000);
++	mtk_vdec_clear_irq(vdec);
++}
++
++/* Point the bit reader at the compressed header */
++static int vp9_init_barrel_shifter(struct mtk_vdec_dev *vdec,
++				   const struct mtk_vdec_job *job, u32 offset)
++{
++	void __iomem *vld = vdec_vld(vdec);
++	void __iomem *bs2 = vdec->core + VDEC_BS2_BASE;
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	u32 start = mtk_vdec_iova32(job->bs_dma);
++	u32 pos = start + offset;
++	u32 end = start + min_t(u32, ALIGN(job->bs_used + MTK_VDEC_BS_RING_PAD, 64),
++				PAGE_ALIGN(job->bs_size));
++	unsigned int i;
++	u32 val;
++	int ret;
++
++	writel(start >> 6, vld + VLD_BS_RING_START);
++	writel(end >> 6, vld + VLD_BS_RING_END);
++	writel(start >> 6, bs2 + VLD_BS_RING_START);
++	writel(end >> 6, bs2 + VLD_BS_RING_END);
++	writel(readl(vld + VLD_DRAM_CTRL) | VLD_DRAM_CTRL_EN, vld + VLD_DRAM_CTRL);
++	writel(readl(bs2 + VLD_DRAM_CTRL) | VLD_DRAM_CTRL_EN, bs2 + VLD_DRAM_CTRL);
++
++	if (readl(vld + VLD_FETCH_STATUS) & BIT(15)) {
++		ret = readl_poll_timeout_atomic(vld + VLD_FETCH_STATUS, val,
++						val & VLD_FETCH_OK, 1, 1000);
++		if (ret)
++			return ret;
++	}
++
++	writel(pos, vld + VLD_BS_START);
++	writel(end, vld + VLD_BS_END);
++	for (i = 0; i < 5; i++)
++		writel(VLD_SW_RESET_BARREL, vld + VLD_SW_RESET);
++	writel(0, vld + VLD_SW_RESET);
++	writel(VLD_SHIFT_FETCH_INIT, vld + VLD_SHIFT_CTRL);
++	ret = readl_poll_timeout_atomic(vld + VLD_FETCH_OK_STATUS, val,
++					val & BIT(0), 1, MTK_VDEC_POLL_TIMEOUT_US);
++	if (ret)
++		return ret;
++	writel(VLD_SHIFT_FETCH_START, vld + VLD_SHIFT_CTRL);
++
++	/* The fetch starts at 16 bytes */
++	for (i = 0; i < (pos & 0xf); i++)
++		readl(vp9vld + VP9VLD_GET_BITS(8));
++
++	writel(1, vp9vld + VP9VLD_BIT_COUNT_RST);
++	writel(0, vp9vld + VP9VLD_BIT_COUNT_RST);
++	readl(vp9vld + VP9VLD_BIT_COUNT);
++	return 0;
++}
++
++static bool vp9_lossless(const struct v4l2_ctrl_vp9_frame *f)
++{
++	return !f->quant.base_q_idx && !f->quant.delta_q_y_dc &&
++	       !f->quant.delta_q_uv_dc && !f->quant.delta_q_uv_ac;
++}
++
++static u32 vp9_pack4(const s8 *v, unsigned int n)
++{
++	u32 val = 0;
++
++	while (n--)
++		val = val << 8 | (u8)v[n];
++	return val;
++}
++
++static void vp9_set_header(struct mtk_vdec_ctx *ctx,
++			   const struct v4l2_ctrl_vp9_frame *f)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	void __iomem *vldtop = vdec_vldtop(vdec);
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	void __iomem *pp = vdec_pp(vdec);
++	const struct v4l2_vp9_segmentation *seg = &f->seg;
++	u32 w = f->frame_width_minus_1 + 1, h = f->frame_height_minus_1 + 1;
++	bool key = f->flags & V4L2_VP9_FRAME_FLAG_KEY_FRAME;
++	bool intra_only = !key && (f->flags & V4L2_VP9_FRAME_FLAG_INTRA_ONLY);
++	u32 lf_mask = 0, skip = 0, ref = 0, ref_mask = 0, lf_val[2] = {};
++	unsigned int i;
++	u32 val;
++
++	writel(ctx->ten_bit ? 0x22 : 0, vldtop + VLDTOP_BIT_DEPTH);
++	writel(w | h << 16, vldtop + VLDTOP_PIC_SIZE);
++	writel((DIV_ROUND_UP(w, 64) - 1) | (DIV_ROUND_UP(h, 64) - 1) << 16,
++	       vldtop + VLDTOP_PIC_MB_SIZE);
++	writel(1, vp9vld + VP9VLD_CTRL);
++
++	/* With 8 bits a picture of intra blocks passes for a key frame */
++	val = !key && (ctx->ten_bit || !intra_only) ? VP9VLD_HDR_INTER : 0;
++	if (intra_only)
++		val |= VP9VLD_HDR_INTRA_ONLY;
++	if (vp9_lossless(f))
++		val |= VP9VLD_HDR_LOSSLESS;
++	if (f->flags & (V4L2_VP9_FRAME_FLAG_PARALLEL_DEC_MODE |
++			V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT))
++		val |= VP9VLD_HDR_PARALLEL;
++	if (f->flags & V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT)
++		val |= VP9VLD_HDR_ERROR_RES;
++	if (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_ENABLED) {
++		val |= VP9VLD_HDR_SEG;
++		if (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_UPDATE_MAP)
++			val |= VP9VLD_HDR_SEG_UPDATE_MAP;
++		if (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_TEMPORAL_UPDATE)
++			val |= VP9VLD_HDR_SEG_TEMPORAL;
++	}
++	val |= f->interpolation_filter << VP9VLD_HDR_INTERP_SHIFT;
++	if (f->flags & V4L2_VP9_FRAME_FLAG_ALLOW_HIGH_PREC_MV)
++		val |= VP9VLD_HDR_HIGH_PREC_MV;
++	writel(val, vp9vld + VP9VLD_HDR);
++
++	for (i = 0; i < VP9_NUM_SEGMENTS; i++) {
++		const s16 *data = seg->feature_data[i];
++		u8 en = seg->feature_enabled[i];
++
++		if (en & BIT(V4L2_VP9_SEG_LVL_ALT_L)) {
++			lf_mask |= BIT(i);
++			lf_val[i / 4] |= (u8)data[V4L2_VP9_SEG_LVL_ALT_L] <<
++					 (i % 4 * 8);
++		}
++		if (en & BIT(V4L2_VP9_SEG_LVL_REF_FRAME)) {
++			ref_mask |= BIT(i);
++			ref |= (data[V4L2_VP9_SEG_LVL_REF_FRAME] & 3) << (i * 2);
++		}
++		if (en & BIT(V4L2_VP9_SEG_LVL_SKIP))
++			skip |= BIT(i);
++	}
++	writel(skip | ref << 8 | ref_mask << 24, vp9vld + VP9VLD_SEG_FEATURES);
++
++	val = f->lf.sharpness << 8 | f->lf.level << 16;
++	if (f->lf.flags & V4L2_VP9_LOOP_FILTER_FLAG_DELTA_ENABLED)
++		val |= 1;
++	writel(val, pp + PP_VP9_LF);
++	writel(vp9_pack4(f->lf.ref_deltas, 4), pp + PP_VP9_LF_REF_DELTAS);
++	writel(vp9_pack4(f->lf.mode_deltas, 2), pp + PP_VP9_LF_MODE_DELTAS);
++	if (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_ENABLED) {
++		if (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_ABS_OR_DELTA_UPDATE)
++			lf_mask |= BIT(8);
++		writel(lf_mask, pp + PP_VP9_LF_SEG_CTRL);
++		writel(lf_val[0], pp + PP_VP9_LF_SEG_DATA(0));
++		writel(lf_val[1], pp + PP_VP9_LF_SEG_DATA(1));
++	}
++	if (vp9_lossless(f))
++		writel(PP_VP9_LOSSLESS_VAL, pp + PP_VP9_LOSSLESS);
++}
++
++static void vp9_set_segmentation(struct mtk_vdec_dev *vdec,
++				 struct mtk_vdec_vp9 *vp9,
++				 const struct v4l2_vp9_segmentation *seg)
++{
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	void __iomem *vldtop = vdec_vldtop(vdec);
++	const u8 *tree = seg->tree_probs, *pred = seg->pred_probs;
++
++	if (!(seg->flags & V4L2_VP9_SEGMENTATION_FLAG_ENABLED))
++		return;
++
++	writel(get_unaligned_le32(tree), vp9vld + VP9VLD_SEG_TREE_PROBS(0));
++	writel(get_unaligned_le24(tree + 4), vp9vld + VP9VLD_SEG_TREE_PROBS(1));
++	writel(get_unaligned_le24(pred), vp9vld + VP9VLD_SEG_PRED_PROBS);
++	writel(mtk_vdec_iova32(vp9->seg_map.dma), vldtop + VLDTOP_VP9_SEG_READ);
++	writel(mtk_vdec_iova32(vp9->seg_map.dma), vldtop + VLDTOP_VP9_SEG_WRITE);
++}
++
++/* One bit with even probability out of the compressed header */
++static u32 vp9_read_bool(struct mtk_vdec_dev *vdec)
++{
++	return readl(vdec_vp9vld(vdec) + VP9VLD_GET_LITERAL(1));
++}
++
++static int vp9_update_probs(struct mtk_vdec_dev *vdec, u32 what)
++{
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	u32 val;
++
++	writel(what, vp9vld + VP9VLD_UPDATE_PROBS);
++	writel(0, vp9vld + VP9VLD_UPDATE_PROBS);
++	return readl_poll_timeout_atomic(vp9vld + VP9VLD_UPDATE_DONE, val,
++					 val & what, 1, MTK_VDEC_POLL_TIMEOUT_US);
++}
++
++static bool vp9_compound_allowed(const struct v4l2_ctrl_vp9_frame *f)
++{
++	return f->ref_frame_sign_bias && f->ref_frame_sign_bias != 0x7;
++}
++
++static int vp9_parse_compressed_header(struct mtk_vdec_ctx *ctx,
++				       const struct v4l2_ctrl_vp9_frame *f)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++	struct vp9_state *cur = &vp9->cur;
++	u32 updates[12];
++	unsigned int n = 0, i;
++	u32 val;
++	int ret;
++
++	writel(1, vp9vld + VP9VLD_BOOL_INIT);
++	ret = readl_poll_timeout_atomic(vp9vld + VP9VLD_BOOL_INIT, val,
++					val & VP9VLD_BOOL_INIT_DONE, 1,
++					MTK_VDEC_POLL_TIMEOUT_US);
++	if (ret)
++		return ret;
++
++	cur->tx_mode = V4L2_VP9_TX_MODE_ONLY_4X4;
++	if (!vp9_lossless(f)) {
++		cur->tx_mode = readl(vp9vld + VP9VLD_GET_LITERAL(2)) & 3;
++		if (cur->tx_mode == V4L2_VP9_TX_MODE_ALLOW_32X32)
++			cur->tx_mode += vp9_read_bool(vdec) & 1;
++	}
++	writel(cur->tx_mode, vp9vld + VP9VLD_TX_MODE);
++
++	cur->interp = f->interpolation_filter;
++	cur->ref_mode = V4L2_VP9_REFERENCE_MODE_SINGLE_REFERENCE;
++
++	if (cur->tx_mode == V4L2_VP9_TX_MODE_SELECT)
++		updates[n++] = VP9VLD_UPDATE_TX;
++	updates[n++] = VP9VLD_UPDATE_COEF;
++	updates[n++] = VP9VLD_UPDATE_SKIP;
++	if (!vp9_is_intra(f->flags)) {
++		updates[n++] = VP9VLD_UPDATE_INTER_MODE;
++		if (f->interpolation_filter == V4L2_VP9_INTERP_FILTER_SWITCHABLE)
++			updates[n++] = VP9VLD_UPDATE_INTERP;
++		updates[n++] = VP9VLD_UPDATE_INTRA_INTER;
++	}
++	for (i = 0; i < n; i++) {
++		ret = vp9_update_probs(vdec, updates[i]);
++		if (ret)
++			return ret;
++	}
++	if (vp9_is_intra(f->flags))
++		return 0;
++
++	if (vp9_compound_allowed(f) && (vp9_read_bool(vdec) & 1))
++		cur->ref_mode = vp9_read_bool(vdec) & 1 ?
++				V4L2_VP9_REFERENCE_MODE_SELECT :
++				V4L2_VP9_REFERENCE_MODE_COMPOUND_REFERENCE;
++
++	n = 0;
++	if (cur->ref_mode == V4L2_VP9_REFERENCE_MODE_SELECT)
++		updates[n++] = VP9VLD_UPDATE_COMP_MODE;
++	if (cur->ref_mode != V4L2_VP9_REFERENCE_MODE_COMPOUND_REFERENCE)
++		updates[n++] = VP9VLD_UPDATE_SINGLE_REF;
++	if (cur->ref_mode != V4L2_VP9_REFERENCE_MODE_SINGLE_REFERENCE)
++		updates[n++] = VP9VLD_UPDATE_COMP_REF;
++	updates[n++] = VP9VLD_UPDATE_Y_MODE;
++	updates[n++] = VP9VLD_UPDATE_PARTITION;
++	updates[n++] = VP9VLD_UPDATE_MV_INT;
++	updates[n++] = VP9VLD_UPDATE_MV_FR;
++	if (f->flags & V4L2_VP9_FRAME_FLAG_ALLOW_HIGH_PREC_MV)
++		updates[n++] = VP9VLD_UPDATE_MV_HP;
++	for (i = 0; i < n; i++) {
++		ret = vp9_update_probs(vdec, updates[i]);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static int vp9_scale(struct vp9_ref *ref, const struct vp9_size *cur)
++{
++	u32 rw = ref->size.w, rh = ref->size.h;
++
++	if (2 * cur->w < rw || 2 * cur->h < rh ||
++	    cur->w > 16 * rw || cur->h > 16 * rh)
++		return -EINVAL;
++	ref->scale_x = (rw << 14) / cur->w;
++	ref->scale_y = (rh << 14) / cur->h;
++	ref->scaled = rw != cur->w || rh != cur->h;
++	return 0;
++}
++
++/* How large a block of the reference may get */
++static u32 vp9_max_ref_block(u32 scale)
++{
++	return scale <= 1 << 14 ? 4 : 3;
++}
++
++static int vp9_set_refs(struct mtk_vdec_ctx *ctx, const struct mtk_vdec_job *job,
++			const struct v4l2_ctrl_vp9_frame *f)
++{
++	struct vb2_queue *vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++					       V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++	const u64 ts[VP9_NUM_REFS] = {
++		f->last_frame_ts, f->golden_frame_ts, f->alt_frame_ts
++	};
++	void __iomem *mc = vdec_mc(ctx->vdec);
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++	u32 pitch = ctx->cap_fmt.fmt.pix_mp.width / 16;
++	bool intra = vp9_is_intra(f->flags);
++	u32 blocks = 0, scaled = 0;
++	unsigned int i, usable = 0;
++
++	for (i = 0; i < VP9_NUM_REFS; i++) {
++		struct vp9_ref ref = { .index = job->dst_index };
++		u32 bx = 7, by = 7;
++
++		if (!intra) {
++			struct vb2_buffer *vb = vb2_find_buffer(vq, ts[i]);
++
++			/* The size may be left over from other buffers */
++			if (!vb || !vp9->sizes[vb->index].w ||
++			    vp9->sizes[vb->index].w > ctx->cap_fmt.fmt.pix_mp.width ||
++			    vp9->sizes[vb->index].h > ctx->cap_fmt.fmt.pix_mp.height)
++				return -EINVAL;
++			ref.index = vb->index;
++		}
++		ref.size = vp9->sizes[ref.index];
++
++		writel(mtk_vdec_iova32(ctx->frames[ref.index].y),
++		       mc + MC_VP9_REF_Y(i));
++		writel(mtk_vdec_iova32(ctx->frames[ref.index].c),
++		       mc + MC_VP9_REF_C(i));
++		if (intra)
++			continue;
++
++		/* A stream may keep a reference it cannot use any more */
++		if (!vp9_scale(&ref, &vp9->cur.size))
++			usable++;
++		writel(ref.size.h | ref.size.w << 16, mc + MC_VP9_REF_SIZE(i));
++		writel(pitch, mc + MC_VP9_REF_PITCH(i));
++		if (ref.scaled) {
++			writel(ref.scale_y >> 10 | ref.scale_x >> 10 << 16,
++			       mc + MC_VP9_REF_STEP(i));
++			writel(ref.scale_x, mc + MC_VP9_REF_SCALE_X(i));
++			writel(ref.scale_y, mc + MC_VP9_REF_SCALE_Y(i));
++			bx = vp9_max_ref_block(ref.scale_x);
++			by = vp9_max_ref_block(ref.scale_y);
++			scaled |= 1 << (8 - i * 4);
++		}
++		blocks |= bx << (24 - i * 4) | by << (8 - i * 4);
++	}
++	if (intra)
++		return 0;
++	if (!usable)
++		return -EINVAL;
++
++	writel(scaled, mc + MC_VP9_REF_SCALED);
++	writel(blocks, mc + MC_VP9_REF_MAX_BLOCK);
++	return 0;
++}
++
++static u8 vp9_qindex(const struct v4l2_ctrl_vp9_frame *f, unsigned int segment)
++{
++	const struct v4l2_vp9_segmentation *seg = &f->seg;
++	int q = f->quant.base_q_idx;
++
++	if (v4l2_vp9_seg_feat_enabled(seg->feature_enabled,
++				      V4L2_VP9_SEG_LVL_ALT_Q, segment) &&
++	    (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_ENABLED)) {
++		int data = seg->feature_data[segment][V4L2_VP9_SEG_LVL_ALT_Q];
++
++		if (seg->flags & V4L2_VP9_SEGMENTATION_FLAG_ABS_OR_DELTA_UPDATE)
++			q = data;
++		else
++			q += data;
++	}
++	return clamp(q, 0, 255);
++}
++
++static void vp9_set_quant(struct mtk_vdec_ctx *ctx,
++			  const struct v4l2_ctrl_vp9_frame *f)
++{
++	void __iomem *vld = vdec_vld(ctx->vdec);
++	void __iomem *pp = vdec_pp(ctx->vdec);
++	const u16 *dc = vp9_dc_quant[ctx->ten_bit];
++	const u16 *ac = vp9_ac_quant[ctx->ten_bit];
++	unsigned int i;
++
++	writel(1, pp + PP_SCALING_LOAD);
++	for (i = 0; i < VP9_NUM_SEGMENTS; i++) {
++		int q = vp9_qindex(f, i);
++
++		writel(i * 2, vld + VLD_SCALING_ADDR);
++		writel(dc[clamp(q + f->quant.delta_q_y_dc, 0, 255)] |
++		       ac[q] << 16, vld + VLD_SCALING_DATA);
++		writel(i * 2 + 1, vld + VLD_SCALING_ADDR);
++		writel(dc[clamp(q + f->quant.delta_q_uv_dc, 0, 255)] |
++		       ac[clamp(q + f->quant.delta_q_uv_ac, 0, 255)] << 16,
++		       vld + VLD_SCALING_DATA);
++	}
++	writel(0, pp + PP_SCALING_LOAD);
++}
++
++/* The motion vectors of the picture before serve as predictions */
++static bool vp9_use_last_mvs(const struct mtk_vdec_vp9 *vp9)
++{
++	const struct vp9_state *cur = &vp9->cur, *last = &vp9->last;
++
++	return last->valid &&
++	       !(cur->flags & V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT) &&
++	       !(last->flags & V4L2_VP9_FRAME_FLAG_INTRA_ONLY) &&
++	       (last->flags & V4L2_VP9_FRAME_FLAG_SHOW_FRAME) &&
++	       cur->size.w == last->size.w && cur->size.h == last->size.h;
++}
++
++static int vp9_set_picture(struct mtk_vdec_ctx *ctx,
++			   const struct mtk_vdec_job *job,
++			   const struct v4l2_ctrl_vp9_frame *f)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++	void __iomem *mc = vdec_mc(vdec);
++	void __iomem *pp = vdec_pp(vdec);
++	void __iomem *mv = vdec_avcmv(vdec);
++	u32 w = vp9->cur.size.w, h = vp9->cur.size.h;
++	u32 bias = f->ref_frame_sign_bias & 0x7;
++	u32 mv_addr = mtk_vdec_iova32(vp9->mv.dma) >> 4;
++	u32 fixed, var0, var1, val;
++	int ret;
++
++	/* References as 1 = last, 2 = golden, 3 = alt; 5.9.2 of the standard */
++	if (!!(bias & V4L2_VP9_SIGN_BIAS_LAST) ==
++	    !!(bias & V4L2_VP9_SIGN_BIAS_GOLDEN)) {
++		fixed = 3;
++		var0 = 1;
++		var1 = 2;
++	} else if (!!(bias & V4L2_VP9_SIGN_BIAS_LAST) ==
++		   !!(bias & V4L2_VP9_SIGN_BIAS_ALT)) {
++		fixed = 2;
++		var0 = 1;
++		var1 = 3;
++	} else {
++		fixed = 1;
++		var0 = 2;
++		var1 = 3;
++	}
++	writel(vp9->cur.ref_mode | fixed << 8 | bias << 17 | var0 << 24 |
++	       var1 << 26, vdec_vp9vld(vdec) + VP9VLD_REF_MODE);
++
++	val = readl(mv + VP9MV_CTRL) & ~VP9MV_CTRL_USE_LAST;
++	if (vp9_use_last_mvs(vp9))
++		val |= VP9MV_CTRL_USE_LAST;
++	writel(val, mv + VP9MV_CTRL);
++	writel(mv_addr, mv + VP9MV_LAST_MV);
++	writel(mv_addr, mv + VP9MV_CUR_MV);
++
++	writel(ctx->ten_bit, mc + MC_TEN_BIT);
++	ret = vp9_set_refs(ctx, job, f);
++	if (ret)
++		return ret;
++
++	writel(DIV_ROUND_UP(h, 8) | DIV_ROUND_UP(w, 8) << 16, mc + MC_VP9_MI_SIZE);
++	writel(1, mc + MC_PP_ENABLE);
++	writel(mtk_vdec_iova32(job->dst_y) >> 9, mc + MC_PP_Y_ADDR);
++	writel(mtk_vdec_iova32(job->dst_c) >> 8, mc + MC_PP_C_ADDR);
++	writel(ctx->cap_fmt.fmt.pix_mp.width / 16, mc + MC_PP_BUF_WIDTH);
++	writel(3, mc + MC_PP_MB_MODE);
++	writel(1, mc + MC_PP_WRITE_EN);
++	writel(DIV_ROUND_UP(w, 64) * 4 - 1, mc + MC_PP_MB_X_MAX);
++	writel(DIV_ROUND_UP(h, 64) * 4 - 1, mc + MC_PP_MB_Y_MAX);
++	writel(w | h << 16, pp + PP_VP9_PIC_SIZE);
++	writel(ctx->ten_bit, pp + PP_TEN_BIT_0);
++	writel(ctx->ten_bit, pp + PP_TEN_BIT_1);
++	if (ctx->ten_bit)
++		writel(readl(pp + PP_CTRL) & ~PP_CTRL_JUMP_MODE, pp + PP_CTRL);
++	vp9_set_quant(ctx, f);
++	writel(0, mc + MC_SEPARATE_C);
++	writel(w, mc + MC_PIC_WIDTH);
++	writel(h, mc + MC_PIC_HEIGHT);
++	return 0;
++}
++
++/* Start of tile n out of 1 << log2 along an edge, in units of 8 pixels */
++static u32 vp9_tile_offset(u32 n, u32 mis, u32 log2)
++{
++	return min((n * DIV_ROUND_UP(mis, 8)) >> log2 << 3, mis);
++}
++
++static int vp9_set_tiles(struct mtk_vdec_ctx *ctx, const struct mtk_vdec_job *job,
++			 const struct v4l2_ctrl_vp9_frame *f)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	void __iomem *vp9vld = vdec_vp9vld(vdec);
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++	const u8 *bs = vb2_plane_vaddr(job->src, 0);
++	struct vp9_tile *tile = vp9->tiles.va;
++	u32 mi_w = DIV_ROUND_UP(vp9->cur.size.w, 8);
++	u32 mi_h = DIV_ROUND_UP(vp9->cur.size.h, 8);
++	u32 cols = 1 << f->tile_cols_log2, rows = 1 << f->tile_rows_log2;
++	u32 pos = f->uncompressed_header_size + f->compressed_header_size;
++	u32 row, col, used_rows = 0;
++
++	if (!bs)
++		return -EINVAL;
++
++	for (row = 0; row < rows; row++) {
++		u32 th = vp9_tile_offset(row + 1, mi_h, f->tile_rows_log2) -
++			 vp9_tile_offset(row, mi_h, f->tile_rows_log2);
++
++		for (col = 0; col < cols; col++) {
++			u32 tw = vp9_tile_offset(col + 1, mi_w, f->tile_cols_log2) -
++				 vp9_tile_offset(col, mi_w, f->tile_cols_log2);
++			u32 size, addr;
++
++			if (row == rows - 1 && col == cols - 1) {
++				size = job->bs_used - pos;
++			} else {
++				if (job->bs_used - pos < 4)
++					return -EINVAL;
++				size = get_unaligned_be32(bs + pos);
++				pos += 4;
++			}
++			if (!size || size > job->bs_used - pos)
++				return -EINVAL;
++			addr = mtk_vdec_iova32(job->bs_dma) + pos;
++			pos += size;
++
++			/* Low pictures have rows without any block */
++			if (!th || !tw)
++				continue;
++			tile->bits = cpu_to_le32(((addr & 0xf) + size) * 8);
++			tile->addr = cpu_to_le32(addr & ~0xf);
++			tile->start_bit = cpu_to_le32((addr & 0xf) * 8);
++			tile->size = cpu_to_le32((DIV_ROUND_UP(th, 8) - 1) << 6 |
++						 (DIV_ROUND_UP(tw, 8) - 1));
++			tile++;
++		}
++		if (th)
++			used_rows++;
++	}
++
++	writel((cols - 1) | (used_rows - 1) << 16, vp9vld + VP9VLD_TILES);
++	writel(0, vp9vld + VP9VLD_TILE_INDEX);
++	writel(VLD_VP9_FETCH_VAL, vdec_vld(vdec) + VLD_VP9_FETCH);
++	writel(VLD_VP9_FETCH_VAL, vdec->core + VDEC_BS2_BASE + VLD_VP9_FETCH);
++	writel(mtk_vdec_iova32(vp9->tiles.dma), vdec_vldtop(vdec) + VLDTOP_VP9_TILES);
++	writel(VP9VLD_TILE_CTRL_DRAM, vp9vld + VP9VLD_TILE_CTRL);
++	return 0;
++}
++
++int mtk_vdec_vp9_check_frame(const struct v4l2_ctrl_vp9_frame *f)
++{
++	u32 yuv420 = V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
++		     V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING;
++
++	/* The V4L2 core has looked at the number of columns, not of rows */
++	if ((f->bit_depth != 8 && f->bit_depth != 10) ||
++	    (f->flags & yuv420) != yuv420 ||
++	    f->tile_rows_log2 > VP9_MAX_TILE_ROWS_LOG2)
++		return -EINVAL;
++	return 0;
++}
++
++/* For the capture format, which may have grown since the last picture */
++static int vp9_alloc_maps(struct mtk_vdec_ctx *ctx)
++{
++	const struct v4l2_pix_format_mplane *pix_mp = &ctx->cap_fmt.fmt.pix_mp;
++	size_t sbs = DIV_ROUND_UP(pix_mp->width, 64) *
++		     DIV_ROUND_UP(pix_mp->height, 64);
++	size_t mv_size = sbs * 64 * 18 + 0x900;
++	size_t seg_size = sbs * 32 + 0x100;
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++
++	if (vp9->mv.size >= mv_size && vp9->seg_map.size >= seg_size)
++		return 0;
++
++	vp9->last.valid = false;
++	mtk_vdec_dma_free(ctx->vdec, &vp9->mv);
++	mtk_vdec_dma_free(ctx->vdec, &vp9->seg_map);
++	return mtk_vdec_dma_alloc(ctx->vdec, &vp9->mv, mv_size) ?:
++	       mtk_vdec_dma_alloc(ctx->vdec, &vp9->seg_map, seg_size);
++}
++
++static int mtk_vdec_vp9_run(struct mtk_vdec_ctx *ctx, const struct mtk_vdec_job *job)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++	struct v4l2_ctrl_vp9_frame *f = &vp9->frame;
++	void __iomem *misc = vdec_misc(vdec);
++	struct vp9_state *cur = &vp9->cur;
++	u32 val;
++	int ret;
++
++	vp9->sizes[job->dst_index] = (struct vp9_size) { };
++	ret = mtk_vdec_copy_ctrl(ctx, V4L2_CID_STATELESS_VP9_FRAME, f, sizeof(*f));
++	ret = ret ?: mtk_vdec_vp9_check_frame(f);
++	ret = ret ?: mtk_vdec_check_picture(ctx, f->frame_width_minus_1 + 1,
++					    f->frame_height_minus_1 + 1,
++					    f->bit_depth);
++	ret = ret ?: vp9_alloc_maps(ctx);
++	if (ret)
++		return ret;
++	if (!f->uncompressed_header_size || !f->compressed_header_size ||
++	    f->uncompressed_header_size + f->compressed_header_size >= job->bs_used)
++		return -EINVAL;
++
++	*cur = (struct vp9_state) {
++		.size = { f->frame_width_minus_1 + 1, f->frame_height_minus_1 + 1 },
++		.flags = f->flags,
++	};
++	vp9->sizes[job->dst_index] = cur->size;
++
++	cur->fctx_idx = v4l2_vp9_reset_frame_ctx(f, vp9->saved);
++	if (vp9_is_intra(f->flags) ||
++	    (f->flags & V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT) ||
++	    cur->size.w != vp9->last.size.w || cur->size.h != vp9->last.size.h)
++		memset(vp9->seg_map.va, 0, vp9->seg_map.size);
++
++	vp9_reset(vdec);
++	ret = vp9_init_barrel_shifter(vdec, job, f->uncompressed_header_size);
++	if (ret)
++		return ret;
++
++	vp9_set_header(ctx, f);
++	vp9_set_segmentation(vdec, vp9, &f->seg);
++	vp9_load_probs(vdec, vp9, &vp9->saved[cur->fctx_idx]);
++	ret = vp9_parse_compressed_header(ctx, f);
++	if (ret)
++		return ret;
++	ret = vp9_set_picture(ctx, job, f);
++	if (ret)
++		return ret;
++	ret = vp9_set_tiles(ctx, job, f);
++	if (ret)
++		return ret;
++
++	writel(1, vdec_vp9vld(vdec) + VP9VLD_CLEAR_COUNTS);
++	ret = readl_poll_timeout_atomic(vdec_vp9vld(vdec) + VP9VLD_CLEAR_COUNTS,
++					val, !(val & BIT(0)), 1, 1000);
++	if (ret)
++		return ret;
++	val = readl(vdec_vldtop(vdec) + VLDTOP_VP9_SEG_PREFETCH) & ~0xffff;
++	writel(val | 0x10, vdec_vldtop(vdec) + VLDTOP_VP9_SEG_PREFETCH);
++
++	if ((u32)cur->size.w * cur->size.h > 1920 * 1088) {
++		writel(MISC_BW_CFG_VP9_2K, misc + MISC_BW_CFG);
++		writel(MISC_BW_CFG2_VP9_2K, misc + MISC_BW_CFG2);
++	}
++	return 0;
++}
++
++/* The picture is there, in the interrupt thread */
++static int mtk_vdec_vp9_done(struct mtk_vdec_ctx *ctx)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++	u32 err = readl(vdec_vp9vld(vdec) + VP9VLD_ERROR);
++	int ret;
++
++	if (err)
++		dev_dbg(vdec->dev, "VP9 stream error 0x%08x\n", err);
++
++	ret = vp9_refresh_probs(vdec, vp9);
++	vp9->last = vp9->cur;
++	vp9->last.valid = true;
++	return ret ?: err ? -EIO : 0;
++}
++
++static void mtk_vdec_vp9_stop(struct mtk_vdec_ctx *ctx)
++{
++	struct mtk_vdec_vp9 *vp9 = ctx->priv;
++
++	if (!vp9)
++		return;
++	mtk_vdec_dma_free(ctx->vdec, &vp9->counts_buf);
++	mtk_vdec_dma_free(ctx->vdec, &vp9->probs_buf);
++	mtk_vdec_dma_free(ctx->vdec, &vp9->tiles);
++	mtk_vdec_dma_free(ctx->vdec, &vp9->seg_map);
++	mtk_vdec_dma_free(ctx->vdec, &vp9->mv);
++	ctx->priv = NULL;
++	kvfree(vp9);
++}
++
++static int mtk_vdec_vp9_start(struct mtk_vdec_ctx *ctx)
++{
++	struct mtk_vdec_dev *vdec = ctx->vdec;
++	struct mtk_vdec_vp9 *vp9;
++	unsigned int i;
++
++	vp9 = kvzalloc_obj(*vp9);
++	if (!vp9)
++		return -ENOMEM;
++	ctx->priv = vp9;
++
++	if (mtk_vdec_dma_alloc(vdec, &vp9->tiles,
++			       VP9_MAX_TILES * sizeof(struct vp9_tile)) ||
++	    mtk_vdec_dma_alloc(vdec, &vp9->probs_buf, VP9_PROBS_SIZE) ||
++	    mtk_vdec_dma_alloc(vdec, &vp9->counts_buf, VP9_COUNTS_SIZE)) {
++		mtk_vdec_vp9_stop(ctx);
++		return -ENOMEM;
++	}
++
++	vp9_map_counts(vp9);
++	for (i = 0; i < ARRAY_SIZE(vp9->saved); i++)
++		vp9->saved[i] = v4l2_vp9_default_probs;
++	return 0;
++}
++
++const struct mtk_vdec_codec mtk_vdec_vp9_codec = {
++	.fourcc = V4L2_PIX_FMT_VP9_FRAME,
++	.stream_ctrl = V4L2_CID_STATELESS_VP9_FRAME,
++	.align_w = 64,
++	.align_h = 64,
++	.start = mtk_vdec_vp9_start,
++	.stop = mtk_vdec_vp9_stop,
++	.run = mtk_vdec_vp9_run,
++	.done = mtk_vdec_vp9_done,
++	.vld_base = VDEC_VP9VLD_BASE,
++	.dec_start = VP9VLD_DEC_START,
++};
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
+index 9e4ee8d56..ad6c04c3a 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
+@@ -177,7 +177,9 @@ int mtk_vdec_dma_alloc(struct mtk_vdec_dev *vdec, struct mtk_vdec_dma_buf *buf,
+ void mtk_vdec_dma_free(struct mtk_vdec_dev *vdec, struct mtk_vdec_dma_buf *buf);
+ 
+ int mtk_vdec_hevc_check_sps(const struct v4l2_ctrl_hevc_sps *sps);
++int mtk_vdec_vp9_check_frame(const struct v4l2_ctrl_vp9_frame *frame);
+ 
+ extern const struct mtk_vdec_codec mtk_vdec_hevc_codec;
++extern const struct mtk_vdec_codec mtk_vdec_vp9_codec;
+ 
+ #endif /* _MTK_VDEC_MT6789_H_ */

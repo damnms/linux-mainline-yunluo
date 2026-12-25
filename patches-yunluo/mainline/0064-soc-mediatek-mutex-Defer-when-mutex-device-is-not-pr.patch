@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Tue, 24 Nov 2026 09:30:00 +0000
-Subject: [PATCH 064/179] soc: mediatek: mutex: Defer when mutex device is not
+Subject: [PATCH 064/181] soc: mediatek: mutex: Defer when mutex device is not
  probed yet
 
 mtk_mutex_get() dereferences dev_get_drvdata(dev) without checking if

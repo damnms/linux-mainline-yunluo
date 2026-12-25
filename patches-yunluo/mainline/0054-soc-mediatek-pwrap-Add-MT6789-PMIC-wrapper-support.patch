@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:32 +0000
-Subject: [PATCH 054/179] soc: mediatek: pwrap: Add MT6789 PMIC wrapper support
+Subject: [PATCH 054/181] soc: mediatek: pwrap: Add MT6789 PMIC wrapper support
 
 Add MT6789 PMIC wrapper register map and platform data to
 mtk-pmic-wrap for communicating with the MT6366/MT6358 PMIC.

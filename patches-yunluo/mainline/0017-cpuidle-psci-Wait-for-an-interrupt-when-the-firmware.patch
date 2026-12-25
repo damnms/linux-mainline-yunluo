@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:31 +0100
-Subject: [PATCH 017/179] cpuidle: psci: Wait for an interrupt when the
+Subject: [PATCH 017/181] cpuidle: psci: Wait for an interrupt when the
  firmware refuses a state
 
 PSCI firmware may refuse a suspend state for a while. The one of MT6789

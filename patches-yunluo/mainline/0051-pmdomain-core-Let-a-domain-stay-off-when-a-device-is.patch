@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:31 +0000
-Subject: [PATCH 051/179] pmdomain: core: Let a domain stay off when a device
+Subject: [PATCH 051/181] pmdomain: core: Let a domain stay off when a device
  is attached
 
 genpd_dev_pm_attach() powers the domain on. Some devices have to prepare

@@ -1,0 +1,714 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:57:28 +0100
+Subject: [PATCH 170/181] wifi: mt76: mt7615: let the MT6789 sleep
+
+Hand the registers over to the firmware while no interface is up and
+during a suspend. Only then the chip can sleep. Nothing but the register
+for the ownership may be touched meanwhile, so stop the interrupt, NAPI
+and the TX worker first. After a deep sleep the TX rings start from the
+beginning.
+
+With WoWLAN the connection survives a suspend. The firmware gets the IP
+addresses and a short list of multicast addresses, and wakes the system
+for everything which passes these filters. The commands and the time to
+wait for a quiet firmware are those of the vendor driver.
+
+Pass the multicast addresses on in normal operation as well.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
+Redmi Pad (MT8781): the connection survives a suspend of 20 seconds. Known
+problem: the module cannot be removed cleanly after a long sleep.
+---
+ .../net/wireless/mediatek/mt76/mt7615/mmio.c  |   3 +
+ .../wireless/mediatek/mt76/mt7615/mt6789.c    | 191 +++++++++++++++++-
+ .../wireless/mediatek/mt76/mt7615/mt6789.h    |  27 +++
+ .../mediatek/mt76/mt7615/mt6789_main.c        | 172 +++++++++++++++-
+ .../mediatek/mt76/mt7615/mt6789_mcu.c         |  87 ++++++++
+ .../wireless/mediatek/mt76/mt7615/mt7615.h    |   6 +
+ .../net/wireless/mediatek/mt76/mt7615/regs.h  |   3 +
+ 7 files changed, 485 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c b/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
+index 5d4d69428..ffb6e313f 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
+@@ -74,6 +74,9 @@ static irqreturn_t mt7615_irq_handler(int irq, void *dev_instance)
+ {
+ 	struct mt7615_dev *dev = dev_instance;
+ 
++	if (mt7615_is_mt6789(dev) && mt6789_irq_wake(dev))
++		return IRQ_HANDLED;
++
+ 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
+ 
+ 	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
+index 4c575adfd..6d0d5905a 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
+@@ -41,10 +41,186 @@ static void mt6789_dump(struct mt7615_dev *dev)
+ 		mt76_rr(dev, MT_RX_RING_BASE + 0x10 + 0xc));
+ }
+ 
++/* Nothing may touch the registers while they belong to the firmware */
++static void mt6789_quiesce(struct mt7615_dev *dev)
++{
++	int i;
++
++	mt76_worker_disable(&dev->mt76.tx_worker);
++	disable_irq(dev->irq);
++	tasklet_kill(&dev->mt76.irq_tasklet);
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_disable(&dev->mt76.napi[i]);
++	napi_disable(&dev->mt76.tx_napi);
++	/* The end of a poll schedules it */
++	tasklet_kill(&dev->mt76.irq_tasklet);
++}
++
++static void mt6789_unquiesce(struct mt7615_dev *dev)
++{
++	int i;
++
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_enable(&dev->mt76.napi[i]);
++	napi_enable(&dev->mt76.tx_napi);
++	mt76_worker_enable(&dev->mt76.tx_worker);
++
++	/* Their interrupts may be gone already */
++	local_bh_disable();
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_schedule(&dev->mt76.napi[i]);
++	napi_schedule(&dev->mt76.tx_napi);
++	local_bh_enable();
++
++	enable_irq(dev->irq);
++}
++
++static u32 mt6789_irq_mask(struct mt7615_dev *dev)
++{
++	return MT_INT_RX_DONE_ALL | mt7615_tx_mcu_int_mask(dev) |
++	       MT_INT_MCU_CMD;
++}
++
++static bool mt6789_dma_idle(struct mt7615_dev *dev)
++{
++	struct mt76_queue *q;
++	int i;
++
++	if (mt76_rr(dev, MT_INT_SOURCE_CSR) & mt6789_irq_mask(dev))
++		return false;
++
++	mt76_for_each_q_rx(&dev->mt76, i) {
++		q = &dev->mt76.q_rx[i];
++		if (readl(&q->regs->dma_idx) != q->tail)
++			return false;
++	}
++
++	q = dev->mphy.q_tx[0];
++	if (readl(&q->regs->dma_idx) != readl(&q->regs->cpu_idx))
++		return false;
++
++	q = dev->mt76.q_mcu[MT_MCUQ_WM];
++
++	return readl(&q->regs->dma_idx) == readl(&q->regs->cpu_idx);
++}
++
++/* In deep sleep the DMA engine forgets how far it came with the TX rings */
++static void mt6789_dma_wake(struct mt7615_dev *dev)
++{
++	struct mt76_queue *q[] = {
++		dev->mphy.q_tx[0], dev->mt76.q_mcu[MT_MCUQ_WM],
++	};
++	int i;
++
++	if (mt76_rr(dev, MT6789_HIF_DUMMY) != MT6789_HIF_DUMMY_SLEPT)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(q); i++) {
++		mt76_queue_tx_cleanup(dev, q[i], true);
++		spin_lock_bh(&q[i]->lock);
++		q[i]->head = 0;
++		q[i]->tail = 0;
++		spin_unlock_bh(&q[i]->lock);
++	}
++	mt76_wr(dev, MT6789_HIF_DUMMY, MT6789_HIF_DUMMY_AWAKE);
++}
++
++/* The firmware wants something from the host while it owns the registers */
++bool mt6789_irq_wake(struct mt7615_dev *dev)
++{
++	if (!test_bit(MT76_STATE_PM, &dev->mphy.state))
++		return false;
++
++	/* The interrupt stays active until the driver owns the registers */
++	disable_irq_nosync(dev->irq);
++	dev->woken = true;
++	if (dev->irq_wake)
++		pm_wakeup_hard_event(dev->mt76.dev);
++	wake_up(&dev->wake_wait);
++
++	return true;
++}
++
++/* Called with dev->mt76.mutex held */
++int mt6789_set_drv_own(struct mt7615_dev *dev)
++{
++	int ret = 0;
++
++	if (!test_bit(MT76_STATE_PM, &dev->mphy.state))
++		return 0;
++
++	disable_irq(dev->irq);
++	if (dev->woken) {
++		dev->woken = false;
++		enable_irq(dev->irq);
++	}
++
++	mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_DRV_OWN);
++	if (mt76_poll_msec(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_FW_OWN,
++			   0, 3000)) {
++		mt6789_dma_wake(dev);
++	} else {
++		dev_err(dev->mt76.dev, "driver own failed\n");
++		ret = -ETIMEDOUT;
++	}
++
++	clear_bit(MT76_STATE_PM, &dev->mphy.state);
++	mt6789_unquiesce(dev);
++
++	return ret;
++}
++
++/*
++ * The firmware needs some time to answer the last commands. Return true when
++ * it had the registers for 30 ms and did not want anything.
++ *
++ * Called with dev->mt76.mutex held
++ */
++bool mt6789_set_fw_own(struct mt7615_dev *dev)
++{
++	unsigned long end = jiffies + msecs_to_jiffies(300);
++
++	if (test_bit(MT76_STATE_PM, &dev->mphy.state))
++		return true;
++
++	do {
++		mt6789_quiesce(dev);
++		if (!mt6789_dma_idle(dev)) {
++			mt6789_unquiesce(dev);
++			usleep_range(5000, 6000);
++			continue;
++		}
++
++		/* A poll which got interrupted does not enable them again */
++		mt76_set_irq_mask(&dev->mt76, MT_INT_MASK_CSR, 0,
++				  mt6789_irq_mask(dev));
++		mt76_wr(dev, MT6789_HIF_DUMMY, MT6789_HIF_DUMMY_AWAKE);
++		set_bit(MT76_STATE_PM, &dev->mphy.state);
++		mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_FW_OWN);
++		enable_irq(dev->irq);
++
++		if (!wait_event_timeout(dev->wake_wait, dev->woken,
++					msecs_to_jiffies(30)))
++			return true;
++
++		if (mt6789_set_drv_own(dev))
++			break;
++		usleep_range(5000, 6000);
++	} while (time_before(jiffies, end));
++
++	dev_warn(dev->mt76.dev, "firmware does not get quiet\n");
++
++	return false;
++}
++
+ static void mt6789_dma_stop(struct mt7615_dev *dev)
+ {
+ 	int i;
+ 
++	mutex_lock(&dev->mt76.mutex);
++	mt6789_set_drv_own(dev);
++	mutex_unlock(&dev->mt76.mutex);
++
+ 	mt76_wr(dev, MT6789_IRQ_ENABLE, 0);
+ 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
+ 	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
+@@ -114,6 +290,8 @@ int mt6789_register_device(struct mt7615_dev *dev)
+ 	INIT_WORK(&dev->mcu_work, mt6789_ba_work);
+ 	INIT_DELAYED_WORK(&dev->mphy.mac_work, mt6789_mac_work);
+ 	skb_queue_head_init(&dev->ba_event_list);
++	init_waitqueue_head(&dev->wake_wait);
++	dev->irq = platform_get_irq(to_platform_device(dev->mt76.dev), 0);
+ 
+ 	/* The registers of the DMA engine need the driver as owner */
+ 	mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_DRV_OWN);
+@@ -144,6 +322,12 @@ int mt6789_register_device(struct mt7615_dev *dev)
+ 	if (ret)
+ 		goto stop;
+ 
++	/* Until somebody uses the interface */
++	mutex_lock(&dev->mt76.mutex);
++	if (!test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
++		mt6789_set_fw_own(dev);
++	mutex_unlock(&dev->mt76.mutex);
++
+ 	return 0;
+ 
+ stop:
+@@ -201,6 +385,10 @@ static int mt6789_wmac_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = devm_device_init_wakeup(dev);
++	if (ret)
++		return ret;
++
+ 	/* Until the firmware for WLAN runs, nothing else wakes up the MCU */
+ 	mtk_connsys_keep_awake(connsys, true);
+ 	ret = mt7615_mmio_probe(dev, mem_base, irq, mt7663e_reg_map, connsys);
+@@ -215,7 +403,8 @@ static void mt6789_wmac_remove(struct platform_device *pdev)
+ 
+ 	mt76_unregister_device(&dev->mt76);
+ 	mt6789_dma_stop(dev);
+-	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dev);
++	kfree(dev->multicast);
++	devm_free_irq(&pdev->dev, dev->irq, dev);
+ 	mt76_free_device(&dev->mt76);
+ }
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+index 952d92cce..1922641c3 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+@@ -12,6 +12,7 @@
+ enum {
+ 	MCU_CE_CMD_BASIC_CONFIG = 0x02,
+ 	MCU_CE_CMD_SET_KEY = 0x07,
++	MCU_CE_CMD_SET_IP_ADDRESS = 0x10,
+ 	MCU_CE_CMD_BSS_ACTIVATE = 0x11,
+ 	MCU_CE_CMD_BSS_INFO = 0x12,
+ 	MCU_CE_CMD_STA_UPDATE = 0x13,
+@@ -20,8 +21,10 @@ enum {
+ 	MCU_CE_CMD_SET_WMM = 0x1d,
+ 	MCU_CE_CMD_SET_NVRAM = 0x48,
+ 	MCU_CE_CMD_SET_POWER_LIMIT = 0x49,
++	MCU_CE_CMD_SET_SUSPEND_MODE = 0x58,
+ 	MCU_CE_CMD_SET_AP_POWER_LIMIT = 0x5b,
+ 	MCU_CE_CMD_SET_CONFIG = 0x70,
++	MCU_CE_CMD_SET_MULTICAST_LIST = 0xc1,
+ };
+ 
+ enum {
+@@ -336,6 +339,20 @@ struct mt6789_delba {
+ } __packed;
+ 
+ /* The firmware wants a number for every peer, there is one for each BSS */
++#define MT6789_RX_FILTER_UNICAST		BIT(0)
++#define MT6789_RX_FILTER_MULTICAST	BIT(1)
++#define MT6789_RX_FILTER_ALLMULTI	BIT(2)
++#define MT6789_RX_FILTER_BROADCAST	BIT(3)
++
++#define MT6789_MAX_MULTICAST		32
++
++struct mt6789_multicast_list {
++	__le32 count;
++	u8 bss_idx;
++	u8 rsv[3];
++	u8 addr[MT6789_MAX_MULTICAST][ETH_ALEN];
++} __packed;
++
+ static inline u8 mt6789_sta_idx(struct mt7615_vif *mvif)
+ {
+ 	return mvif->mt76.idx;
+@@ -345,6 +362,9 @@ extern const struct ieee80211_ops mt6789_ops;
+ extern const struct mt76_driver_ops mt6789_drv_ops;
+ 
+ int mt6789_register_device(struct mt7615_dev *dev);
++int mt6789_set_drv_own(struct mt7615_dev *dev);
++bool mt6789_set_fw_own(struct mt7615_dev *dev);
++bool mt6789_irq_wake(struct mt7615_dev *dev);
+ 
+ int mt6789_init_wiphy(struct mt76_dev *mdev);
+ void mt6789_regd_notifier(struct wiphy *wiphy,
+@@ -374,6 +394,13 @@ int mt6789_mcu_set_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+ 		      bool connected);
+ int mt6789_mcu_set_roc(struct mt7615_dev *dev, struct mt7615_vif *mvif,
+ 		       bool start, u32 duration);
++int mt6789_mcu_set_rx_filter(struct mt7615_dev *dev, bool allmulti);
++int mt6789_mcu_set_multicast_list(struct mt7615_dev *dev,
++				  struct mt6789_multicast_list *list);
++int mt6789_mcu_set_ip_address(struct mt7615_dev *dev,
++			      struct ieee80211_vif *vif, bool suspend);
++int mt6789_mcu_set_suspend_mode(struct mt7615_dev *dev,
++				struct ieee80211_vif *vif, bool suspend);
+ u16 mt6789_basic_rate(struct mt7615_dev *dev, struct ieee80211_vif *vif);
+ 
+ void mt6789_tx_status(struct mt7615_dev *dev, struct mt6789_tx_status *event);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+index c7a53b1af..372bdeb52 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+@@ -13,6 +13,14 @@
+ static int mt6789_start(struct ieee80211_hw *hw)
+ {
+ 	struct mt7615_phy *phy = mt7615_hw_phy(hw);
++	struct mt7615_dev *dev = phy->dev;
++	int ret;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	ret = mt6789_set_drv_own(dev);
++	if (ret)
++		return ret;
+ 
+ 	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
+ 
+@@ -22,11 +30,16 @@ static int mt6789_start(struct ieee80211_hw *hw)
+ static void mt6789_stop(struct ieee80211_hw *hw, bool suspend)
+ {
+ 	struct mt7615_phy *phy = mt7615_hw_phy(hw);
++	struct mt7615_dev *dev = phy->dev;
+ 
+ 	clear_bit(MT76_STATE_RUNNING, &phy->mt76->state);
+ 	cancel_delayed_work_sync(&phy->scan_work);
+ 	cancel_delayed_work_sync(&phy->mt76->mac_work);
++	cancel_work_sync(&dev->mcu_work);
+ 	mt76_tx_status_check(phy->mt76->dev, true);
++
++	guard(mutex)(&dev->mt76.mutex);
++	mt6789_set_fw_own(dev);
+ }
+ 
+ static int mt6789_wcid_alloc(struct mt7615_dev *dev)
+@@ -585,13 +598,157 @@ void mt6789_ba_work(struct work_struct *work)
+ 	}
+ }
+ 
++static u64 mt6789_prepare_multicast(struct ieee80211_hw *hw,
++				    struct netdev_hw_addr_list *mc_list)
++{
++	struct mt6789_multicast_list *list;
++	struct netdev_hw_addr *ha;
++	u32 count = 0;
++
++	if (netdev_hw_addr_list_count(mc_list) > MT6789_MAX_MULTICAST)
++		return 0;
++
++	list = kzalloc_obj(*list, GFP_ATOMIC);
++	if (!list)
++		return 0;
++
++	netdev_hw_addr_list_for_each(ha, mc_list)
++		ether_addr_copy(list->addr[count++], ha->addr);
++	list->count = cpu_to_le32(count);
++
++	return (u64)(unsigned long)list;
++}
++
+ static void mt6789_configure_filter(struct ieee80211_hw *hw,
+ 				    unsigned int changed_flags,
+ 				    unsigned int *total_flags, u64 multicast)
+ {
+-	*total_flags = 0;
++	struct mt6789_multicast_list *list = (void *)(unsigned long)multicast;
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++	bool allmulti = !list || *total_flags & FIF_ALLMULTI;
++	int i;
++
++	*total_flags &= FIF_ALLMULTI;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	if (!test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
++		goto out;
++
++	if (allmulti != dev->allmulti || !dev->multicast) {
++		dev->allmulti = allmulti;
++		mt6789_mcu_set_rx_filter(dev, allmulti);
++	}
++
++	if (!list || (dev->multicast &&
++		      !memcmp(list, dev->multicast, sizeof(*list))))
++		goto out;
++
++	/* Kept for the end of a suspend */
++	swap(list, dev->multicast);
++	for (i = 0; i < MT6789_MAX_INTERFACES; i++) {
++		if (!(dev->mt76.vif_mask & BIT_ULL(i)))
++			continue;
++
++		dev->multicast->bss_idx = i;
++		mt6789_mcu_set_multicast_list(dev, dev->multicast);
++	}
++	dev->multicast->bss_idx = 0;
++out:
++	kfree(list);
++}
++
++#ifdef CONFIG_PM
++/* The firmware wakes the host for everything which passes the filters */
++static const struct wiphy_wowlan_support mt6789_wowlan_support = {
++	.flags = WIPHY_WOWLAN_ANY | WIPHY_WOWLAN_MAGIC_PKT |
++		 WIPHY_WOWLAN_DISCONNECT,
++};
++
++static void mt6789_suspend_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	/* Router advertisements keep the IPv6 address valid */
++	struct mt6789_multicast_list list = {
++		.count = cpu_to_le32(1),
++		.bss_idx = mvif->mt76.idx,
++		.addr = { { 0x33, 0x33, 0, 0, 0, 1 } },
++	};
++	struct mt7615_dev *dev = priv;
++
++	mt6789_mcu_set_multicast_list(dev, &list);
++	mt6789_mcu_set_ip_address(dev, vif, true);
++	mt6789_mcu_set_suspend_mode(dev, vif, true);
+ }
+ 
++static void mt6789_resume_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	struct mt7615_dev *dev = priv;
++
++	if (dev->multicast) {
++		dev->multicast->bss_idx = mvif->mt76.idx;
++		mt6789_mcu_set_multicast_list(dev, dev->multicast);
++		dev->multicast->bss_idx = 0;
++	}
++	mt6789_mcu_set_ip_address(dev, vif, false);
++	mt6789_mcu_set_suspend_mode(dev, vif, false);
++}
++
++static int mt6789_suspend(struct ieee80211_hw *hw,
++			  struct cfg80211_wowlan *wowlan)
++{
++	struct mt7615_phy *phy = mt7615_hw_phy(hw);
++	struct mt7615_dev *dev = phy->dev;
++
++	cancel_delayed_work_sync(&phy->scan_work);
++	cancel_delayed_work_sync(&phy->mt76->mac_work);
++	cancel_work_sync(&dev->mcu_work);
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	set_bit(MT76_STATE_SUSPEND, &phy->mt76->state);
++	mt6789_mcu_set_rx_filter(dev, false);
++	ieee80211_iterate_active_interfaces(hw, IEEE80211_IFACE_ITER_RESUME_ALL,
++					    mt6789_suspend_iter, dev);
++
++	/* The system may sleep anyway, but not for long */
++	mt6789_set_fw_own(dev);
++	dev->irq_wake = !enable_irq_wake(dev->irq);
++	if (dev->irq_wake && READ_ONCE(dev->woken))
++		pm_wakeup_hard_event(dev->mt76.dev);
++
++	return 0;
++}
++
++static int mt6789_resume(struct ieee80211_hw *hw)
++{
++	struct mt7615_phy *phy = mt7615_hw_phy(hw);
++	struct mt7615_dev *dev = phy->dev;
++	int ret;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	if (dev->irq_wake) {
++		dev->irq_wake = false;
++		disable_irq_wake(dev->irq);
++	}
++
++	clear_bit(MT76_STATE_SUSPEND, &phy->mt76->state);
++	ret = mt6789_set_drv_own(dev);
++	if (ret)
++		return ret;
++
++	ieee80211_iterate_active_interfaces(hw, IEEE80211_IFACE_ITER_RESUME_ALL,
++					    mt6789_resume_iter, dev);
++	mt6789_mcu_set_rx_filter(dev, dev->allmulti);
++	ieee80211_queue_delayed_work(hw, &phy->mt76->mac_work,
++				     MT_TX_STATUS_SKB_TIMEOUT);
++
++	return 0;
++}
++#endif /* CONFIG_PM */
++
+ /* mac80211 wants this because the firmware controls the rate */
+ static int mt6789_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
+ 				    u32 val)
+@@ -1172,8 +1329,12 @@ void mt6789_regd_notifier(struct wiphy *wiphy,
+ 	memcpy(dev->mt76.alpha2, request->alpha2, sizeof(dev->mt76.alpha2));
+ 	dev->mt76.region = request->dfs_region;
+ 
+-	ret = mt6789_mcu_set_country(dev, request->alpha2);
++	ret = mt6789_set_drv_own(dev);
++	if (!ret)
++		ret = mt6789_mcu_set_country(dev, request->alpha2);
+ 	dev->tx_allowed = !ret;
++	if (!test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
++		mt6789_set_fw_own(dev);
+ 	if (!ret)
+ 		return;
+ 
+@@ -1209,7 +1370,7 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+ 	wiphy->max_sched_scan_reqs = 0;
+ 	wiphy->sar_capa = NULL;
+ #ifdef CONFIG_PM
+-	wiphy->wowlan = NULL;
++	wiphy->wowlan = &mt6789_wowlan_support;
+ #endif
+ 	wiphy->flags &= ~(WIPHY_FLAG_HAS_CHANNEL_SWITCH |
+ 			  WIPHY_FLAG_SUPPORTS_TDLS | WIPHY_FLAG_AP_UAPSD |
+@@ -1296,7 +1457,12 @@ const struct ieee80211_ops mt6789_ops = {
+ 	.set_key = mt6789_set_key,
+ 	.ampdu_action = mt6789_ampdu_action,
+ 	.flush = mt6789_flush,
++	.prepare_multicast = mt6789_prepare_multicast,
+ 	.configure_filter = mt6789_configure_filter,
++#ifdef CONFIG_PM
++	.suspend = mt6789_suspend,
++	.resume = mt6789_resume,
++#endif
+ 	.set_rts_threshold = mt6789_set_rts_threshold,
+ 	.hw_scan = mt6789_hw_scan,
+ 	.cancel_hw_scan = mt6789_cancel_hw_scan,
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+index 4d1e89cd4..2dbf8324a 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+@@ -6,6 +6,8 @@
+  * Copyright (C) 2016 MediaTek Inc.
+  */
+ 
++#include <linux/inetdevice.h>
++
+ #include "mt6789.h"
+ #include "mac.h"
+ #include "mcu.h"
+@@ -687,6 +689,91 @@ int mt6789_mcu_set_ps(struct mt7615_dev *dev, struct ieee80211_vif *vif)
+ 				 &req, sizeof(req), false);
+ }
+ 
++int mt6789_mcu_set_rx_filter(struct mt7615_dev *dev, bool allmulti)
++{
++	struct {
++		__le32 filter;
++		u8 rsv[64];
++	} __packed req = {
++		.filter = cpu_to_le32(MT6789_RX_FILTER_UNICAST |
++				      MT6789_RX_FILTER_BROADCAST |
++				      (allmulti ? MT6789_RX_FILTER_ALLMULTI :
++						  MT6789_RX_FILTER_MULTICAST)),
++	};
++
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_RX_FILTER),
++				 &req, sizeof(req), false);
++}
++
++int mt6789_mcu_set_multicast_list(struct mt7615_dev *dev,
++				  struct mt6789_multicast_list *list)
++{
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_MULTICAST_LIST),
++				 list, sizeof(*list), false);
++}
++
++/* While the host sleeps, the firmware drops ARP requests for other addresses */
++int mt6789_mcu_set_ip_address(struct mt7615_dev *dev,
++			      struct ieee80211_vif *vif, bool suspend)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	struct {
++		u8 bss_idx;
++		u8 count;
++		u8 version;
++		u8 rsv;
++		struct {
++			__be32 addr;
++			__be32 mask;
++		} ip[3];
++	} __packed req = {
++		.bss_idx = mvif->mt76.idx,
++		.version = 1,
++	};
++	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
++	const struct in_ifaddr *ifa;
++	struct in_device *idev;
++
++	rcu_read_lock();
++	idev = suspend && wdev->netdev ? __in_dev_get_rcu(wdev->netdev) : NULL;
++	if (idev) {
++		in_dev_for_each_ifa_rcu(ifa, idev) {
++			if (req.count == ARRAY_SIZE(req.ip))
++				break;
++
++			req.ip[req.count].addr = ifa->ifa_local;
++			req.ip[req.count].mask = ifa->ifa_mask;
++			req.count++;
++		}
++	}
++	rcu_read_unlock();
++
++	/* An empty list still has one entry */
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_IP_ADDRESS), &req,
++				 offsetof(typeof(req), ip) +
++				 max_t(int, req.count, 1) * sizeof(req.ip[0]),
++				 false);
++}
++
++int mt6789_mcu_set_suspend_mode(struct mt7615_dev *dev,
++				struct ieee80211_vif *vif, bool suspend)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	struct {
++		u8 bss_idx;
++		u8 enable;
++		u8 mdtim;	/* wake up for every n-th DTIM beacon */
++		u8 rsv[65];
++	} __packed req = {
++		.bss_idx = mvif->mt76.idx,
++		.enable = suspend,
++		.mdtim = 3,
++	};
++
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_SUSPEND_MODE),
++				 &req, sizeof(req), false);
++}
++
+ int mt6789_mcu_set_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+ 		      bool connected)
+ {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+index 84c06e944..537bfa13f 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+@@ -307,6 +307,12 @@ struct mt7615_dev {
+ 	unsigned long roc_end;
+ 	u8 roc_token;
+ 	bool tx_allowed;
++	bool allmulti;
++	struct mt6789_multicast_list *multicast;
++	int irq;
++	bool irq_wake;
++	bool woken;
++	wait_queue_head_t wake_wait;
+ };
+ 
+ enum tx_pkt_queue_idx {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+index 74b4daf70..3cdc859d8 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+@@ -96,6 +96,9 @@ enum mt7615_reg_base {
+ #define MT6789_HIF_RST			MT_HIF(0x100)
+ #define MT6789_HIF_RST_WPDMA		BIT(4)
+ #define MT6789_HIF_RST_DMASHDL		BIT(5)
++#define MT6789_HIF_DUMMY		MT_HIF(0x0a8)
++#define MT6789_HIF_DUMMY_AWAKE		0x13
++#define MT6789_HIF_DUMMY_SLEPT		0x0f
+ #define MT6789_WPDMA_SLP_PROT		MT_HIF(0x154)
+ #define MT6789_WPDMA_SLP_PROT_EN	BIT(0)
+ #define MT6789_WPDMA_SLP_PROT_RDY	BIT(16)

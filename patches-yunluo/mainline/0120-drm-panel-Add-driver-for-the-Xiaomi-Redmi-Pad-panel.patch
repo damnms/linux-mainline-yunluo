@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:50 +0100
-Subject: [PATCH 120/179] drm/panel: Add driver for the Xiaomi Redmi Pad panel
+Subject: [PATCH 120/181] drm/panel: Add driver for the Xiaomi Redmi Pad panel
 
 The tablet comes with panels of several vendors. Support the one with
 vendor number 0x36, a Novatek NT36523 with 1200x2000 pixels and a C-PHY
@@ -27,8 +27,8 @@ the display off and on.
 ---
  drivers/gpu/drm/panel/Kconfig                 |  13 +
  drivers/gpu/drm/panel/Makefile                |   1 +
- .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 371 ++++++++++++++++++
- 3 files changed, 385 insertions(+)
+ .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 384 ++++++++++++++++++
+ 3 files changed, 398 insertions(+)
  create mode 100644 drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
 
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
@@ -69,10 +69,10 @@ index da5175909..dd6b4b42c 100644
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36672A) += panel-novatek-nt36672a.o
 diff --git a/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
 new file mode 100644
-index 000000000..dbbaba594
+index 000000000..13be4e3a2
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,384 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Panel of the Xiaomi Redmi Pad (yunluo), panel vendor 0x36: Novatek NT36523,
@@ -126,13 +126,15 @@ index 000000000..dbbaba594
 +}
 +
 +/* As the vendor does: commands from 0xb0 on as generic write, others as DCS. */
-+#define l83_seq(ctx, seq...)							\
-+	do {									\
-+		static const u8 d[] = { seq };					\
-+		if (d[0] < 0xb0)						\
-+			mipi_dsi_dcs_write_buffer_multi(ctx, d, ARRAY_SIZE(d));	\
-+		else								\
-+			mipi_dsi_generic_write_multi(ctx, d, ARRAY_SIZE(d));	\
++#define l83_seq(ctx, seq...)								\
++	do {										\
++		struct mipi_dsi_multi_context *_ctx = (ctx);				\
++		static const u8 d[] = { seq };						\
++											\
++		if (d[0] < 0xb0)							\
++			mipi_dsi_dcs_write_buffer_multi(_ctx, d, ARRAY_SIZE(d));	\
++		else									\
++			mipi_dsi_generic_write_multi(_ctx, d, ARRAY_SIZE(d));		\
 +	} while (0)
 +
 +/*
@@ -323,24 +325,35 @@ index 000000000..dbbaba594
 +}
 +
 +/* The vendor lowers the refresh rate with a longer vertical front porch only. */
-+#define L83_MODE(vfp, preferred) {					\
-+	.clock = 240768,						\
-+	.hdisplay = 1200,						\
-+	.hsync_start = 1200 + 60,					\
-+	.hsync_end = 1200 + 60 + 10,					\
-+	.htotal = 1200 + 60 + 10 + 40,					\
-+	.vdisplay = 2000,						\
-+	.vsync_start = 2000 + (vfp),					\
-+	.vsync_end = 2000 + (vfp) + 4,					\
-+	.vtotal = 2000 + (vfp) + 4 + 4,					\
-+	.width_mm = 139,						\
-+	.height_mm = 231,						\
-+	.type = DRM_MODE_TYPE_DRIVER | (preferred),			\
-+}
-+
 +static const struct drm_display_mode l83_modes[] = {
-+	L83_MODE(26, DRM_MODE_TYPE_PREFERRED),	/* 90 Hz */
-+	L83_MODE(1042, 0),			/* 60 Hz */
++	{	/* 90 Hz */
++		.clock = 240768,
++		.hdisplay = 1200,
++		.hsync_start = 1200 + 60,
++		.hsync_end = 1200 + 60 + 10,
++		.htotal = 1200 + 60 + 10 + 40,
++		.vdisplay = 2000,
++		.vsync_start = 2000 + 26,
++		.vsync_end = 2000 + 26 + 4,
++		.vtotal = 2000 + 26 + 4 + 4,
++		.width_mm = 139,
++		.height_mm = 231,
++		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++	},
++	{	/* 60 Hz */
++		.clock = 240768,
++		.hdisplay = 1200,
++		.hsync_start = 1200 + 60,
++		.hsync_end = 1200 + 60 + 10,
++		.htotal = 1200 + 60 + 10 + 40,
++		.vdisplay = 2000,
++		.vsync_start = 2000 + 1042,
++		.vsync_end = 2000 + 1042 + 4,
++		.vtotal = 2000 + 1042 + 4 + 4,
++		.width_mm = 139,
++		.height_mm = 231,
++		.type = DRM_MODE_TYPE_DRIVER,
++	},
 +};
 +
 +static int l83_get_modes(struct drm_panel *panel, struct drm_connector *connector)

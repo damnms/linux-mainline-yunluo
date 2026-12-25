@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:38 +0000
-Subject: [PATCH 056/179] spi: spi-mt65xx: Add MT6789 SPI support
+Subject: [PATCH 056/181] spi: spi-mt65xx: Add MT6789 SPI support
 
 Add mediatek,mt6789-spi support to spi-mt65xx with a dedicated
 mt6789_compat descriptor enabling SPI_CONTROLLER_MUST_RX alongside

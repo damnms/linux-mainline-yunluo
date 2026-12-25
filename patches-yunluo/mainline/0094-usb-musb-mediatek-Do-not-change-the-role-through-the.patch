@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:58:22 +0100
-Subject: [PATCH 094/179] usb: musb: mediatek: Do not change the role through
+Subject: [PATCH 094/181] usb: musb: mediatek: Do not change the role through
  the sysfs file
 
 mode_store() of the musb core holds a spinlock while it calls the glue

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 01:52:25 +0700
-Subject: [PATCH 045/179] clk: mediatek: Add MT6789 MFGCFG clock driver
+Subject: [PATCH 045/181] clk: mediatek: Add MT6789 MFGCFG clock driver
 
 Add the MediaTek MT6789 MFGCFG (0x13fbf000) clock gate driver providing
 CLK_MFGCFG_BG3D for the Mali-G57 MC2 GPU.

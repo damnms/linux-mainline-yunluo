@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 06:10:16 +0100
-Subject: [PATCH 10/16] power: supply: xiaomi-yunluo-battery: Add simulated
+Subject: [PATCH 10/20] power: supply: xiaomi-yunluo-battery: Add simulated
  temperatures
 
 For tests only, not for mainline: the module parameters test_temp and
@@ -11,11 +11,11 @@ Print the changes of the state, too.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---
- drivers/power/supply/xiaomi-yunluo-battery.c | 64 ++++++++++++++------
- 1 file changed, 46 insertions(+), 18 deletions(-)
+ drivers/power/supply/xiaomi-yunluo-battery.c | 78 +++++++++++++-------
+ 1 file changed, 53 insertions(+), 25 deletions(-)
 
 diff --git a/drivers/power/supply/xiaomi-yunluo-battery.c b/drivers/power/supply/xiaomi-yunluo-battery.c
-index f358a7ca1..0bd0a17d3 100644
+index 01e7cd651..0bd0a17d3 100644
 --- a/drivers/power/supply/xiaomi-yunluo-battery.c
 +++ b/drivers/power/supply/xiaomi-yunluo-battery.c
 @@ -108,6 +108,22 @@
@@ -96,24 +96,30 @@ index f358a7ca1..0bd0a17d3 100644
  				target = min(target, YB_WARM_CV_UV);
  
  			/* No charging with half of the limits in place */
-@@ -423,7 +444,7 @@ static int yb_check_limits(struct yb *yb)
+@@ -423,8 +444,8 @@ static int yb_check_limits(struct yb *yb)
  		if (after == before)
  			continue;
  
 -		dev_dbg(yb->dev, "charger limit %d changed from %d to %d\n",
+-			i, before, after);
 +		dev_info(yb->dev, "charger limit %d changed from %d to %d\n",
- 			 i, before, after);
++			 i, before, after);
  		ok = 0;
  	}
-@@ -612,7 +633,7 @@ static void yb_update_soc(struct yb *yb)
+ 
+@@ -612,9 +633,9 @@ static void yb_update_soc(struct yb *yb)
  		int stored = yb_stored_get(yb);
  
  		ys_start(&yb->soc, &r, stored);
 -		dev_dbg(yb->dev, "capacity %d %%, stored %d, voltage says %d to %d\n",
+-			yb->soc.shown, stored, yb->soc.lo / YS_PERCENT,
+-			yb->soc.hi / YS_PERCENT);
 +		dev_info(yb->dev, "capacity %d %%, stored %d, voltage says %d to %d\n",
- 			 yb->soc.shown, stored, yb->soc.lo / YS_PERCENT,
- 			 yb->soc.hi / YS_PERCENT);
++			 yb->soc.shown, stored, yb->soc.lo / YS_PERCENT,
++			 yb->soc.hi / YS_PERCENT);
  		shown = -1;
+ 	} else {
+ 		ys_update(&yb->soc, &r);
 @@ -649,7 +670,7 @@ static void yb_zone_store(struct yb *yb, int temp)
  /* Read everything once. Any failure makes all values invalid. */
  static int yb_measure(struct yb *yb)
@@ -175,21 +181,26 @@ index f358a7ca1..0bd0a17d3 100644
  		return YB_TOO_COLD;
  	if (!yb_allowed_ua(yb, INT_MAX))
  		return YB_BOARD_HOT;
-@@ -791,12 +819,12 @@ static int yb_evaluate(struct yb *yb)
+@@ -791,13 +819,13 @@ static int yb_evaluate(struct yb *yb)
  
  	if (reason != yb->reason) {
  		if (yb->valid)
 -			dev_dbg(yb->dev, "charging %s, reason %s, %d.%d C, %d mV, about %d %%\n",
+-				reason == YB_CHARGING ? "allowed" : "stopped",
+-				yb_reason_text[reason], yb->temp / 10,
+-				abs(yb->temp % 10), yb->volt_uv / 1000, yb->soc.shown);
 +			dev_info(yb->dev, "charging %s, reason %s, %d.%d C, %d mV, about %d %%\n",
- 				 reason == YB_CHARGING ? "allowed" : "stopped",
- 				 yb_reason_text[reason], yb->temp / 10,
- 				 abs(yb->temp % 10), yb->volt_uv / 1000, yb->soc.shown);
++				 reason == YB_CHARGING ? "allowed" : "stopped",
++				 yb_reason_text[reason], yb->temp / 10,
++				 abs(yb->temp % 10), yb->volt_uv / 1000, yb->soc.shown);
  		else
 -			dev_dbg(yb->dev, "charging stopped, reason %s\n",
+-				yb_reason_text[reason]);
 +			dev_info(yb->dev, "charging stopped, reason %s\n",
- 				 yb_reason_text[reason]);
++				 yb_reason_text[reason]);
  	}
  
+ 	/* Suspend would stop charging, so stay awake as long as it runs or is about to */
 @@ -874,11 +902,11 @@ static int yb_health(struct yb *yb)
  {
  	if (!yb->valid)

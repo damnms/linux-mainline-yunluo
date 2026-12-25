@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:25:38 +0700
-Subject: [PATCH 111/179] drm/mediatek: dsi: Add support for MT6789
+Subject: [PATCH 111/181] drm/mediatek: dsi: Add support for MT6789
 
 The DSI host of MT6789 has the registers of MT8186, but needs more care:
 

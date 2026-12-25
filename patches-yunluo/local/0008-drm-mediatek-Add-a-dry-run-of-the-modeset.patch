@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:44:02 +0100
-Subject: [PATCH 08/16] drm/mediatek: Add a dry run of the modeset
+Subject: [PATCH 08/20] drm/mediatek: Add a dry run of the modeset
 
 Not for mainline: a test aid. mediatek_drm.dry_run=1 computes and logs the
 DSI registers, refuses the modeset, and leaves the scanout of the

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:28 +0000
-Subject: [PATCH 043/179] clk: mediatek: Add MT6789 IMP I2C wrapper clock
+Subject: [PATCH 043/181] clk: mediatek: Add MT6789 IMP I2C wrapper clock
  driver
 
 Add clock gate driver for the four MediaTek MT6789 IMP I2C wrapper

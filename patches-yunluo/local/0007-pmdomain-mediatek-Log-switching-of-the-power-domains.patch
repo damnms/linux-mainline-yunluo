@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:44:01 +0100
-Subject: [PATCH 07/16] pmdomain: mediatek: Log switching of the power domains
+Subject: [PATCH 07/20] pmdomain: mediatek: Log switching of the power domains
 
 Not for mainline: a test aid, off by default. Only built with YUNLUO_TEST.
 

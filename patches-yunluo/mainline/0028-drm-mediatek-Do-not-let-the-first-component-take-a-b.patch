@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:25:38 +0700
-Subject: [PATCH 028/179] drm/mediatek: Do not let the first component take a
+Subject: [PATCH 028/181] drm/mediatek: Do not let the first component take a
  background input
 
 OVL can blend its layers with the output of the OVL before it or with a

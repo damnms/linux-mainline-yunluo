@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:46 +0100
-Subject: [PATCH 102/179] phy: mediatek: mipi-dsi: Support C-PHY on MT6789
+Subject: [PATCH 102/181] phy: mediatek: mipi-dsi: Support C-PHY on MT6789
 
 With phy-type = <PHY_TYPE_CPHY> the MIPI TX runs as C-PHY with three trios.
 The PLL setup differs from D-PHY, and there is no clock lane.

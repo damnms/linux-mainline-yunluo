@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:55 +0100
+Subject: [PATCH 144/181] ASoC: dt-bindings: mt8186-afe-pcm: Add MT6789
+
+MT6789 has the audio front end of MT8186 without some of its clocks and
+without its reset line. Add the compatible and what differs.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../bindings/sound/mt8186-afe-pcm.yaml        | 191 +++++++++++++-----
+ 1 file changed, 135 insertions(+), 56 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/sound/mt8186-afe-pcm.yaml b/Documentation/devicetree/bindings/sound/mt8186-afe-pcm.yaml
+index f5af2cf18..c6ef998b3 100644
+--- a/Documentation/devicetree/bindings/sound/mt8186-afe-pcm.yaml
++++ b/Documentation/devicetree/bindings/sound/mt8186-afe-pcm.yaml
+@@ -4,14 +4,16 @@
+ $id: http://devicetree.org/schemas/sound/mt8186-afe-pcm.yaml#
+ $schema: http://devicetree.org/meta-schemas/core.yaml#
+ 
+-title: Mediatek AFE PCM controller for mt8186
++title: Mediatek AFE PCM controller for mt8186 and mt6789
+ 
+ maintainers:
+   - Jiaxin Yu <jiaxin.yu@mediatek.com>
+ 
+ properties:
+   compatible:
+-    const: mediatek,mt8186-sound
++    enum:
++      - mediatek,mt6789-sound
++      - mediatek,mt8186-sound
+ 
+   reg:
+     maxItems: 1
+@@ -25,6 +27,9 @@ properties:
+   reset-names:
+     const: audiosys
+ 
++  power-domains:
++    maxItems: 1
++
+   memory-region:
+     description: memory region for audio DMA buffers
+     maxItems: 1
+@@ -42,72 +47,146 @@ properties:
+     description: The phandle of the mediatek topckgen controller
+ 
+   clocks:
+-    items:
+-      - description: audio infra sys clock
+-      - description: audio infra 26M clock
+-      - description: audio top mux
+-      - description: audio intbus mux
+-      - description: mainpll 136.5M clock
+-      - description: faud1 mux
+-      - description: apll1 clock
+-      - description: faud2 mux
+-      - description: apll2 clock
+-      - description: audio engen1 mux
+-      - description: apll1_d8 22.5792M clock
+-      - description: audio engen2 mux
+-      - description: apll2_d8 24.576M clock
+-      - description: i2s0 mclk mux
+-      - description: i2s1 mclk mux
+-      - description: i2s2 mclk mux
+-      - description: i2s4 mclk mux
+-      - description: tdm mclk mux
+-      - description: i2s0_mck divider
+-      - description: i2s1_mck divider
+-      - description: i2s2_mck divider
+-      - description: i2s4_mck divider
+-      - description: tdm_mck divider
+-      - description: audio hires mux
+-      - description: 26M clock
++    minItems: 22
++    maxItems: 25
+ 
+   clock-names:
+-    items:
+-      - const: aud_infra_clk
+-      - const: mtkaif_26m_clk
+-      - const: top_mux_audio
+-      - const: top_mux_audio_int
+-      - const: top_mainpll_d2_d4
+-      - const: top_mux_aud_1
+-      - const: top_apll1_ck
+-      - const: top_mux_aud_2
+-      - const: top_apll2_ck
+-      - const: top_mux_aud_eng1
+-      - const: top_apll1_d8
+-      - const: top_mux_aud_eng2
+-      - const: top_apll2_d8
+-      - const: top_i2s0_m_sel
+-      - const: top_i2s1_m_sel
+-      - const: top_i2s2_m_sel
+-      - const: top_i2s4_m_sel
+-      - const: top_tdm_m_sel
+-      - const: top_apll12_div0
+-      - const: top_apll12_div1
+-      - const: top_apll12_div2
+-      - const: top_apll12_div4
+-      - const: top_apll12_div_tdm
+-      - const: top_mux_audio_h
+-      - const: top_clk26m_clk
++    minItems: 22
++    maxItems: 25
+ 
+ required:
+   - compatible
+   - interrupts
+-  - resets
+-  - reset-names
+   - mediatek,apmixedsys
+   - mediatek,infracfg
+   - mediatek,topckgen
+   - clocks
+   - clock-names
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: mediatek,mt8186-sound
++    then:
++      properties:
++        clocks:
++          items:
++            - description: audio infra sys clock
++            - description: audio infra 26M clock
++            - description: audio top mux
++            - description: audio intbus mux
++            - description: mainpll 136.5M clock
++            - description: faud1 mux
++            - description: apll1 clock
++            - description: faud2 mux
++            - description: apll2 clock
++            - description: audio engen1 mux
++            - description: apll1_d8 22.5792M clock
++            - description: audio engen2 mux
++            - description: apll2_d8 24.576M clock
++            - description: i2s0 mclk mux
++            - description: i2s1 mclk mux
++            - description: i2s2 mclk mux
++            - description: i2s4 mclk mux
++            - description: tdm mclk mux
++            - description: i2s0_mck divider
++            - description: i2s1_mck divider
++            - description: i2s2_mck divider
++            - description: i2s4_mck divider
++            - description: tdm_mck divider
++            - description: audio hires mux
++            - description: 26M clock
++        clock-names:
++          items:
++            - const: aud_infra_clk
++            - const: mtkaif_26m_clk
++            - const: top_mux_audio
++            - const: top_mux_audio_int
++            - const: top_mainpll_d2_d4
++            - const: top_mux_aud_1
++            - const: top_apll1_ck
++            - const: top_mux_aud_2
++            - const: top_apll2_ck
++            - const: top_mux_aud_eng1
++            - const: top_apll1_d8
++            - const: top_mux_aud_eng2
++            - const: top_apll2_d8
++            - const: top_i2s0_m_sel
++            - const: top_i2s1_m_sel
++            - const: top_i2s2_m_sel
++            - const: top_i2s4_m_sel
++            - const: top_tdm_m_sel
++            - const: top_apll12_div0
++            - const: top_apll12_div1
++            - const: top_apll12_div2
++            - const: top_apll12_div4
++            - const: top_apll12_div_tdm
++            - const: top_mux_audio_h
++            - const: top_clk26m_clk
++      required:
++        - resets
++        - reset-names
++
++  - if:
++      properties:
++        compatible:
++          const: mediatek,mt6789-sound
++    then:
++      properties:
++        resets: false
++        reset-names: false
++        clocks:
++          items:
++            - description: audio infra sys clock
++            - description: audio infra 26M clock
++            - description: audio top mux
++            - description: audio intbus mux
++            - description: faud1 mux
++            - description: apll1 clock
++            - description: faud2 mux
++            - description: apll2 clock
++            - description: audio engen1 mux
++            - description: apll1_d8 22.5792M clock
++            - description: audio engen2 mux
++            - description: apll2_d8 24.576M clock
++            - description: i2s0 mclk mux
++            - description: i2s1 mclk mux
++            - description: i2s2 mclk mux
++            - description: i2s4 mclk mux
++            - description: i2s0_mck divider
++            - description: i2s1_mck divider
++            - description: i2s2_mck divider
++            - description: i2s4_mck divider
++            - description: audio hires mux
++            - description: 26M clock
++        clock-names:
++          items:
++            - const: aud_infra_clk
++            - const: mtkaif_26m_clk
++            - const: top_mux_audio
++            - const: top_mux_audio_int
++            - const: top_mux_aud_1
++            - const: top_apll1_ck
++            - const: top_mux_aud_2
++            - const: top_apll2_ck
++            - const: top_mux_aud_eng1
++            - const: top_apll1_d8
++            - const: top_mux_aud_eng2
++            - const: top_apll2_d8
++            - const: top_i2s0_m_sel
++            - const: top_i2s1_m_sel
++            - const: top_i2s2_m_sel
++            - const: top_i2s4_m_sel
++            - const: top_apll12_div0
++            - const: top_apll12_div1
++            - const: top_apll12_div2
++            - const: top_apll12_div4
++            - const: top_mux_audio_h
++            - const: top_clk26m_clk
++      required:
++        - power-domains
++
+ additionalProperties: false
+ 
+ examples:

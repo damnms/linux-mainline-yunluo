@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:58 +0100
+Subject: [PATCH 154/181] iio: light: Add driver for ROHM BU27030
+
+Add a driver for the BU27030 ambient light sensor. It reads both channels,
+chooses the gain on its own and computes the illuminance. The calibration
+scale makes up for the loss in a cover glass.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781). The illuminance was not compared with a light
+meter.
+---
+ drivers/iio/light/Kconfig        |  11 ++
+ drivers/iio/light/Makefile       |   1 +
+ drivers/iio/light/rohm-bu27030.c | 294 +++++++++++++++++++++++++++++++
+ 3 files changed, 306 insertions(+)
+ create mode 100644 drivers/iio/light/rohm-bu27030.c
+
+diff --git a/drivers/iio/light/Kconfig b/drivers/iio/light/Kconfig
+index 462fff1dd..7905f7292 100644
+--- a/drivers/iio/light/Kconfig
++++ b/drivers/iio/light/Kconfig
+@@ -367,6 +367,17 @@ config JSA1212
+ 	  To compile this driver as a module, choose M here:
+ 	  the module will be called jsa1212.
+ 
++config ROHM_BU27030
++	tristate "ROHM BU27030 ambient light sensor"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Enable support for the ROHM BU27030NUC ambient light sensor. The
++	  driver reports the illuminance at the chip and picks the gain itself.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called rohm-bu27030.
++
+ config ROHM_BU27034
+ 	tristate "ROHM BU27034 ambient light sensor"
+ 	depends on I2C
+diff --git a/drivers/iio/light/Makefile b/drivers/iio/light/Makefile
+index 6672ed01a..5c71bf855 100644
+--- a/drivers/iio/light/Makefile
++++ b/drivers/iio/light/Makefile
+@@ -47,6 +47,7 @@ obj-$(CONFIG_OPT3001)		+= opt3001.o
+ obj-$(CONFIG_OPT4001)		+= opt4001.o
+ obj-$(CONFIG_OPT4060)		+= opt4060.o
+ obj-$(CONFIG_PA12203001)	+= pa12203001.o
++obj-$(CONFIG_ROHM_BU27030)	+= rohm-bu27030.o
+ obj-$(CONFIG_ROHM_BU27034)	+= rohm-bu27034.o
+ obj-$(CONFIG_RPR0521)		+= rpr0521.o
+ obj-$(CONFIG_SI1133)		+= si1133.o
+diff --git a/drivers/iio/light/rohm-bu27030.c b/drivers/iio/light/rohm-bu27030.c
+new file mode 100644
+index 000000000..3ae9ac44d
+--- /dev/null
++++ b/drivers/iio/light/rohm-bu27030.c
+@@ -0,0 +1,294 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * ROHM BU27030NUC ambient light sensor
++ *
++ * The sensor has two channels, DATA0 for visible light and some infrared and
++ * DATA1 mainly for infrared. The datasheet gives the counts of a white LED
++ * only, so the illuminance comes from DATA0 alone and reads too high in light
++ * with much infrared. It is the light at the chip, behind any cover glass. The
++ * calibration scale makes up for the loss in the glass.
++ */
++
++#include <linux/array_size.h>
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/i2c.h>
++#include <linux/math64.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/units.h>
++
++#include <linux/iio/iio.h>
++
++#define BU27030_REG_SYSTEM_CONTROL	0x40
++#define   BU27030_SW_RESET		BIT(7)
++#define   BU27030_PART_ID		GENMASK(5, 0)
++#define     BU27030_ID			0x12
++#define BU27030_REG_MODE_CONTROL1	0x41
++#define BU27030_REG_MODE_CONTROL2	0x42
++#define   BU27030_DATA0_GAIN		GENMASK(7, 4)
++#define   BU27030_DATA1_GAIN		GENMASK(3, 0)
++#define BU27030_REG_MODE_CONTROL3	0x43
++#define   BU27030_VALID			BIT(7)
++#define   BU27030_MEAS_EN		BIT(0)
++#define BU27030_REG_DATA0		0x50
++#define BU27030_REG_MAX			0x92
++
++/* DATA0 at 1000 lx of a white LED, 100 ms mode, gain 1 */
++#define BU27030_COUNTS_PER_KLX		5900
++#define BU27030_MEAS_US			(100 * USEC_PER_MSEC)
++#define BU27030_SATURATED		0xf000
++#define BU27030_AUTOSUSPEND_MS		2000
++#define BU27030_CALIBSCALE_MAX		100000
++
++struct bu27030_data {
++	struct regmap *regmap;
++	/* Serialises measurements, they may change the gain */
++	struct mutex lock;
++	unsigned int gain;
++	unsigned int calibscale;
++};
++
++static const struct {
++	unsigned int factor;
++	unsigned int code;
++	/* Below this many counts the next gain fits */
++	unsigned int raise;
++} bu27030_gains[] = {
++	{ 1, 0x2, 1000 }, { 32, 0xa, 5000 }, { 256, 0xc, 0 },
++};
++
++static const struct regmap_config bu27030_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = BU27030_REG_MAX,
++};
++
++static const struct iio_chan_spec bu27030_channels[] = {
++	{
++		.type = IIO_LIGHT,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED) |
++				      BIT(IIO_CHAN_INFO_CALIBSCALE),
++	},
++};
++
++static int bu27030_set_gain(struct bu27030_data *data, unsigned int gain)
++{
++	unsigned int code = bu27030_gains[gain].code;
++	int ret;
++
++	ret = regmap_write(data->regmap, BU27030_REG_MODE_CONTROL2,
++			   FIELD_PREP(BU27030_DATA0_GAIN, code) |
++			   FIELD_PREP(BU27030_DATA1_GAIN, code));
++	if (!ret)
++		data->gain = gain;
++	return ret;
++}
++
++/* Returns DATA0 of a new measurement and leaves its gain in data->gain */
++static int bu27030_measure(struct bu27030_data *data)
++{
++	unsigned int val, count, tries;
++	__le16 raw;
++	int ret;
++
++	for (tries = 0; tries < 4; tries++) {
++		ret = regmap_read_poll_timeout(data->regmap,
++					       BU27030_REG_MODE_CONTROL3, val,
++					       val & BU27030_VALID, 5000,
++					       3 * BU27030_MEAS_US);
++		if (ret)
++			return ret;
++
++		ret = regmap_bulk_read(data->regmap, BU27030_REG_DATA0, &raw,
++				       sizeof(raw));
++		if (ret)
++			return ret;
++		count = le16_to_cpu(raw);
++
++		if (count >= BU27030_SATURATED && data->gain)
++			ret = bu27030_set_gain(data, data->gain - 1);
++		else if (count < bu27030_gains[data->gain].raise)
++			ret = bu27030_set_gain(data, data->gain + 1);
++		else
++			return count;
++		if (ret)
++			return ret;
++	}
++
++	/* The light keeps changing, the next call gets it */
++	return -EAGAIN;
++}
++
++static int bu27030_read_raw(struct iio_dev *indio_dev,
++			    struct iio_chan_spec const *chan,
++			    int *val, int *val2, long mask)
++{
++	struct bu27030_data *data = iio_priv(indio_dev);
++	struct device *dev = regmap_get_device(data->regmap);
++	u32 rem;
++	u64 lux;
++	int ret;
++
++	if (mask == IIO_CHAN_INFO_CALIBSCALE) {
++		guard(mutex)(&data->lock);
++		*val = data->calibscale;
++		return IIO_VAL_INT;
++	}
++	if (mask != IIO_CHAN_INFO_PROCESSED)
++		return -EINVAL;
++
++	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev, pm);
++	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
++	if (ret)
++		return ret;
++
++	guard(mutex)(&data->lock);
++
++	ret = bu27030_measure(data);
++	if (ret < 0)
++		return ret;
++
++	/* counts * 1000 lx / (counts per 1000 lx * gain), in micro lux */
++	lux = div_u64((u64)ret * 1000 * MICRO * data->calibscale,
++		      BU27030_COUNTS_PER_KLX *
++		      bu27030_gains[data->gain].factor);
++	*val = div_u64_rem(lux, MICRO, &rem);
++	*val2 = rem;
++	return IIO_VAL_INT_PLUS_MICRO;
++}
++
++static int bu27030_write_raw(struct iio_dev *indio_dev,
++			     struct iio_chan_spec const *chan,
++			     int val, int val2, long mask)
++{
++	struct bu27030_data *data = iio_priv(indio_dev);
++
++	if (mask != IIO_CHAN_INFO_CALIBSCALE)
++		return -EINVAL;
++	if (val < 1 || val > BU27030_CALIBSCALE_MAX || val2)
++		return -EINVAL;
++
++	guard(mutex)(&data->lock);
++	data->calibscale = val;
++	return 0;
++}
++
++static const struct iio_info bu27030_info = {
++	.read_raw = bu27030_read_raw,
++	.write_raw = bu27030_write_raw,
++};
++
++static int bu27030_runtime_suspend(struct device *dev)
++{
++	struct bu27030_data *data = iio_priv(dev_get_drvdata(dev));
++
++	return regmap_write(data->regmap, BU27030_REG_MODE_CONTROL3, 0);
++}
++
++static int bu27030_runtime_resume(struct device *dev)
++{
++	struct bu27030_data *data = iio_priv(dev_get_drvdata(dev));
++
++	return regmap_write(data->regmap, BU27030_REG_MODE_CONTROL3,
++			    BU27030_MEAS_EN);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(bu27030_pm_ops, bu27030_runtime_suspend,
++				 bu27030_runtime_resume, NULL);
++
++static int bu27030_probe(struct i2c_client *i2c)
++{
++	struct device *dev = &i2c->dev;
++	struct iio_dev *indio_dev;
++	struct bu27030_data *data;
++	unsigned int val;
++	int ret;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*data));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	data = iio_priv(indio_dev);
++	dev_set_drvdata(dev, indio_dev);
++	data->calibscale = 1;
++
++	ret = devm_mutex_init(dev, &data->lock);
++	if (ret)
++		return ret;
++
++	data->regmap = devm_regmap_init_i2c(i2c, &bu27030_regmap_config);
++	if (IS_ERR(data->regmap))
++		return dev_err_probe(dev, PTR_ERR(data->regmap), "no regmap\n");
++
++	ret = devm_regulator_get_enable(dev, "vdd");
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot enable the supply\n");
++	fsleep(2 * USEC_PER_MSEC);
++
++	ret = regmap_read(data->regmap, BU27030_REG_SYSTEM_CONTROL, &val);
++	if (ret)
++		return dev_err_probe(dev, ret, "no answer\n");
++	if (FIELD_GET(BU27030_PART_ID, val) != BU27030_ID)
++		return dev_err_probe(dev, -ENODEV, "unknown part ID %#x\n", val);
++
++	ret = regmap_write(data->regmap, BU27030_REG_SYSTEM_CONTROL,
++			   BU27030_SW_RESET);
++	if (ret)
++		return ret;
++	fsleep(2 * USEC_PER_MSEC);
++
++	/* 100 ms, continuous */
++	ret = regmap_write(data->regmap, BU27030_REG_MODE_CONTROL1, 0);
++	if (ret)
++		return ret;
++	ret = bu27030_set_gain(data, 1);
++	if (ret)
++		return ret;
++
++	indio_dev->name = "bu27030";
++	indio_dev->info = &bu27030_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = bu27030_channels;
++	indio_dev->num_channels = ARRAY_SIZE(bu27030_channels);
++
++	pm_runtime_set_autosuspend_delay(dev, BU27030_AUTOSUSPEND_MS);
++	pm_runtime_use_autosuspend(dev);
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static const struct of_device_id bu27030_of_match[] = {
++	{ .compatible = "rohm,bu27030" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, bu27030_of_match);
++
++static const struct i2c_device_id bu27030_id[] = {
++	{ .name = "bu27030" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, bu27030_id);
++
++static struct i2c_driver bu27030_driver = {
++	.driver = {
++		.name = "rohm-bu27030",
++		.of_match_table = bu27030_of_match,
++		.pm = pm_ptr(&bu27030_pm_ops),
++	},
++	.probe = bu27030_probe,
++	.id_table = bu27030_id,
++};
++module_i2c_driver(bu27030_driver);
++
++MODULE_DESCRIPTION("ROHM BU27030 ambient light sensor driver");
++MODULE_LICENSE("GPL");

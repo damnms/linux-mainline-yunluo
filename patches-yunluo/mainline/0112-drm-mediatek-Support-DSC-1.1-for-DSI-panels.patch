@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:25:38 +0700
-Subject: [PATCH 112/179] drm/mediatek: Support DSC 1.1 for DSI panels
+Subject: [PATCH 112/181] drm/mediatek: Support DSC 1.1 for DSI panels
 
 A DSI panel can ask for compressed pixels with the dsc member of struct
 mipi_dsi_device. The DSC block is in the display path of MT6789, but the

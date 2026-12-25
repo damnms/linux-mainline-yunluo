@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:44:01 +0100
-Subject: [PATCH 01/16] arm64: Build a devicetree into the kernel image
+Subject: [PATCH 01/20] arm64: Build a devicetree into the kernel image
 
 Not for mainline: the bootloader of the Xiaomi Redmi Pad passes the
 devicetree of the vendor kernel. It applies overlays to it and refuses to
@@ -12,21 +12,21 @@ swap, so that an early hang ends in a reset.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---
- arch/arm64/Kconfig                    | 21 ++++++
- arch/arm64/include/asm/setup.h        |  6 ++
+ arch/arm64/Kconfig                    | 24 +++++++
+ arch/arm64/include/asm/setup.h        |  7 +++
  arch/arm64/kernel/Makefile            |  4 ++
- arch/arm64/kernel/embedded_dtb.c      | 93 +++++++++++++++++++++++++++
+ arch/arm64/kernel/embedded_dtb.c      | 91 +++++++++++++++++++++++++++
  arch/arm64/kernel/embedded_dtb_data.S |  9 +++
  arch/arm64/kernel/setup.c             |  1 +
- 6 files changed, 134 insertions(+)
+ 6 files changed, 136 insertions(+)
  create mode 100644 arch/arm64/kernel/embedded_dtb.c
  create mode 100644 arch/arm64/kernel/embedded_dtb_data.S
 
 diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
-index dc4292f29..dd207ea3f 100644
+index dc4292f29..bec161b16 100644
 --- a/arch/arm64/Kconfig
 +++ b/arch/arm64/Kconfig
-@@ -2598,6 +2598,27 @@ config CMDLINE_FORCE
+@@ -2598,6 +2598,30 @@ config CMDLINE_FORCE
  
  endchoice
  
@@ -37,6 +37,9 @@ index dc4292f29..dd207ea3f 100644
 +	  Link a device tree into the kernel and use it when the tree passed
 +	  by the bootloader names a given machine. Meant for bootloaders that
 +	  only accept a vendor device tree. Other machines are not affected.
++
++	  The file and the machine are chosen with the options below. Say N if
++	  your bootloader can load the device tree of the kernel.
 +
 +config ARM64_EMBEDDED_DTB_FILE
 +	string "Device tree blob to embed"
@@ -55,15 +58,16 @@ index dc4292f29..dd207ea3f 100644
  	bool
  
 diff --git a/arch/arm64/include/asm/setup.h b/arch/arm64/include/asm/setup.h
-index 3d96dde4d..7e6259176 100644
+index 3d96dde4d..89049183b 100644
 --- a/arch/arm64/include/asm/setup.h
 +++ b/arch/arm64/include/asm/setup.h
-@@ -11,6 +11,12 @@
+@@ -11,6 +11,13 @@
   * These two variables are used in the head.S file.
   */
  extern phys_addr_t __fdt_pointer __initdata;
 +
 +#ifdef CONFIG_ARM64_EMBEDDED_DTB
++extern const u8 embedded_dtb[], embedded_dtb_end[];
 +void select_embedded_dtb(void);
 +#else
 +static inline void select_embedded_dtb(void) { }
@@ -88,10 +92,10 @@ index fc5d1a0c3..e8f458a2f 100644
  always-$(KBUILD_BUILTIN)		+= vmlinux.lds
 diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
 new file mode 100644
-index 000000000..0fa504828
+index 000000000..bc7aeb7b1
 --- /dev/null
 +++ b/arch/arm64/kernel/embedded_dtb.c
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,91 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Use a device tree linked into the kernel instead of the bootloader's.
@@ -116,8 +120,6 @@ index 000000000..0fa504828
 +
 +/* The root node's own properties sit at the start of the structure block. */
 +#define SCAN_SIZE	SZ_4K
-+
-+extern const u8 embedded_dtb[], embedded_dtb_end[];
 +
 +static bool __init boot_fdt_matches(phys_addr_t fdt_phys)
 +{

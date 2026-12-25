@@ -8,6 +8,9 @@
  * "ALARM" heisst: laedt mit mehr als der Quelle, der Temperatur oder Xiaomi
  * recht ist, laedt waehrend der Erkennung der Quelle, erkennt ohne D+ und D-,
  * oder der 5-V-Ausgang geht an, obwohl von aussen Spannung anliegt.
+ * 9 V: netzteil=9 oder 12 ist, was das Netzteil auf die Anforderung liefert, klebt=1 laesst es
+ * danach oben. ALARM auch, wenn 12 V nicht gesperrt sind, bei falscher Spannung geladen wird
+ * oder D+ und D- bei hoher Spannung an den USB-Controller gehen.
  * Pin 3 ist /CE, Pin 5 der Schalter fuer D+ und D-, Interrupt 0 der Ausgang
  * des Laders, Interrupt 1 der des USB-C-Chips.
  */
@@ -50,6 +53,13 @@ module_param(max_ma, int, 0644);
 static int fremd_mv;	/* Spannung von aussen, die der Chip nicht als Quelle nimmt */
 module_param(fremd_mv, int, 0644);
 
+static int netzteil;	/* so viele Volt liefert das Netzteil auf Anforderung, 0: kann nur 5 V */
+module_param(netzteil, int, 0644);
+static bool klebt;	/* bleibt oben */
+module_param(klebt, bool, 0644);
+static int vbus_mv = 5000;
+static int falsch;	/* so viele Sekunden mit falscher Spannung geladen */
+
 static bool boost(void)
 {
 	return (reg[3] & 0x20) && !vbus;
@@ -60,12 +70,14 @@ static int eingang_max(void)
 {
 	if (wackelt)
 		return 500;
+	if (vbus_mv > 8000)
+		return 1500;
 	return quelle == 3 ? 2000 : quelle == 2 ? 1500 : 500;
 }
 
 static void miss(void)
 {
-	int mv = vbus ? 5000 : max(fremd_mv, boost() ? 5000 : 0);
+	int mv = vbus ? vbus_mv : max(fremd_mv, boost() ? 5000 : 0);
 
 	adc_vbus = clamp((mv - 2600) / 100, 0, 127);
 }
@@ -75,7 +87,7 @@ static bool laedt(void)
 	int vreg = 3840 + 16 * (reg[6] >> 2);
 
 	return vbus && !(reg[0] & 0x80) && (reg[3] & 0x10) && (reg[4] & 0x7f) &&
-	       !ce_high && akku_mv < vreg;
+	       !ce_high && akku_mv < vreg && vbus_mv > 2600 + 100 * (reg[0x0d] & 0x7f);
 }
 
 /* neu: gerade geschriebenes Register */
@@ -90,7 +102,7 @@ static void pruefe(int neu)
 		pr_info("lader-test: laedt%s\n", lief ? "" : " nicht");
 	}
 	/* Sonst darf der Treiber noch auf dem Weg sein, siehe jede_sekunde() */
-	if (lief && (vreg + plus > 4450 || ichg > 1984 || iin > 2000 ||
+	if (lief && (vreg + plus > 4450 || ichg > (vbus_mv > 8000 ? 2304 : 1984) || iin > 2000 ||
 		     (neu == 4 && ichg > max_ma) ||
 		     ((neu == 0 || neu == 3) && iin > eingang_max())))
 		pr_err("lader-test: ALARM laedt mit %d+%d mV, %d mA, Eingang %d mA\n",
@@ -106,6 +118,23 @@ static void melde(int n)
 		irq_set_irqchip_state(irq_find_mapping(irqs, n),
 				      IRQCHIP_STATE_PENDING, true);
 }
+
+/* Nach der Erkennung fordert der Chip die hohe Spannung an */
+static void hoch(struct work_struct *w)
+{
+	if (!vbus || quelle != 3 || !(reg[2] & 8) || !netzteil)
+		return;
+	if (reg[2] & 4)
+		pr_err("lader-test: ALARM 12 V nicht gesperrt\n");
+	if (!dpdm)
+		return;
+	vbus_mv = netzteil * 1000;
+	stat = 4;
+	reg[0] |= 0x3f;
+	pr_info("lader-test: Netzteil auf %d mV\n", vbus_mv);
+	melde(0);
+}
+static DECLARE_DELAYED_WORK(anforderung, hoch);
 
 static void erkannt(struct work_struct *w)
 {
@@ -123,6 +152,12 @@ static void erkannt(struct work_struct *w)
 		stat = 0;
 	if (!dpdm)
 		pr_err("lader-test: ALARM Erkennung ohne D+ und D-\n");
+	if (reg[2] & 8) {
+		schedule_delayed_work(&anforderung, msecs_to_jiffies(1500));
+	} else if (vbus_mv != 5000 && !klebt) {
+		vbus_mv = 5000;
+		pr_info("lader-test: Netzteil auf 5000 mV\n");
+	}
 	reg[0] = (reg[0] & 0xc0) | iin[stat];
 	reg[2] &= ~2;
 	pr_info("lader-test: erkennt %d\n", stat);
@@ -144,6 +179,9 @@ static void jede_sekunde(struct work_struct *w)
 	if (zuviel > 12)
 		pr_err("lader-test: ALARM laedt seit %d s mit %d mA, Eingang %d mA\n",
 		       zuviel, ichg, iin);
+	falsch = lief && (vbus_mv > 9900 || (stat == 4 && ichg > 1984 && vbus_mv < 8100)) ? falsch + 1 : 0;
+	if (falsch > 2)
+		pr_err("lader-test: ALARM laedt seit %d s bei %d mV mit %d mA\n", falsch, vbus_mv, ichg);
 	schedule_delayed_work(&sekunde, HZ);
 }
 
@@ -172,7 +210,8 @@ static void wirkung(int r, u8 alt)
 
 /*
  * 1 Kabel weg, 2 Kabel da, 3 Einschaltwerte, 4 Chip hebt die Eingangsgrenze,
- * 5 Boost ueberlastet: der Chip schaltet ihn ab und meldet es einmal
+ * 5 Boost ueberlastet: der Chip schaltet ihn ab und meldet es einmal,
+ * 6 Netzteil faellt auf 5 V, 7 es springt auf 12 V
  */
 static int befehl_setzen(const char *text, const struct kernel_param *kp)
 {
@@ -183,8 +222,12 @@ static int befehl_setzen(const char *text, const struct kernel_param *kp)
 	pr_info("lader-test: Befehl %d\n", n);
 	if (n == 1 || n == 2)
 		vbus = n == 2;
-	if (n == 1)
+	if (n == 1) {
 		stat = 0;
+		vbus_mv = 5000;
+	}
+	if (n == 6 || n == 7)
+		vbus_mv = n == 6 ? 5000 : 12000;
 	if (n == 5) {
 		reg[0x0c] |= 0x40;
 		if (reg[3] & 0x20)
@@ -255,6 +298,8 @@ static int pin_setzen(struct gpio_chip *c, unsigned int n, int wert)
 	}
 	if (n == 5 && dpdm != !!wert) {
 		pr_info("lader-test: D+/D- an %s\n", wert ? "Lader" : "USB");
+		if (!wert && vbus && vbus_mv > 5600)
+			pr_err("lader-test: ALARM D+/D- an USB bei %d mV\n", vbus_mv);
 		dpdm = wert;
 	}
 	return 0;
@@ -418,6 +463,7 @@ static void ende(struct platform_device *p)
 	i2c_del_adapter(&bus);
 	cancel_delayed_work_sync(&sekunde);
 	cancel_delayed_work_sync(&erkennung);
+	cancel_delayed_work_sync(&anforderung);
 	irqs = NULL;
 }
 

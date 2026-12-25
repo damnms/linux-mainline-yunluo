@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:24:50 +0700
-Subject: [PATCH 105/179] drm/mediatek: rdma: Add support for MT6789
+Subject: [PATCH 105/181] drm/mediatek: rdma: Add support for MT6789
 
 RDMA of MT6789 has a FIFO of 48992 bytes. It starts with shadow registers
 after its power domain was off, so bypass them. The output threshold of the
