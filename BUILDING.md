@@ -199,7 +199,7 @@ The system offers a serial console and a network over USB. `werkzeuge/seriell.py
 | `android-6-intern-mediatek` | MediaTek's radio drivers instead of the open ones |
 | `android-6-intern-permissiv` | SELinux only reports; if a rule keeps Android from starting |
 
-`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0079`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
+`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0082`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
 
 ### Open drivers for WiFi and Bluetooth
 
@@ -279,7 +279,7 @@ bau/android-start.sh RAMDISK TARGET intern encoder schlaf-a schlaf-b schlaf-c sc
 BILD=FOLDER android/intern-schreiben.sh super
 ```
 
-`vendor-module.sh` replaces the kernel modules, `yunluo-module.sh`, `yunluo-funk.sh` and the start file of the TEE, and adds what the open radio drivers, hotspot and Wi-Fi Direct need in `vendor`. Everything else stays, also the country in `wifi.cfg`. It needs `java` and always `LINEAGE`. Without `APK_SCHLUESSEL` the overlays carry the public test key of AOSP: any app could replace them, so use that for tests only. The patches for `packages/modules/Wifi` belong to the system and need an Android build. If it reports that `wpa_supplicant.conf` is missing, `OLD_VENDOR.img` is too old: build the system again.
+`vendor-module.sh` replaces the kernel modules, `yunluo-module.sh`, `yunluo-funk.sh`, the start file of the TEE and the overlay with the settings of Android's framework, and adds what the open radio drivers, hotspot and Wi-Fi Direct need in `vendor`. Everything else stays, also the country in `wifi.cfg`. It needs `java` and always `LINEAGE`. Without `APK_SCHLUESSEL` the overlays carry the public test key of AOSP: any app could replace them, so use that for tests only. The patches for `packages/modules/Wifi` belong to the system and need an Android build. If it reports that `wpa_supplicant.conf` is missing, `OLD_VENDOR.img` is too old: build the system again.
 
 `FOLDER` holds `system.img`, `system_ext.img`, `product.img` and the new file as `vendor.img`.
 

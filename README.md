@@ -82,7 +82,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 | Area | What |
 |---|---|
-| Display | 90 and 60 Hz, backlight, touch, power key, tap to wake (off by default), rotation and light sensor |
+| Display | 90 and 60 Hz, brightness as with Xiaomi's kernel, dimming when the case is warm, touch, power key, tap to wake (off by default), rotation and light sensor |
 | Speed | GPU with panfrost, clock of CPU and GPU follows the load, throttling |
 | 3D in the browser | WebGL 1 and 2 in the built-in browser and in apps that use WebView; after a GPU hang only the page loses its picture |
 | Storage | internal storage (UFS), microSD, encrypted `/data` with metadata |
@@ -90,25 +90,26 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Sound | speakers, both microphones |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
 | Cameras | both, autofocus on the rear |
-| Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, Android's thermal service |
+| Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service |
 | USB | adb, MTP; standby with USB |
 | Settings | "Erase all data", without a recovery: the first stage of the boot image does it |
 | Key store in the TEE | off by default. A PIN works, also after a restart; needs writes to the RPMB |
-| Daily version | hardened kernel, no debug access. A short test passed, not the long one |
+| Daily version | hardened kernel, no debug access. Start, PIN, photo, video with sound and sleep passed, the long test ran on the development version only |
 
 ### Tests
 
-**Which state was tested:** the development version with the open radio drivers and the key store in the TEE. The long test on 25 December 2026 took under three hours and had no crash. After it came tap to wake, charging with 9 V, the hotspot beside a WiFi connection, "Erase all data" and the report of GPU hangs for WebGL. Each of them was tested alone on the tablet. The other kernel patches changed only in form since then:
+**Which state was tested:** the development version with the open radio drivers, the key store in the TEE and tap to wake switched on, on 25 December 2026, with the kernel `yunluo-7.4-v18`. The test took under three hours and had no crash. After it only the brightness and the dimming changed (`yunluo-7.4-v19`), they were tested alone, see the last row:
 
 | Test | Result |
 |---|---|
-| 20 restarts in a row | all came up, with picture, WiFi, Bluetooth and all temperature sensors, 24 s until Android is ready. One PIN entry was lost: the tablet lay on its display, and Android turns the display off then |
-| Standby for one hour | 9.9 mA, 26 MHz oscillator off 91 % of the time, WiFi stayed connected |
-| Video decoding and recording in turns, 20 minutes | no crash, no restart of a service |
-| WiFi throughput, 10 minutes in each direction | 322 Mbit/s to the tablet, 220 from it, no pause |
-| Camera recordings of both cameras | 30 pictures per second, none missing in the file, at most 49 °C |
-| 100 keys in the TEE, right and wrong PIN | as expected, only the two allowed blocks of the RPMB are used |
-| Three failed starts | the fourth stops in the bootloader, the logs are on the microSD card |
+| 20 restarts in a row | all came up, with picture, WiFi, Bluetooth and all temperature sensors, 24 s until Android is ready |
+| Standby for one hour | 12.3 mA with tap to wake, 26 MHz oscillator off 91 % of the time, WiFi stayed connected. Tap to wake is off by default; `yunluo-7.4-v13`, which did not have it, needed 9.9 mA |
+| Video decoding and recording in turns, 20 minutes | no crash, no restart of a service, at most 52 °C |
+| WiFi throughput, 10 minutes in each direction | 114 Mbit/s to the tablet, 164 from it, no pause, at -66 dBm. `yunluo-7.4-v13` with the same drivers at -59 dBm: 322 and 220 |
+| Camera recordings of both cameras | 30 pictures per second, none missing in the file, at most 52 °C |
+| 100 keys in the TEE, right and wrong PIN | as expected; of the RPMB only a block that is allowed has changed, read again with `yunluo-7.4-v19` |
+| Three failed starts | the fourth stops in the bootloader. The rescue system reads the storage, and the tablet goes back to Android with its data |
+| Video at full brightness on battery, 15 minutes | 4.2 W for the whole tablet, case 32 °C, no dimming. The home screen takes 1.0 W at the lowest brightness and 3.3 W at the highest |
 
 Some results under "Works" come from earlier versions; the [patch list](patches-yunluo/README.md) and the patches say which.
 
@@ -116,28 +117,28 @@ Some results under "Works" come from earlier versions; the [patch list](patches-
 
 ## For kernel developers
 
-217 patches on v7.4 (`87b69755cfd3`): 193 in `mainline/`, 20 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+220 patches on v7.4 (`87b69755cfd3`): 196 in `mainline/`, 20 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
-| Fixes and small changes, useful without the MT6789 | `0001`–`0040` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
-| Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0041`–`0086` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
-| USB: PHY, host mode, sleep | `0087`–`0098` | host mode ran only with simulated chips |
-| Display and touch | `0099`–`0124` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0125`–`0130` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0131`–`0156` | one driver or property each |
-| Deep sleep of the SoC | `0157`, `0158` | needs the idle states `0178`–`0180` |
-| WiFi and Bluetooth | `0159`–`0175` | start of the radio `0159`–`0164`, Bluetooth `0165`, `0166`, WiFi `0167`–`0175`. Each works only with those before it |
-| Devicetree | `0176`–`0181` | needs all bindings before it |
-| Headphones at USB-C | `0182`–`0191` | not tested with an adapter; `0182` to `0185`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0192`, `0193` | one ID for an existing driver, and its node |
+| Fixes and small changes, useful without the MT6789 | `0001`–`0043` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
+| Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0044`–`0089` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
+| USB: PHY, host mode, sleep | `0090`–`0101` | host mode ran only with simulated chips |
+| Display and touch | `0102`–`0127` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0128`–`0133` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0134`–`0159` | one driver or property each |
+| Deep sleep of the SoC | `0160`, `0161` | needs the idle states `0181`–`0183` |
+| WiFi and Bluetooth | `0162`–`0178` | start of the radio `0162`–`0167`, Bluetooth `0168`, `0169`, WiFi `0170`–`0178`. Each works only with those before it |
+| Devicetree | `0179`–`0184` | needs all bindings before it |
+| Headphones at USB-C | `0185`–`0194` | not tested with an adapter; `0185` to `0188`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0195`, `0196` | one ID for an existing driver, and its node |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 132 and 19 are by damnms, written with Claude Code. Three in `android/` are by Google.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 135 and 19 are by damnms, written with Claude Code. Three in `android/` are by Google.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
-- **Checked on the PC:** each of the 217 states builds alone with `W=1`; `dt_binding_check` reports nothing.
+- **Checked on the PC:** each of the 220 states builds alone with `W=1`; `dt_binding_check` reports nothing.
 - **Open questions:** in the status line of each group in the patch list, and for the radio in [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth).
 
 ## Layout

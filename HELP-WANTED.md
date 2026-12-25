@@ -19,10 +19,10 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 | Part | Today | Way into Linux | Effort | Benefit |
 |---|---|---|---|---|
-| WiFi | `mt76/mt7615` works and is the default, `mainline/0167` to `0175` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
-| Bluetooth | `btmtkuart` finds devices, `mainline/0165` and `0166` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
-| Power and start of the radio | `mtk-connsys`, `mainline/0159` to `0164` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 193 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
+| WiFi | `mt76/mt7615` works and is the default, `mainline/0170` to `0178` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
+| Bluetooth | `btmtkuart` finds devices, `mainline/0168` and `0169` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
+| Power and start of the radio | `mtk-connsys`, `mainline/0162` to `0167` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 196 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | high |
 | Panel power, `local/0013` and `0014` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | small |
 | Deep sleep switches, `local/0009` | all steps on by default, one hour of standby and 20 restarts tested | some weeks of daily use, then drop the switches | small | high |
@@ -33,8 +33,8 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | small, needed for the scaler |
 | Scaler (MDP), JPEG encoder | missing | variants of the mainline drivers, not checked how close they are | medium | small |
 | Encryption in the UFS controller | the CPU encrypts | the crypto support of the UFS core; the way the keys get in is unknown | medium | small |
-| Analog headphones at USB-C, `mainline/0182` to `0191` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
-| Proximity sensor at the antennas, `mainline/0192` and `0193` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
+| Analog headphones at USB-C, `mainline/0185` to `0194` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
+| Proximity sensor at the antennas, `mainline/0195` and `0196` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
 | Step counter | missing, only a file of Bosch is in the way | a file with a license, then a small addition to `bma4xx`, see [below](#step-counter) | small with the file | medium |
 | Fast charging with 9 V | works with one charger with Quick Charge 2.0: `local/0011`, `0012` | tests with more chargers, then `bq25890`; Pump Express | medium | medium |
 
@@ -44,7 +44,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 The radio is a block in the SoC, `soc2_2` in MediaTek's names, with an MT6631 as the analog part: 802.11ac with one antenna, and Bluetooth. It belongs to the first CONNAC generation.
 
-Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0159` to `0175`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
+Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0162` to `0178`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
 
 | Part | What is known |
 |---|---|
@@ -83,7 +83,7 @@ Shortly after boot, in 4 of 10 starts of one test and in none of 25 starts of a 
 | Unknown | whether the processor falls asleep before its answer has left the FIFO, whether the BTIF loses the rest, and why it happens only shortly after boot |
 | First step | trace `serdev_device_write_buf`, `ttyport_receive_buf` and the interrupts of the BTIF during a start, and compare the order of the steps with `wmt` in MediaTek's driver. **Such a trace contains the Bluetooth address, remove it before you post one** |
 
-First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0160` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
+First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0163` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
 
 ### Analog headphones at USB-C
 
@@ -125,7 +125,7 @@ If USB does not come back: unplug everything and hold the power key until the ta
 
 | | |
 |---|---|
-| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0192` and `0193` |
+| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0195` and `0196` |
 | Purpose | sensors of this kind (SAR) tell the radio to send with less power near a body. That Xiaomi's system does this here was not observed; its firmware for the SCP reads the chip |
 | Works | the three electrodes measure, each with values of its own in the registers. The settings of the electrodes are those of the vendor firmware |
 | How to read it | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. A single read gives 0, because the driver lets the chip sleep between two reads and the average starts anew. Write 1 to `events/in_proximity0_thresh_either_en` and the same for `1` and `2`, as root in the folder of the device under `/sys/bus/iio/devices/`: the chip then stays awake and the values move, between -5 and 27 on a tablet that nobody touched. Channel 3 has no electrode |
@@ -141,7 +141,7 @@ The accelerometer can count steps by itself, also while the CPU sleeps. It does 
 
 | | |
 |---|---|
-| Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0152` |
+| Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0155` |
 | Bosch's own code | on 25 December 2026 [Bosch's GitHub](https://github.com/boschsensortec) has, of the BMA4 series, only the BMA400 and the [BMA456](https://github.com/boschsensortec/BMA456_SensorAPI). The files of the BMA456 are under BSD-3-Clause and two of its variants count steps, but its ID is `0x16`. Whether such a file runs on this chip is unknown and was not tried |
 | linux-firmware | has nothing for the BMA4 series. It does have the file for another Bosch sensor, the BMI260, under BSD-3-Clause, taken from ChromiumOS. So the way is open once a license is clear |
 | Xiaomi's system | the SCP runs the sensor, with closed firmware. **Do not take the file from there**, it has no license |
@@ -196,10 +196,10 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | File | `novatek_nt36523_L83_fw01.bin`, 192 KB, in `/vendor/firmware`. It is loaded into the RAM of the controller after every reset of the panel |
 | Processor | unknown |
 | Signed | unknown. The driver writes checksums for two parts, code and data; no signature is known |
-| Known | download, checksums, event buffer and the commands for sleep: `mainline/0122`; the double tap: `mainline/0124`. The vendor driver is GPL |
+| Known | download, checksums, event buffer and the commands for sleep: `mainline/0125`; the double tap: `mainline/0127`. The vendor driver is GPL |
 | Gestures | the GPL driver knows 14 numbers: 12 to 14 and 16 to 20 for the letters C, W, V, Z, M, O, e and S, 15 for the double tap, 21 to 24 for swipes up, down, left and right, 25 for a tap with the pen |
 | Open | which of these gestures the firmware of this tablet reports; raw data of the sensor (32 × 48); all other commands |
-| First step | log the gesture number in the driver of `mainline/0124` and try the gestures. This needs no change of the firmware |
+| First step | log the gesture number in the driver of `mainline/0127` and try the gestures. This needs no change of the firmware |
 | Estimate | gestures small, open firmware large; benefit medium, because the file only works with this panel and Xiaomi has to provide it |
 
 ### SSPM
@@ -249,10 +249,10 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `spmfw`, 10 KB; registers at `0x10006000` |
 | Processor | a small sequencer inside the power manager; its registers are called `MD32PCM` |
 | Signed | yes |
-| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0158`. **The SPM is nearly the one of the MT8186:** all 443 register names of the vendor kernel (`lpm/modules/include/mt6789/spm_reg.h`) exist in [TF-A's open driver for the MT8186](https://github.com/ARM-software/arm-trusted-firmware/tree/master/plat/mediatek/mt8186/drivers/spm), 417 of them at the same address. Coreboot ships the program for the sequencer of the MT8186 as a binary |
+| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0161`. **The SPM is nearly the one of the MT8186:** all 443 register names of the vendor kernel (`lpm/modules/include/mt6789/spm_reg.h`) exist in [TF-A's open driver for the MT8186](https://github.com/ARM-software/arm-trusted-firmware/tree/master/plat/mediatek/mt8186/drivers/spm), 417 of them at the same address. Coreboot ships the program for the sequencer of the MT8186 as a binary |
 | What keeps it awake | readable, `SRC_REQ_STA_0` to `_4` (from `0x114`) show which part requests power: modem, radio, display, SCP, audio, storage, GCE. `SPM_BK_VTCXO_DUR` (`0x638`) holds how long the oscillator was off. The vendor kernel decodes them in `lpm/modules/debug/mt6789/lpm_logger.c` |
 | Open | the instruction set, the voltage of the core in sleep |
-| First step | show these registers after a sleep in debugfs, as an addition to `mainline/0158` |
+| First step | show these registers after a sleep in debugfs, as an addition to `mainline/0161` |
 | Estimate | large; benefit high: about 10 mA in standby are left |
 
 ### DPM
@@ -289,7 +289,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Files | `lib3a.ccu` in `/vendor/firmware`, 2.6 MB, and many libraries in `/vendor/lib64` (`libcamalgo.*`, `libmtkisp_metadata.so`, tuning per sensor) |
 | Processor | the file is an ELF for ARCv2; the libraries are arm64 |
 | Signed | the vendor driver copies the parts of the ELF file into the memory of the CCU by itself, without a check and without a call into the secure firmware |
-| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0150` |
+| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0153` |
 | Open | the meaning of the ISP registers |
 | First step | the first ISP stage, which writes raw pictures and statistics: describe its registers from the vendor kernel driver |
 | Estimate | very large; benefit medium. libcamera's software ISP takes the pictures today |
@@ -328,7 +328,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `tee`, image `atf`, 192 KB |
 | Processor | the arm64 CPU, EL3 |
 | Signed | yes |
-| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0158`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found; the closest is the MT8186, see [SPM](#spm) |
+| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0161`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found; the closest is the MT8186, see [SPM](#spm) |
 | Open | the other calls of the vendor kernel and the setup of the memory protection |
 | First step | a list of all calls (`MTK_SIP_*`) in the vendor kernel with arguments and effect, compared with TF-A's MT8186 port |
 | Estimate | the list small, a port very large; benefit high. The signature keeps a port off this tablet, but it would serve boards with the same SoC |
