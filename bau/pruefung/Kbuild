@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m := pwrap-test.o spi-nt36523-test.o ufs-schreibtest.o i2c-ktz8866-test.o i2c-sy6970-test.o dsi-cphy-test.o panel-l83-test.o gpu-stufen-test.o connsys-test.o cfg-test.o soc-adc-test.o schlafmess.o
+ccflags-y += -I$(srctree)/drivers/gpu/drm/panfrost
