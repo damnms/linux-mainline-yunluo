@@ -7,8 +7,8 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | **works** | implemented and tested on the tablet |
 | **partly** | a part of the function is missing or was not tested on the tablet |
 | **untested** | implemented and built, not tested on the tablet |
-| **missing** | not implemented |
-| **not fitted** | not in the tablet, or switched off in Xiaomi's devicetree |
+| **missing** | the hardware can do it, the software here cannot |
+| **not needed** | the tablet works without it |
 
 ## SoC
 
@@ -31,21 +31,20 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | missing | |
 | GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C |
 | GPU at 976 and 1003 MHz | `gpufreq` | missing | needs `vsram` to follow |
-| Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | missing | the firmware of the bootloader runs, Linux does not talk to it |
+| Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
 | Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | missing | stays as the bootloader set it |
 | Bandwidth control | `interconnect`, `/mmdvfs` | missing | |
 | Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key wakes the tablet up, cover and charger not tested |
 | Clock gating by hardware (DCM), spread spectrum | `/dcm@10001000`, `/fhctl@1000ce00` | missing | |
 | DMA (CQDMA, UART) | `cq_dma@10212000` | missing | |
-| Serial ports | `serial@11002000` | missing | not reachable on the tablet |
+| Serial ports | `serial@11002000` | not needed | not reachable on the tablet |
 | IOMMU, SMI | `iommu@14016000` | works | display, decoder, encoder, camera. Seldom one read fault of the display when it turns on |
 | Command queue (GCE) | `gce@10228000` | missing | |
-| Sensor hub (SCP) | `scp@10500000` | missing | the sensors are connected to the CPU directly |
-| Video processor (VCP) | `vcp@1ec00000` | missing | decoder and encoder do not need it |
+| Sensor hub (SCP) | `scp@10500000` | not needed | the sensors are connected to the CPU directly |
+| Video processor (VCP) | `vcp@1ec00000` | not needed | decoder and encoder do not need it |
 | Real-time clock | in the MT6366 | works | Xiaomi counts the years from 1968 |
 | Random generator | `/hwrng` | works | through the firmware |
 | Crash log (ramoops) | `/reserved-memory` | partly | set up, but empty after a crash |
-| NPU | – | not fitted | |
 
 ## Battery and charging
 
@@ -65,7 +64,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Other panels (`0x44`) | `panel2@0`, `panel3@0` | missing | tablets with them get no picture |
 | Display path OVL0 to DITHER | `disp_ovl0@14005000` … | works | |
 | Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | missing | the blocks pass the picture through |
-| OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | missing | the GPU does this work |
+| OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | not needed | the GPU does this work |
 | Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby |
 
 ## Input and sensors
@@ -78,6 +77,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
 | Accelerometer BMA4xx | `spi2@11012000` | works | |
+| Step counter | same | missing | |
 | Light sensor BU27030 | I2C 1, 0x38 | works | the factor for the cover glass is an estimate |
 | Proximity sensor SX932x for the radio power | I2C 1, 0x28 | missing | answers, not used |
 
@@ -119,7 +119,6 @@ The column "State" holds for both sets unless the notes say something else.
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
 | Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts one answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
 | Miracast | – | missing | |
-| GPS, mobile network, FM radio | – | not fitted | |
 
 ## USB and storage
 
@@ -138,9 +137,11 @@ The column "State" holds for both sets unless the notes say something else.
 |---|---|---|---|
 | Secure world (MICROTRUST) | `/utos` | partly | off by default. Android starts with its KeyMint and Gatekeeper. With `tee-schreiben` a PIN works, also after a restart and after deep sleep, as does the waiting time after wrong PINs. Without it a PIN cannot be set |
 | RPMB | in the UFS | partly | reads work. The driver refuses all writes by default; the switch `tee-schreiben` opens two blocks. On the tablet only one of them changed. **Writes cannot be undone**, and slot A shares the RPMB, see [BUILDING.md](BUILDING.md#key-store-in-the-tee) |
-| Widevine | – | partly | L3 starts, playback not tested. L1 needs the closed secure path |
-| Crypto blocks of the SoC | `dxcc_sec@10210000` … | missing | belong to the secure world |
+| Widevine | – | partly | L3 starts, playback not tested |
+| Crypto blocks of the SoC | `dxcc_sec@10210000` … | not needed | belong to the secure world |
 
-## In Xiaomi's devicetree, but not fitted
+## Nodes without hardware
+
+For those who compare the devicetrees: Xiaomi's describes these parts, too, but the tablet does not have them.
 
 Flash LED `lm3643`, amplifier `rt5512`, regulator `rt5133`, USB-C chip `fusb303`, touch `gt9886` and `gt9896s`, fingerprint reader, infrared sender, vibration motor, pen.

@@ -24,20 +24,58 @@ This repository is for two groups:
 
 All results come from one tablet: 4 GB of memory, panel `0x36`. [HARDWARE.md](HARDWARE.md) lists every part.
 
-| Works, tested on the tablet | Partly | Built in, not tested on the tablet | Does not work |
-|---|---|---|---|
-| Display at 90 and 60 Hz, backlight, touch, power key | Bluetooth: finds devices with both drivers, pairing and sound not tested | Volume keys, cover switch | Camera ISP; the CPU computes the picture |
-| GPU with panfrost, clock follows the load | Charging: 1.5 A at a PC, 2 A charger not tested | USB host: sticks, mice, sound | Fast charging above 5 V |
-| CPU clock, idle states, throttling | Standby: about 10 mA over one hour with the 26 MHz clock off; the power key wakes it up, cover and charger not tested | Vulkan (PanVK), off by default | Streaming in HD (Widevine L1) |
-| Internal storage (UFS), microSD | Widevine L3 starts, playback not tested | Daily version with hardened kernel | Tap to wake, step counter |
-| WiFi 5 GHz with WPA3, with the open driver or MediaTek's | Pstore: empty after a crash | | Memory clock scaling (DVFSRC) |
-| Speakers, both microphones | WiFi hotspot: starts on 2.4 and 5 GHz, no device has joined it yet | | Hotspot beside a WiFi connection |
-| Video decoder: H.264, HEVC, VP9 | Wi-Fi Direct: search and group with the open driver, no second device tested | | |
-| Video encoder: H.264 up to 1080p30 | Key store in the TEE, off by default: a PIN works, also after a restart; needs writes to the RPMB | | |
-| Both cameras, autofocus on the rear | | | |
-| Rotation and light sensor, battery gauge | | | |
-| USB device: adb, MTP; standby with USB | | | |
-| Encrypted `/data` with metadata, Android's thermal service | | | |
+### Does not work yet
+
+The hardware can do this, the software here cannot:
+
+| What | Today |
+|---|---|
+| Fast charging | only with 5 V, not with 9 V |
+| Camera ISP | both cameras work, but the CPU computes the picture; in very low light it is dark |
+| Tap to wake | only the power key turns the display on |
+| Step counter | the accelerometer works; its step counter needs a configuration file that is not loaded |
+| Hotspot beside a WiFi connection | WiFi disconnects while the hotspot runs and comes back afterwards |
+| "Erase all data" in the settings | there is no recovery; a script on the PC does it |
+| Memory clock scaling (DVFSRC) | the clock stays as the bootloader set it |
+| Crash log in memory (pstore) | empty after a crash; the log is only on the microSD card |
+
+And two limits that can hit you with another tablet or in another country:
+
+- **Other panels** than `0x36` are not driven by this kernel.
+- **WiFi with the open driver** transmits only in 31 European countries.
+
+More, with the details: [known problems](BUILDING.md#known-problems).
+
+### Not tested yet
+
+| What | What is known |
+|---|---|
+| Bluetooth: pairing and sound | finds devices with both drivers |
+| Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver |
+| Volume keys, cover switch | built in |
+| Waking up by cover or charger | the power key wakes the tablet up |
+| Charger with 5 V and 2 A | 1.5 A at a PC works |
+| USB sticks, mice, sound cards | tested in QEMU only |
+| Playback with Widevine L3 | the service starts |
+| Vulkan (PanVK) | built in, off by default |
+| Daily version with hardened kernel | built; only the development version ran on the tablet |
+
+### Works, tested on the tablet
+
+| Area | What |
+|---|---|
+| Display | 90 and 60 Hz, backlight, touch, power key, rotation and light sensor |
+| Speed | GPU with panfrost, clock of CPU and GPU follows the load, throttling |
+| Storage | internal storage (UFS), microSD, encrypted `/data` with metadata |
+| WiFi | 5 GHz with WPA3, with the open driver or MediaTek's |
+| Sound | speakers, both microphones |
+| Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
+| Cameras | both, autofocus on the rear |
+| Battery | gauge, charging at a PC, about 10 mA in standby, Android's thermal service |
+| USB | adb, MTP; standby with USB |
+| Key store in the TEE | off by default. A PIN works, also after a restart; needs writes to the RPMB |
+
+### Tests
 
 **Which state was tested:** the whole series, as the development version with the open radio drivers and the key store in the TEE. The kernel of the test differs from the patches here only in a comment, a help text and one assignment without effect. The long test on 25 December 2026 took under three hours and had no crash:
 
@@ -51,7 +89,7 @@ All results come from one tablet: 4 GB of memory, panel `0x36`. [HARDWARE.md](HA
 | 100 keys in the TEE, right and wrong PIN | as expected, only the two allowed blocks of the RPMB are used |
 | Three failed starts | the fourth stops in the bootloader, the logs are on the microSD card |
 
-Some results in the table above come from earlier versions; the [patch list](patches-yunluo/README.md) and the patches say which. The daily version has not run on the tablet, only the development version.
+Some results under "Works" come from earlier versions; the [patch list](patches-yunluo/README.md) and the patches say which.
 
 **Two sets of radio drivers:** the system contains the open drivers (`mt7615e`, `btmtkuart`) and MediaTek's. The boot image picks one of them, the open ones are the default. The open ones transmit only in 31 European countries. See [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth).
 

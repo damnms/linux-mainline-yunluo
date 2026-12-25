@@ -362,6 +362,7 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
 - "Erase all data" in the settings does not work, there is no recovery. Use `android/intern-schreiben.sh leeren`.
 - When the display turns on, the IOMMU seldom reports one read fault. The picture is right.
+- Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.
 - In very low light the cameras are dark, the front one more than the rear.
 - The kernel log of a crash is only on the microSD card; ramoops stays empty.
 

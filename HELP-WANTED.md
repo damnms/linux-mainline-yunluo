@@ -105,7 +105,7 @@ First step for the radio as a whole: test with a second device and report the ke
 
 "Signed: yes" means that the image carries two certificates; for nearly all of them the boot log also reports a successful check. The preloader has a format of its own, see there. The tablet the log comes from is unlocked and still checks. What happens after a failed check is unknown, and trying it risks the tablet.
 
-Not needed, because the tablet works without them or does not have them: the video processor VCP (switched off in Xiaomi's devicetree), firmware for the Mali-G57 (`panfrost` loads none), the video codecs, GPS, FM radio and the modem. No use of an audio DSP was found in the devicetree; the CPU handles the sound. The command queue GCE needs no firmware file in the vendor driver; a mainline driver exists for it.
+Not needed, because the tablet works without them: the video processor VCP (switched off in Xiaomi's devicetree), firmware for the Mali-G57 (`panfrost` loads none) and for the video codecs. No use of an audio DSP was found in the devicetree; the CPU handles the sound. The command queue GCE needs no firmware file in the vendor driver; a mainline driver exists for it.
 
 ### Firmware of the radio
 
