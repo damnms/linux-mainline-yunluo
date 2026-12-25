@@ -1,0 +1,105 @@
+--- a/bau/pruefung/funk-emu.c
++++ b/bau/pruefung/funk-emu.c
+@@ -28,6 +28,7 @@
+ static int halb;		module_param(halb, int, 0644);	/* nach dem Ausschalten von Bluetooth kommt ein halbes Paket, bei 2 fehlt auch die naechste Antwort auf den Schlafbefehl, bei 3 kommt von dieser nur das erste Byte */
+ static bool stumm_schlaf;
+ static bool spaet;		module_param(spaet, bool, 0644);	/* MCU antwortet spaet auf den Schlafbefehl, ihr Interrupt kommt nach dem Abschalten */
++static int kanal_ap = 36;	module_param(kanal_ap, int, 0444);	/* Kanal des Zugangspunkts, 80 MHz */
+ static bool taub;		module_param(taub, bool, 0644);		/* WLAN-Firmware schweigt */
+ 
+ #define F	0x91000000UL
+@@ -119,7 +120,7 @@
+ }
+ 
+ /*
+- * Zugangspunkt "funk-emu" auf Kanal 36: WPA2-PSK mit CCMP, WMM, HT und VHT80. Er beantwortet Anmeldung und Handschlag,
++ * Zugangspunkt "funk-emu" auf Kanal kanal_ap: WPA2-PSK mit CCMP, WMM, HT und VHT80. Er beantwortet Anmeldung und Handschlag,
+  * ARP und Ping fuer 10.9.9.1. Verschluesselt wird nichts, geprueft werden Schluessel, Reihenfolge und Beschreibung.
+  */
+ static const u8 AP[6] = { 2, 0, 0, 0, 0, 0xaa };
+@@ -168,7 +169,7 @@
+ 	if (a->geheim) { g |= BIT(25); put_unaligned_le32(a->pn, q); put_unaligned_le16(a->pn >> 32, q + 4); q += 16; }
+ 	put_unaligned_le32(1 << 12 | 0xb, q); put_unaligned_le32(120 << 0 | 120 << 8, q + 12); q += 24;
+ 	put_unaligned_le32(2U << 29 | g | len, p);
+-	put_unaligned_le32((a->kl ? ap_kanal : 36) << 8 | (a->uebersetzt ? BIT(23) | BIT(22) : 0) | a->amsdu << 24 |
++	put_unaligned_le32((a->kl ? ap_kanal : kanal_ap) << 8 | (a->uebersetzt ? BIT(23) | BIT(22) : 0) | a->amsdu << 24 |
+ 			   (a->gruppe ? 3 << 1 | (a->uebersetzt ? 1 << 6 : BIT(4)) : 1 << 1), p + 4);
+ 	put_unaligned_le32(BIT(31) | (a->geheim ? 4 << 12 : 0) | (a->gruppe ? a->geheim ? gtk_idx : 0xff : a->kl ? kl_idx : sta_idx), p + 8);
+ 	memset(p + 16, 0xee, 4);
+@@ -179,16 +180,57 @@
+ 	abgeben(0, len);
+ }
+ 
++static u8 mitte(int k) { return k < 149 ? (k - 36) / 16 * 16 + 42 : (k - 149) / 16 * 16 + 155; }
++
++/* Kanal in die Elemente HT und VHT Operation eintragen */
++static void kanal_ein(u8 *p, int n)
++{
++	int i;
++
++	for (i = 0; i + 5 < n; i++) {
++		if (p[i] == 61 && p[i + 1] == 22) { p[i + 2] = kanal_ap; p[i + 3] = (kanal_ap - (kanal_ap < 149 ? 36 : 149)) / 4 & 1 ? 7 : 5; }
++		if (p[i] == 192 && p[i + 1] == 5 && p[i + 2] == 1) p[i + 3] = mitte(kanal_ap);
++	}
++}
++
+ static void beacon(void)
+ {
+-	static const u8 b[] = {
++	static u8 b[] = {
+ 		0x80, 0, 0, 0, 255, 255, 255, 255, 255, 255, 2, 0, 0, 0, 0, 0xaa, 2, 0, 0, 0, 0, 0xaa, 0x10, 0,
+ 		1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0x11, 0, 0, 8, 'f', 'u', 'n', 'k', '-', 'e', 'm', 'u',
+ 		RATEN, 5, 4, 0, 2, 0, 0, RSN, FAEHIG, 0xdd, 9, 0x50, 0x6f, 0x9a, 9, 2, 2, 0, 0x25, 1 };
+ 
++	kanal_ein(b, sizeof(b));
+ 	empfang(&(struct art){ .gruppe = true }, NULL, 0, b, sizeof(b) - (besitzer ? 0 : 11));
+ }
+ 
++/* echo KANAL >/sys/module/funk_emu/parameters/wechsel: Der Zugangspunkt kuendigt den Wechsel an und sendet dann dort */
++static int neu, schritt;
++static void wechseln(struct work_struct *a)
++{
++	u8 b[] = { 0x80, 0, 0, 0, 255, 255, 255, 255, 255, 255, 2, 0, 0, 0, 0, 0xaa, 2, 0, 0, 0, 0, 0xaa, 0x10, 0,
++		2, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0x11, 0, 0, 8, 'f', 'u', 'n', 'k', '-', 'e', 'm', 'u', RATEN, 5, 4, 0, 2, 0, 0,
++		37, 3, 0, neu, 3, 62, 1, (neu - (neu < 149 ? 36 : 149)) / 4 & 1 ? 3 : 1, RSN, FAEHIG, 196, 5, 194, 3, 1, mitte(neu), 0 };
++
++	if (!schritt) {
++		pr_info("funk-emu: Zugangspunkt wechselt von %d auf %d\n", kanal_ap, neu);
++		kanal_ein(b, sizeof(b)); empfang(&(struct art){ .gruppe = true }, NULL, 0, b, sizeof(b));
++	} else { kanal_ap = neu; beacon(); }
++	melde();
++	if (++schritt < 12) schedule_delayed_work(to_delayed_work(a), schritt == 1 ? HZ / 3 : HZ / 5);
++}
++static DECLARE_DELAYED_WORK(wechsel_werk, wechseln);
++static int wechsel_an(const char *v, const struct kernel_param *p)
++{
++	int r = kstrtoint(v, 0, &neu);
++
++	schritt = 0;
++	if (!r) schedule_delayed_work(&wechsel_werk, 0);
++	return r;
++}
++static const struct kernel_param_ops wechsel_ops = { .set = wechsel_an };
++module_param_cb(wechsel, &wechsel_ops, NULL, 0200);
++
+ static void eapol(u16 info, const u8 *d, u16 n)
+ {
+ 	static u8 wdh;
+@@ -457,7 +499,7 @@
+ 		u8 r[30 + sizeof(ies)] = { 0x10 };
+ 
+ 		memcpy(r + 4, STA, 6); memcpy(r + 10, AP, 6); memcpy(r + 16, AP, 6); r[22] = 0x30;
+-		r[24] = 0x11; r[28] = 1; r[29] = 0xc0; memcpy(r + 30, ies, sizeof(ies));
++		r[24] = 0x11; r[28] = 1; r[29] = 0xc0; memcpy(r + 30, ies, sizeof(ies)); kanal_ein(r + 30, sizeof(ies));
+ 		empfang(&(struct art){}, NULL, 0, r, sizeof(r));
+ 		paar_ok = gruppe_ok = gestoert = false; pn = gpn = 0;
+ 		memset(anonce, 0x33, 32); memset(gtk, 0x77, 16);
+@@ -885,7 +927,7 @@
+ 			melde();
+ 		}
+ 		break;
+-	case 0x18004200: S(0, 0x4200); break;	/* der Treiber quittiert alles, was er las */
++	case 0x18004200: S(L(0x4200) & ~v, 0x4200); break;
+ 	case 0x18004204: melde(); break;
+ 	case 0x18004154: S(v & 1 ? 0x10001 : 0, 0x4154); break;
+ 	case 0x18004208: S(v & ~0xau, 0x4208); break;

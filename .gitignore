@@ -41,6 +41,7 @@
 /tmp/
 /qemu/*
 !/qemu/*.py
+!/qemu/*.sh
 !/qemu/stand/
 !/qemu/quelle/
 /android/video-hal/test/

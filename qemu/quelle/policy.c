@@ -3,6 +3,8 @@
 // policy laden DATEI BEFEHL...     SELinux-Regeln laden, in die Testdomaene wechseln, BEFEHL starten
 // policy label KONTEXT DATEI...    Dateien beschriften
 // policy als KONTEXT BEFEHL...     BEFEHL in einer anderen Domaene starten
+// policy mount ART QUELLE ZIEL WORT...   einbinden wie "mount" in einer rc-Datei: bekannte Woerter sind Schalter, das letzte sonst Optionen
+// policy umount ART ZIEL           ausbinden
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +49,30 @@ int main(int argc, char **argv)
 	} else if (!strcmp(argv[1], "als")) {
 		if (schreibe("/proc/self/attr/exec", argv[2], strlen(argv[2])))
 			execvp(argv[3], argv + 3);
+	} else if (!strcmp(argv[1], "mount") && argc > 4) {
+		static const struct { const char *name; unsigned long wert; } schalter[] = {
+			{ "ro", MS_RDONLY }, { "noatime", MS_NOATIME }, { "nosuid", MS_NOSUID }, { "nodev", MS_NODEV }, { "noexec", MS_NOEXEC },
+		};
+		const char *optionen = NULL;
+		unsigned long s = 0;
+
+		for (int i = 5; i < argc; i++) {
+			unsigned int n = 0;
+
+			while (n < sizeof(schalter) / sizeof(*schalter) && strcmp(argv[i], schalter[n].name))
+				n++;
+			if (n < sizeof(schalter) / sizeof(*schalter))
+				s |= schalter[n].wert;
+			else if (i == argc - 1)
+				optionen = argv[i];
+			else
+				return fprintf(stderr, "unbekannt: %s\n", argv[i]), 1;
+		}
+		if (!mount(argv[3], argv[4], argv[2], s, optionen))
+			return 0;
+	} else if (!strcmp(argv[1], "umount")) {
+		if (!umount(argv[3]))
+			return 0;
 	}
 	perror(argv[3]);
 	return 1;

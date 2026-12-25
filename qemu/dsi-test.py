@@ -32,14 +32,14 @@ open(log_datei, 'w').write(log)
 kern = '\n'.join(z for z in log.splitlines() if re.match(r'\[ *\d+\.\d+\] ', z))
 faelle = re.findall(r'(not ok|ok) \d+ (abzug_90hz|hs_trail_formel|abzug_60hz|breite_raender|ungueltig)\b', kern)
 panel = ['kaltstart_wie_xiaomi', 'kennung_einmal', 'fremdes_panel',
-         'uebernahme_ohne_befehl', 'aus_wie_xiaomi', 'ganz_aus_und_an', 'bias_fehlt', 'strom_bleibt_an', 'zwei_raten']
+         'uebernahme_ohne_befehl', 'aus_wie_xiaomi', 'ganz_aus_und_an', 'touch_braucht_strom', 'bias_fehlt', 'strom_bleibt_an', 'zwei_raten']
 pfaelle = re.findall(r'(not ok|ok) \d+ (' + '|'.join(panel) + r')\b', kern)
 pruef = {
     'KUnit: 5 Faelle bestanden': sorted({f for e, f in faelle if e == 'ok'}) == sorted(
         ['abzug_90hz', 'hs_trail_formel', 'abzug_60hz', 'breite_raender', 'ungueltig']),
     'KUnit: kein Fehlschlag': 'not ok' not in kern,
     'KUnit: Suite bestanden': re.search(r'\] ok \d+ mtk-dsi-cphy', kern) is not None,
-    'KUnit Panel: 9 Faelle bestanden': sorted({f for e, f in pfaelle if e == 'ok'}) == sorted(panel),
+    'KUnit Panel: 10 Faelle bestanden': sorted({f for e, f in pfaelle if e == 'ok'}) == sorted(panel),
     'KUnit Panel: Suite bestanden': re.search(r'\] ok \d+ panel-l83', kern) is not None,
     'bild 3 entlaedt die Pruefmodule': 'bild: Pruefmodule entladen' in log and 'NACH_STUFE3 0' in log,
     'bild 4 laedt sie wieder': 'NACH_STUFE4 3' in log,

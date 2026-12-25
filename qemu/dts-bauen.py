@@ -144,6 +144,7 @@ sim = """
 	};
 	spi-test {
 		compatible = "test,spi-nt36523";
+		phandle = <0x7ffffff6>;
 		interrupts = <0 101 1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -153,6 +154,8 @@ sim = """
 			spi-max-frequency = <15000000>;
 			interrupts = <0 101 1>;
 			firmware-name = "novatek_nt36523_L83_fw01.bin";
+			panel = <0x7ffffff6>;
+			wakeup-source;
 		};
 	};
 """
