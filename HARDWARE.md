@@ -1,0 +1,146 @@
+# Hardware of the Redmi Pad and its state with mainline Linux
+
+State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
+
+| State | Meaning |
+|---|---|
+| **works** | implemented and tested on the tablet |
+| **partly** | a part of the function is missing or was not tested on the tablet |
+| **untested** | implemented and built, not tested on the tablet |
+| **missing** | not implemented |
+| **not fitted** | not in the tablet, or switched off in Xiaomi's devicetree |
+
+## SoC
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| CPU 6× Cortex-A55, 2× Cortex-A76 | `/cpus` | works | |
+| CPU clock and voltage | `performance-controller@0011bc00` | works | `mediatek-cpufreq-hw`, throttles at 85 °C |
+| CPU idle states | `/cpus/idle-states` | partly | core, cluster and MCUSYS off work. The deeper states while the system is awake saved nothing and are off |
+| Interrupt controller, timers | `systimer@10017000` | works | |
+| PMU of the CPU | `pmu`, `dsu-pmu-0` | partly | works with `simpleperf`; `arm_dsu_pmu` has to be loaded by hand |
+| Clocks | several | partly | the clocks of ISP, IPE and CAM_RAW are not in the devicetree |
+| Power domains | `power-controller@10006000` | partly | the driver knows all of them, ISP, IPE and CAM_RAW are not in the devicetree |
+| Pin control, external interrupts | `pinctrl` | works | |
+| Watchdog, restart mode | `watchdog@10007000` | works | |
+| PMIC wrapper, MT6366 | `pwrap@10026000` | works | regulators, keys, ADC, sound |
+| eFuse | `efuse@11c10000` | works | |
+| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0040` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0079` they return no value after the first deep sleep; Android also starts without them |
+| Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
+| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature; the backlight is not limited |
+| Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | missing | |
+| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C |
+| GPU at 976 and 1003 MHz | `gpufreq` | missing | needs `vsram` to follow |
+| Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | missing | the firmware of the bootloader runs, Linux does not talk to it |
+| Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | missing | stays as the bootloader set it |
+| Bandwidth control | `interconnect`, `/mmdvfs` | missing | |
+| Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key wakes the tablet up, cover and charger not tested |
+| Clock gating by hardware (DCM), spread spectrum | `/dcm@10001000`, `/fhctl@1000ce00` | missing | |
+| DMA (CQDMA, UART) | `cq_dma@10212000` | missing | |
+| Serial ports | `serial@11002000` | missing | not reachable on the tablet |
+| IOMMU, SMI | `iommu@14016000` | works | display, decoder, encoder, camera. Seldom one read fault of the display when it turns on |
+| Command queue (GCE) | `gce@10228000` | missing | |
+| Sensor hub (SCP) | `scp@10500000` | missing | the sensors are connected to the CPU directly |
+| Video processor (VCP) | `vcp@1ec00000` | missing | decoder and encoder do not need it |
+| Real-time clock | in the MT6366 | works | Xiaomi counts the years from 1968 |
+| Random generator | `/hwrng` | works | through the firmware |
+| Crash log (ramoops) | `/reserved-memory` | partly | set up, but empty after a crash |
+| NPU | – | not fitted | |
+
+## Battery and charging
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| Charger Silergy SY6970 | `i2c@11017000/bq2589x@6A` | partly | driver `bq25890`; 1.5 A at a PC port that offers it, 0.5 A at others; 2 A from a 5 V charger not tested |
+| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | missing | |
+| Coulomb counter | `mtk_gauge` in the MT6366 | works | level, current and learned capacity; the scale was not checked against the charger |
+| Protection by temperature | `/lk_charger` | works | with simulated temperatures; the real ones were 25 to 30 °C |
+| Battery ID | `bat_id_adc` | missing | one fixed table |
+
+## Display
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| Panel `0x36`, DSI over C-PHY | `dsi@14013000/panel1@0` | works | 1200 × 2000, 90 and 60 Hz |
+| Other panels (`0x44`) | `panel2@0`, `panel3@0` | missing | tablets with them get no picture |
+| Display path OVL0 to DITHER | `disp_ovl0@14005000` … | works | |
+| Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | missing | the blocks pass the picture through |
+| OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | missing | the GPU does this work |
+| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby |
+
+## Input and sensors
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| Touchscreen NT36523 | `spi0@1100a000/novatek@0` | works | ten fingers, firmware from the own tablet |
+| Tap to wake | same | missing | |
+| Power key | `mt6366keys/power` | works | turns the screen on and wakes the tablet from deep sleep with steps A to D |
+| Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
+| Cover switch | `/gpio-keys/hall_key` | untested | |
+| Accelerometer BMA4xx | `spi2@11012000` | works | |
+| Light sensor BU27030 | I2C 1, 0x38 | works | the factor for the cover glass is an estimate |
+| Proximity sensor SX932x for the radio power | I2C 1, 0x28 | missing | answers, not used |
+
+## Video and cameras
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| Video decoder | `vdec@16000000` | works | H.264, HEVC, VP9 up to 2560 × 1440, HEVC and VP9 also with 10 bit; 63 clips bit-exact against software. AV1 in software |
+| Video encoder | `venc@17000000` | works | H.264 up to 1080p at 30 fps. At low bit rates worse than the software encoder, about 6 dB in a 640 × 360 call |
+| JPEG encoder, scaler (MDP) | `jpgenc@17030000`, `mdp@1f000000` | missing | |
+| Rear camera GC08A3 | `i2c@11eb2000/camera_main@20` | works | 8 MP photos, 1080p video at 30 fps |
+| Front camera HI846 | `i2c@11eb1000/camera_sub@40` | works | same, four sizes up to 3264 × 2448 |
+| Autofocus motor | `i2c@11eb2000/camera_main_af@18` | works | |
+| Camera EEPROMs | `camera_eeprom0@51` | partly | values of one tablet are fixed in the tuning files |
+| Camera receiver SENINF, CAMSV | `seninf1@1a004000`, `camsv2_legacy@1a092000` | works | under load an earlier driver once warned about a buffer at the stop; the fix is only tested in QEMU |
+| Camera ISP | `cam1_legacy@1a030000`, `dip_a0@15021000` … | missing | no open driver; libcamera's software ISP is used |
+
+## Sound
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| Audio front end, codec in the MT6366 | `mt6789-afe-pcm@11210000` | works | |
+| 4 amplifiers SIA8159 | `i2c@11015000/sipa_i2c@28` … | works | |
+| 2 microphones | `sound` | works | |
+| Analog headphones at USB-C | `i2c@1101a000/et7480@42` | missing | unknown whether the switch is fitted |
+| Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | |
+
+## Radio
+
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0157` to `0173`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+
+The column "State" holds for both sets unless the notes say something else.
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; transmits only in 31 countries |
+| Bluetooth | `btif@1100c000` | partly | finds devices; pairing and sound not tested |
+| Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. The WiFi connection ends while it runs and comes back afterwards |
+| Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
+| Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts one answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
+| Miracast | – | missing | |
+| GPS, mobile network, FM radio | – | not fitted | |
+
+## USB and storage
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| USB device | `usb0@11200000` | works | adb, MTP; without DMA |
+| USB host, 5 V output | same | untested | tested in QEMU only |
+| USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role not |
+| Internal storage UFS 2.2 | `ufshci@11270000` | works | |
+| Encryption in the UFS controller | same | missing | the CPU encrypts, 280 to 334 MB/s |
+| microSD | `mmc@11240000` | works | up to SDR104, 84 MiB/s |
+
+## Security
+
+| Part | Vendor node | State | Notes |
+|---|---|---|---|
+| Secure world (MICROTRUST) | `/utos` | partly | off by default. Android starts with its KeyMint and Gatekeeper. With `tee-schreiben` a PIN works, also after a restart and after deep sleep, as does the waiting time after wrong PINs. Without it a PIN cannot be set |
+| RPMB | in the UFS | partly | reads work. The driver refuses all writes by default; the switch `tee-schreiben` opens two blocks. On the tablet only one of them changed. **Writes cannot be undone**, and slot A shares the RPMB, see [BUILDING.md](BUILDING.md#key-store-in-the-tee) |
+| Widevine | – | partly | L3 starts, playback not tested. L1 needs the closed secure path |
+| Crypto blocks of the SoC | `dxcc_sec@10210000` … | missing | belong to the secure world |
+
+## In Xiaomi's devicetree, but not fitted
+
+Flash LED `lm3643`, amplifier `rt5512`, regulator `rt5133`, USB-C chip `fusb303`, touch `gt9886` and `gt9896s`, fingerprint reader, infrared sender, vibration motor, pen.
