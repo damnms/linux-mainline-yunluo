@@ -22,7 +22,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | WiFi | `mt76/mt7615` works and is the default, `mainline/0167` to `0175` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
 | Bluetooth | `btmtkuart` finds devices, `mainline/0165` and `0166` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
 | Power and start of the radio | `mtk-connsys`, `mainline/0159` to `0164` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 181 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 193 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | high |
 | Panel power, `local/0013` and `0014` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | small |
 | Deep sleep switches, `local/0009` | all steps on by default, one hour of standby and 20 restarts tested | some weeks of daily use, then drop the switches | small | high |
@@ -33,7 +33,9 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | small, needed for the scaler |
 | Scaler (MDP), JPEG encoder | missing | variants of the mainline drivers, not checked how close they are | medium | small |
 | Encryption in the UFS controller | the CPU encrypts | the crypto support of the UFS core; the way the keys get in is unknown | medium | small |
-| Analog headphones at USB-C | the switch `et7480` is fitted, the driver is in work | **a tester** with an analog adapter from USB-C to 3.5 mm, one without a sound chip of its own: sound on both sides, microphone, buttons, unplugging, and USB and charging afterwards | small | medium |
+| Analog headphones at USB-C, `mainline/0182` to `0191` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
+| Proximity sensor at the antennas, `mainline/0192` and `0193` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
+| Step counter | missing, only a file of Bosch is in the way | a file with a license, then a small addition to `bma4xx`, see [below](#step-counter) | small with the file | medium |
 | Fast charging with 9 V | works with one charger with Quick Charge 2.0: `local/0011`, `0012` | tests with more chargers, then `bq25890`; Pump Express | medium | medium |
 
 `local/0002`, `0003`, `0005` to `0008`, `0010` and `0017` are test aids or belong to this one tablet and stay out. `local/0015` and `0016` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0020` then move into the devicetree of the board.
@@ -82,6 +84,70 @@ Shortly after boot, in 4 of 10 starts of one test and in none of 25 starts of a 
 | First step | trace `serdev_device_write_buf`, `ttyport_receive_buf` and the interrupts of the BTIF during a start, and compare the order of the steps with `wmt` in MediaTek's driver. **Such a trace contains the Bluetooth address, remove it before you post one** |
 
 First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0160` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
+
+### Analog headphones at USB-C
+
+A switch chip connects the data lines of the port to the headphone output, only as long as the port controller reports an analog adapter. Everything else, also a missing or failing switch, leaves the port on USB. **Nobody here has an adapter, so sound, microphone, buttons, volume and noise are untested.**
+
+| | |
+|---|---|
+| Tested without an adapter | the switch goes to audio and back to USB, adb works again afterwards. With headphones reported by a test module, Android plays to the headphone output with the speaker amplifiers off, records from the headset, and goes back |
+| Tested in QEMU only | the driver with simulated chips, USB host beside it, a missing driver of the switch (`qemu/kopfhoerer-test.py`) |
+| The switch | I2C 6, address 0x42, registers like the FSA4480. Its ID register reads `0x49`, the maker is unknown. The vendor kernel knows `0xf1` as DIO4480 and treats every other ID as ET7480 (`0x88`). No data sheet is public, the steps come from `sound/soc/et7480` in the vendor kernel. **Please report the ID of your tablet** |
+| Microphone and buttons | the accessory detection in the MT6366. The correction of its ADC by a fuse is left out, Linux has no driver for the fuses of this PMIC |
+| Debug UART | in the vendor kernel GPIO 111 is high while headphones are connected, and the names of its two states say that it turns a UART off. So the side pins of the port (SBU) may carry a serial console while it is low. Not measured |
+| Clock of the detection | on after every boot, also without the driver (register `0x220c`, bit 0 clear). The vendor driver leaves it on as well. Whether turning it off saves power, and whether the interrupt can then still be cleared, was not tried |
+
+#### How to test
+
+Needed: an adapter from USB-C to 3.5 mm *without* a sound chip of its own (often called passive), headphones without a microphone, a headset with buttons, the normal USB cable, the development version of the system.
+
+1. **Do not wear the headphones yet**, nobody has tried the volume. Android keeps a volume of its own for headphones, so the one set for the speakers does not count.
+2. Run `android/tablet/kopfhoerer.sh start 300`, then unplug the cable. adb does not work while the adapter is plugged in.
+3. Plug in the adapter with the headphones and set the media volume to the lowest step. Play music, listen from a distance first, then put them on. Unplug after a few seconds. Do it again with the plug of the adapter turned around, and with the headset.
+4. Plug in the USB cable after the 300 seconds, then run `android/tablet/kopfhoerer.sh holen`. Without this step the tablet restarts 4 minutes later, that is the way back to USB if something hangs.
+5. Plug in a USB stick or a mouse, and charge the tablet: both have to work as before.
+
+| Check | Expected |
+|---|---|
+| Sound | on both sides, left is left; the speakers are silent |
+| Unplugging | sound comes from the speakers again |
+| Plug turned around | the same |
+| Headset | a recording uses its microphone; the buttons pause and change the volume |
+| Headphones pulled out of the adapter and put back | noticed after a few seconds |
+| Noise | no loud click when plugging in |
+
+Please report the result of every line, the name of the adapter and the file `logs/kopfhoerer-DATE.txt`. It holds registers of the switch, the kind of the sound output, pressed buttons of the headset and kernel lines of these drivers, no names, addresses or serial numbers. Look through it before you send it.
+
+If USB does not come back: unplug everything and hold the power key until the tablet restarts.
+
+### Proximity sensor at the antennas
+
+| | |
+|---|---|
+| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0192` and `0193` |
+| Purpose | sensors of this kind (SAR) tell the radio to send with less power near a body. That Xiaomi's system does this here was not observed; its firmware for the SCP reads the chip |
+| Works | the three electrodes measure, each with values of its own in the registers. The settings of the electrodes are those of the vendor firmware |
+| A read gives 0 | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. The driver lets the chip sleep between two reads, so the average probably starts anew each time. Channel 3 has no electrode |
+| Hidden from Android | on purpose: Android expects a proximity sensor at the screen, and apps would turn the screen off with this one. `iio.sx9324.disable = true` in `android/geraet/sensors.conf` |
+| WiFi | nothing lowers the transmit power. `mt76` has an interface for it (`set_sar_specs`), but the MT6789 variant turns it off (`sar_capa = NULL`), because this radio gets its limits from tables that go to the firmware. **The tablet therefore sends with the same power near a body as away from it** |
+| Unknown | which electrode belongs to which antenna, the thresholds of the vendor, how much less power the vendor uses, whether the interrupt of the chip is connected |
+| First step | keep the chip awake and watch the values while a hand comes near: as root write 1 to `events/in_proximity0_thresh_either_en` in the folder of the device under `/sys/bus/iio/devices/`, then read `in_proximity0_raw` again and again. Not tried yet |
+| After that | reduced limits for the MT6789 in `mt7615`, and a small service that chooses them. Only ever lower the power, never raise it |
+
+### Step counter
+
+The accelerometer can count steps by itself, also while the CPU sleeps. It does so only after Linux has loaded a configuration file of Bosch into it. **No such file with a license is known for this chip.** That is the only reason why it is missing.
+
+| | |
+|---|---|
+| Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0152` |
+| Bosch's own code | on 25 December 2026 [Bosch's GitHub](https://github.com/boschsensortec) has, of the BMA4 series, only the BMA400 and the [BMA456](https://github.com/boschsensortec/BMA456_SensorAPI). The files of the BMA456 are under BSD-3-Clause and two of its variants count steps, but its ID is `0x16`. Whether such a file runs on this chip is unknown and was not tried |
+| linux-firmware | has nothing for the BMA4 series. It does have the file for another Bosch sensor, the BMI260, under BSD-3-Clause, taken from ChromiumOS. So the way is open once a license is clear |
+| Xiaomi's system | the SCP runs the sensor, with closed firmware. **Do not take the file from there**, it has no license |
+| In Linux | `bma4xx` has to load the file and offer a channel for the steps. Android's sensor service here already turns such a channel into a step counter |
+| First step | ask Bosch which model has the ID `0x10` and for its configuration file under the license of the BMA456, best for linux-firmware |
+| Other ways | an open program for the [SCP](#scp-sensor-hub). Counting on the CPU works without the file, but keeps the tablet awake |
 
 ## Closed parts
 
@@ -213,7 +279,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | registers and mailboxes: `drivers/misc/mediatek/scp` in the vendor kernel. The devicetree lists its tasks: sensors, location, wake word, ultrasound and speaker processing. Mainline has `mtk_scp` for the MT8186, MT8188, MT8192 and MT8195, which loads a firmware from Linux. The ChromiumOS EC project has [open firmware](https://chromium.googlesource.com/chromiumos/platform/ec/+/refs/heads/firmware-geralt-15842.B-main/chip/mt_scp/) for the SCP of the MT8188 and others |
 | Open | whether Linux may load its own program into the SCP of the MT6789 or whether the secure firmware blocks it |
 | First step | in the rescue system, read the control registers of the SCP and compare them with the MT8188 variant of `mtk_scp` |
-| Estimate | medium if Linux may load it, else not possible; benefit medium: step counter, wake word. **The best candidate for an open firmware on this tablet** |
+| Estimate | medium if Linux may load it, else not possible; benefit medium: a [step counter](#step-counter) without the file of Bosch, wake word. **The best candidate for an open firmware on this tablet** |
 
 ### Camera processor CCU and image processing
 
@@ -302,7 +368,8 @@ A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in 
 | Linux drivers | `mtk-connsys` and its interface to `btmtkuart` |
 | WiFi drivers | review of the MT6789 variant of `mt7615`, removal after a long sleep |
 | Serial ports or MediaTek's WMT | [the cut off answer](#the-cut-off-answer-of-the-radios-processor) |
-| The same tablet | hotspot, Wi-Fi Direct and Bluetooth headphones |
+| The same tablet | hotspot, Wi-Fi Direct and Bluetooth headphones; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
+| Bosch sensors | [the file for the step counter](#step-counter) |
 | Kernel process | one of the series marked "ready for a human review" in the [patch list](patches-yunluo/README.md) |
 | Bootloaders | U-Boot as a second stage |
 | Microcontrollers | SCP |

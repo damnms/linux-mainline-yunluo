@@ -344,6 +344,7 @@ The RPMB of the storage is a special case: writes to it cannot be undone. `treib
 | `qemu/android-kernel-test.py [alltag]` | whether the Android kernel offers what Android needs |
 | `werkzeuge/modul-reihenfolge.py bau/out-android` | `yunluo-module.sh` loads every module after those it needs |
 | `werkzeuge/selinux-pruefen.py userdebug user` | SELinux rules, after an Android build |
+| `android/tablet/kopfhoerer.sh ohne` | on the running tablet, one minute, development version: the switch for headphones at USB-C and the change of the output, without an adapter. With one see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | `android/tablet/pruefen.sh einbau` | on the running tablet: modules, codecs, cameras, idle states |
 
 The scripts write their logs to `logs/` and temporary files to `tmp/` in the project folder. Git ignores both. Most messages of the drivers are debug messages. The development kernel turns them on with `echo 'module NAME +p' > /sys/kernel/debug/dynamic_debug/control`.

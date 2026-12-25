@@ -76,10 +76,10 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Power key | `mt6366keys/power` | works | turns the screen on and wakes the tablet from deep sleep with steps A to D |
 | Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
-| Accelerometer BMA4xx | `spi2@11012000` | works | |
-| Step counter | same | missing | |
+| Accelerometer, Bosch, ID `0x10` | `spi2@11012000` | works | registers like the BMA422, the exact model is unknown |
+| Step counter | same | missing | the chip counts only after it got a configuration file of Bosch. No file with a license is known for this ID, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Light sensor BU27030 | I2C 1, 0x38 | works | the factor for the cover glass is an estimate |
-| Proximity sensor SX932x for the radio power | I2C 1, 0x28 | missing | answers, not used |
+| Proximity sensor SX9325 at the antennas | I2C 1, 0x28 | partly | all three electrodes measure, the effect of a hand was not tested. It is not at the screen, so it is hidden from Android on purpose, and nothing lowers the transmit power with it, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
 ## Video and cameras
 
@@ -102,7 +102,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Audio front end, codec in the MT6366 | `mt6789-afe-pcm@11210000` | works | |
 | 4 amplifiers SIA8159 | `i2c@11015000/sipa_i2c@28` … | works | |
 | 2 microphones | `sound` | works | |
-| Analog headphones at USB-C | `i2c@1101a000/et7480@42` | missing | the switch is fitted, it answers on I2C. Mainline has the driver `fsa4480` for a similar chip |
+| Analog headphones at USB-C | `i2c@1101a000/et7480@42`, `accdet` | untested | sound, microphone and three buttons are built in. On the tablet the switch goes to audio and back, and Android changes the output. No adapter was here, see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | |
 
 ## Radio

@@ -54,7 +54,8 @@ The hardware can do this, the software here cannot:
 |---|---|
 | Fast charging with MediaTek's Pump Express | missing; 9 V works with a charger that has Quick Charge 2.0 |
 | Camera ISP | both cameras work, but the CPU computes the picture; in very low light it is dark |
-| Step counter | the accelerometer works; its step counter needs a configuration file that is not loaded |
+| Step counter | the accelerometer works; its step counter needs a file of Bosch, and none with a license is known, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
+| Less transmit power near a body | the sensor at the antennas measures, but nothing uses it yet, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 | Memory clock scaling (DVFSRC) | the clock stays as the bootloader set it |
 
 And two limits that can hit you with another tablet or in another country:
@@ -73,6 +74,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Volume keys, cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
 | USB sticks, mice, sound cards | tested in QEMU only |
+| Analog headphones and headsets at USB-C | built in; needs somebody with an adapter, see [the instructions](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Playback with Widevine L3 | the service starts |
 | Vulkan (PanVK) | built in, off by default |
 
@@ -114,7 +116,7 @@ Some results under "Works" come from earlier versions; the [patch list](patches-
 
 ## For kernel developers
 
-205 patches on v7.4 (`87b69755cfd3`): 181 in `mainline/`, 20 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+217 patches on v7.4 (`87b69755cfd3`): 193 in `mainline/`, 20 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
@@ -126,14 +128,16 @@ Some results under "Works" come from earlier versions; the [patch list](patches-
 | Charger, battery, sound, cameras, sensors, clock | `0131`–`0156` | one driver or property each |
 | Deep sleep of the SoC | `0157`, `0158` | needs the idle states `0178`–`0180` |
 | WiFi and Bluetooth | `0159`–`0175` | start of the radio `0159`–`0164`, Bluetooth `0165`, `0166`, WiFi `0167`–`0175`. Each works only with those before it |
-| Devicetree | `0176`–`0181` | comes last, needs all bindings |
+| Devicetree | `0176`–`0181` | needs all bindings before it |
+| Headphones at USB-C | `0182`–`0191` | not tested with an adapter; `0182` to `0185`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0192`, `0193` | one ID for an existing driver, and its node |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 120 and 17 are by damnms, written with Claude Code. Three in `android/` are by Google.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 132 and 19 are by damnms, written with Claude Code. Three in `android/` are by Google.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
-- **Checked on the PC:** each of the 205 states builds alone with `W=1`; `dt_binding_check` reports nothing.
+- **Checked on the PC:** each of the 217 states builds alone with `W=1`; `dt_binding_check` reports nothing.
 - **Open questions:** in the status line of each group in the patch list, and for the radio in [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth).
 
 ## Layout
