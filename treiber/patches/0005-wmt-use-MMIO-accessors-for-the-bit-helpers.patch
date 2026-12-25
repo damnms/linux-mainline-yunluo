@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:05:38 +0100
+Subject: [PATCH] wmt: use MMIO accessors for the bit helpers
+
+A plain read-modify-write through a pointer is not visible to the MMIO
+tracepoints, which the register check in QEMU relies on.
+---
+ .../common/common_main/platform/include/mtk_wcn_consys_hw.h | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/connectivity/common/common_main/platform/include/mtk_wcn_consys_hw.h b/connectivity/common/common_main/platform/include/mtk_wcn_consys_hw.h
+index 0fe28ea..1621b6c 100644
+--- a/connectivity/common/common_main/platform/include/mtk_wcn_consys_hw.h
++++ b/connectivity/common/common_main/platform/include/mtk_wcn_consys_hw.h
+@@ -44,8 +44,10 @@
+ #define CONSYS_PAGED_DUMP_SIZE (32*KBYTE)
+ #define CONSYS_EMI_MEM_SIZE (96*KBYTE) /*coredump space , 96K is enough */
+ 
+-#define CONSYS_SET_BIT(REG, BITVAL) (*((volatile UINT32 *)(REG)) |= ((UINT32)(BITVAL)))
+-#define CONSYS_CLR_BIT(REG, BITVAL) ((*(volatile UINT32 *)(REG)) &= ~((UINT32)(BITVAL)))
++#define CONSYS_SET_BIT(REG, BITVAL) \
++	writel(readl((volatile void *)(REG)) | (UINT32)(BITVAL), (volatile void *)(REG))
++#define CONSYS_CLR_BIT(REG, BITVAL) \
++	writel(readl((volatile void *)(REG)) & ~(UINT32)(BITVAL), (volatile void *)(REG))
+ #define CONSYS_CLR_BIT_WITH_KEY(REG, BITVAL, KEY) {\
+ 	UINT32 val = (*(volatile UINT32 *)(REG)); \
+ 	val &= ~((UINT32)(BITVAL)); \

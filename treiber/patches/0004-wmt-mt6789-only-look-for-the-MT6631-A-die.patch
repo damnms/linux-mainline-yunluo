@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:01:52 +0100
+Subject: [PATCH] wmt: mt6789: only look for the MT6631 A-die
+
+The search for an MT6635 raises the VS2 buck and drives GPIO 68. On the
+Redmi Pad both belong to other parts of the board. Also switch everything
+off again when the CONNSYS chip id does not show up.
+---
+ connectivity/common/common_main/platform/mt6789.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/connectivity/common/common_main/platform/mt6789.c b/connectivity/common/common_main/platform/mt6789.c
+index 54a3b3d..aecee77 100644
+--- a/connectivity/common/common_main/platform/mt6789.c
++++ b/connectivity/common/common_main/platform/mt6789.c
+@@ -1348,7 +1348,8 @@ static UINT32 consys_adie_chipid_checking_flow(UINT32 adie)
+ 	udelay(10);
+ 	if (polling_consys_chipid() < 0) {
+ 		WMT_PLAT_PR_INFO("polling_consys_chipid failed\n");
+-		return 0;
++		iounmap(conn_rf_spi_base);
++		goto power_off;
+ 	}
+ 	WMT_PLAT_PR_DBG("polling_consys_chipid ok\n");
+ 	consys_set_access_emi_hw_mode();
+@@ -1389,6 +1390,7 @@ static UINT32 consys_adie_chipid_checking_flow(UINT32 adie)
+ 
+ 	iounmap(conn_rf_spi_base);
+ 
++power_off:
+ 	consys_hw_power_ctrl(DISABLE);
+ 	consys_set_if_pinmux(DISABLE);
+ 
+@@ -1416,8 +1418,10 @@ static INT32 consys_adie_chipid_detect(VOID)
+ 	while ((retry-- > 0) && (chipid == -1)) {
+ 		if (consys_adie_chipid_checking_flow(PRIMARY_ADIE) == PRIMARY_ADIE)
+ 			chipid = PRIMARY_ADIE;
+-		else if (consys_adie_chipid_checking_flow(SECONDARY_ADIE) == SECONDARY_ADIE)
+-			chipid = SECONDARY_ADIE;
++		/*
++		 * The Redmi Pad has an MT6631. Looking for an MT6635 raises VS2
++		 * and drives GPIO 68, which belong to other parts of this board.
++		 */
+ 	}
+ 	WMT_PLAT_PR_INFO("A-die chip id = %x\n", chipid);
+ 

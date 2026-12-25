@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 15:05:22 +0100
+Subject: [PATCH] wmt: do not use the MMC core even when the kernel has one
+
+---
+ connectivity/common/common_main/linux/sdio_none.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/connectivity/common/common_main/linux/sdio_none.c b/connectivity/common/common_main/linux/sdio_none.c
+index bcb75de..17adf25 100644
+--- a/connectivity/common/common_main/linux/sdio_none.c
++++ b/connectivity/common/common_main/linux/sdio_none.c
+@@ -1,13 +1,12 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+- * The MMC core functions wmt_drv links against, for kernels without MMC.
++ * Empty versions of the MMC core functions wmt_drv links against.
+  *
+  * SDIO is only used by the external combo chips. An SoC with CONNSYS inside
+- * talks over BTIF, so nothing here is ever reached with a real function.
++ * talks over BTIF, so nothing here is ever reached with a real function. They
++ * also stay in place when the kernel has an MMC core: wmt_drv must neither
++ * depend on it nor bind to anything on the bus of the microSD card.
+  */
+-#include <linux/kconfig.h>
+-
+-#if !IS_REACHABLE(CONFIG_MMC)
+ #include <linux/errno.h>
+ #include <linux/mmc/sdio_func.h>
+ #include <linux/module.h>
+@@ -89,4 +88,3 @@ int sdio_set_host_pm_flags(struct sdio_func *func, mmc_pm_flag_t flags)
+ {
+ 	return -ENODEV;
+ }
+-#endif

@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 21:40:45 +0100
+Subject: [PATCH] wmt: set up the log memory of the firmware
+
+Only the wlan module was built with CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH.
+Without the memory the firmware sends every log line as an event, and
+each event ends system sleep.
+---
+ Makefile | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Makefile b/Makefile
+index 7a52b97..a85f8d6 100644
+--- a/Makefile
++++ b/Makefile
+@@ -28,6 +28,7 @@ CONNSYS_CCFLAGS := \
+ 	-I$(CONNSYS_ROOT)/connectivity/common/common_main/linux/include \
+ 	-I$(CONNSYS_ROOT)/connectivity/common/debug_utility \
+ 	-I$(CONNSYS_ROOT)/connectivity/power_throttling \
++	-DCONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH \
+ 	-include $(CONNSYS_ROOT)/include/linux/connsys_compat.h \
+ 	-Wno-error
+ 

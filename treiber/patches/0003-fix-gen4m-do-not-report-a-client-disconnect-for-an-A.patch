@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:45:35 +0100
+Subject: [PATCH] fix(gen4m): do not report a client disconnect for an AP
+
+When an AP with a connected client is stopped, p2pFuncStopComplete()
+sets eCurrentOPMode back to OP_MODE_INFRASTRUCTURE before the deauth of
+the client is done. p2pRoleFsmDeauthComplete() then takes the BSS for a
+client and calls cfg80211_disconnected() while the netdev is still an
+AP. cfg80211 rejects the event with a warning:
+
+  WARNING: CPU: 6 PID: 98 at net/wireless/sme.c:1103
+  __cfg80211_disconnected+0x184/0x20c [cfg80211]
+
+Check the interface type first, like p2pNetUnregister() and
+mtk_p2p_cfg80211_del_iface() do. Nothing else changes: cfg80211 already
+dropped the event.
+---
+ .../wlan/core/gen4m/os/linux/gl_p2p_kal.c        | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/connectivity/wlan/core/gen4m/os/linux/gl_p2p_kal.c b/connectivity/wlan/core/gen4m/os/linux/gl_p2p_kal.c
+index 0682c84..ee17ec2 100644
+--- a/connectivity/wlan/core/gen4m/os/linux/gl_p2p_kal.c
++++ b/connectivity/wlan/core/gen4m/os/linux/gl_p2p_kal.c
+@@ -1540,6 +1540,7 @@ kalP2PGCIndicateConnectionStatus(IN struct GLUE_INFO *prGlueInfo,
+ {
+ 	struct GL_P2P_INFO *prGlueP2pInfo = (struct GL_P2P_INFO *) NULL;
+ 	struct ADAPTER *prAdapter = NULL;
++	struct wireless_dev *prWdev = NULL;
+ 
+ 	do {
+ 		if (prGlueInfo == NULL) {
+@@ -1577,6 +1578,21 @@ kalP2PGCIndicateConnectionStatus(IN struct GLUE_INFO *prGlueInfo,
+ 
+ 			prP2pConnInfo->eConnRequest = P2P_CONNECTION_TYPE_IDLE;
+ 		} else {
++			/* When an AP stops, the OP mode is back to
++			 * INFRASTRUCTURE before the deauth of the last
++			 * client is done, while the netdev is still an AP.
++			 * cfg80211 only accepts this event for a client.
++			 */
++			prWdev = prGlueP2pInfo->aprRoleHandler->ieee80211_ptr;
++			if ((prWdev == NULL) ||
++			    ((prWdev->iftype != NL80211_IFTYPE_STATION) &&
++			     (prWdev->iftype != NL80211_IFTYPE_P2P_CLIENT))) {
++				DBGLOG(P2P, INFO,
++					"skip disconnection event, not a client, reason=%d\n",
++					u2StatusReason);
++				break;
++			}
++
+ 			DBGLOG(INIT, INFO,
+ 				"indicate disconnection event to kernel, reason=%d, locally_generated=%d\n",
+ 				u2StatusReason,

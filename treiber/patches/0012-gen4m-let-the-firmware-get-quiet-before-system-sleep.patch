@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 21:40:45 +0100
+Subject: [PATCH] gen4m: let the firmware get quiet before system sleep
+
+---
+ .../wlan/core/gen4m/os/linux/gl_cfg80211.c    | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c b/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c
+index 9d95367..312b7ea 100644
+--- a/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c
++++ b/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c
+@@ -6206,6 +6206,23 @@ cfg80211_regd_set_wiphy(IN struct wiphy *prWiphy)
+ }
+ #endif
+ 
++/*
++ * The firmware answers the suspend commands with events for some 60 ms. Armed
++ * as a wakeup source by then, the interrupt would end s2idle at once. Wait
++ * until the firmware has owned the chip for 30 ms, at most 300 ms.
++ */
++static void mtk_cfg80211_wait_fw_quiet(struct ADAPTER *prAdapter)
++{
++	int i, quiet = 0;
++
++	for (i = 0; i < 60 && quiet < 6; i++) {
++		usleep_range(5000, 6000);
++		quiet = READ_ONCE(prAdapter->fgIsFwOwn) ? quiet + 1 : 0;
++	}
++	if (quiet < 6)
++		DBGLOG(REQ, WARN, "firmware does not get quiet\n");
++}
++
+ int mtk_cfg80211_suspend(struct wiphy *wiphy,
+ 			 struct cfg80211_wowlan *wow)
+ {
+@@ -6227,6 +6244,8 @@ int mtk_cfg80211_suspend(struct wiphy *wiphy,
+ 			prGlueInfo->fgIsInSuspendMode = TRUE;
+ 			wlanSetSuspendMode(prGlueInfo, TRUE);
+ 			p2pSetSuspendMode(prGlueInfo, TRUE);
++			if (wow)
++				mtk_cfg80211_wait_fw_quiet(prGlueInfo->prAdapter);
+ 		}
+ 	}
+ 

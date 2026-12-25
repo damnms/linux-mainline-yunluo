@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:14:58 +0100
+Subject: [PATCH] wmt: switch the chip off when it cannot be recovered
+
+After ten failed resets the driver left the power domain, vcn18 and vcn33
+on, and vcn28 with one use count per attempt. Power the chip off at the
+end, let the LPBK off request do the same for a chip without users, and
+balance the efuse use of vcn28.
+---
+ connectivity/common/common_main/core/wmt_core.c    | 13 +++++++++----
+ connectivity/common/common_main/core/wmt_lib.c     | 14 ++++++++++++++
+ .../common_main/platform/mtk_wcn_consys_hw.c       | 10 ++++++++++
+ 3 files changed, 33 insertions(+), 4 deletions(-)
+
+diff --git a/connectivity/common/common_main/core/wmt_core.c b/connectivity/common/common_main/core/wmt_core.c
+index b57fe0a..867d955 100644
+--- a/connectivity/common/common_main/core/wmt_core.c
++++ b/connectivity/common/common_main/core/wmt_core.c
+@@ -1256,8 +1256,9 @@ static INT32 opfunc_pwr_off(P_WMT_OP pWmtOp)
+ 		osal_assert(0);
+ 		return -WMT_ERRCODE_READYTO_OFF;
+ 	}
+-	/* wmt and stp are initialized successfully */
+-	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_FUNC_ON) {
++	/* wmt and stp are initialized successfully, or stp was left open by a failed init */
++	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_FUNC_ON ||
++	    osal_test_bit(WMT_STAT_STP_OPEN, &gDevWmt.state)) {
+ 		iRet = wmt_core_stp_deinit();
+ 		if (iRet) {
+ 			WMT_WARN_FUNC("wmt_core_stp_deinit fail (%d)\n", iRet);
+@@ -1400,7 +1401,10 @@ static INT32 opfunc_func_off(P_WMT_OP pWmtOp)
+ 		WMT_WARN_FUNC
+ 		    ("WMT-CORE: Fun(%d) DRV_STS_[0x%x] already non-FUN_ON in wmt_func_off\n",
+ 		     drvType, gMtkWmtCtx.eDrvStatus[drvType]);
+-		/* needs to check 4 subsystem's state? */
++		/* A chip reset may have brought the chip up again without any user. */
++		if (drvType == WMTDRV_TYPE_LPBK &&
++		    gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] != DRV_STS_POWER_OFF)
++			return opfunc_try_pwr_off(pWmtOp);
+ 		return 0;
+ 	} else if (WMTDRV_TYPE_WMT > drvType || WMTDRV_TYPE_ANT == drvType || WMTDRV_TYPE_GPSL5 == drvType) {
+ 		if (gpWmtFuncOps[drvType] && gpWmtFuncOps[drvType]->func_off) {
+@@ -2227,7 +2231,8 @@ static INT32 opfunc_sw_rst(P_WMT_OP pWmtOp)
+ 		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_FUNC_ON;
+ 	} else {
+ 		WMT_ERR_FUNC("WMT-CORE: SW Rst failed\n");
+-		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_POWER_OFF;
++		/* The chip is still powered, whoever gives up has to switch it off. */
++		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_POWER_ON;
+ 	}
+ 
+ 	return iRet;
+diff --git a/connectivity/common/common_main/core/wmt_lib.c b/connectivity/common/common_main/core/wmt_lib.c
+index 6124cfc..69d0dbc 100644
+--- a/connectivity/common/common_main/core/wmt_lib.c
++++ b/connectivity/common/common_main/core/wmt_lib.c
+@@ -2345,6 +2345,17 @@ MTK_WCN_BOOL wmt_lib_sw_rst(INT32 baudRst)
+ }
+ 
+ 
++static MTK_WCN_BOOL wmt_lib_reset_pwr_off(VOID)
++{
++	P_OSAL_OP pOp = wmt_lib_get_free_op();
++
++	if (!pOp)
++		return MTK_WCN_BOOL_FALSE;
++	pOp->op.opId = WMT_OPID_PWR_OFF;
++	pOp->signal.timeoutValue = MAX_FUNC_OFF_TIME;
++	return wmt_lib_put_act_op(pOp);
++}
++
+ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
+ {
+ #define RETRYTIMES 10
+@@ -2433,6 +2444,9 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
+ 	if (bRet == MTK_WCN_BOOL_FALSE) {
+ 		rstMsg = WMTRSTMSG_RESET_END_FAIL;
+ 		WMT_INFO_FUNC("[whole chip reset] fail! retries = %d\n", RETRYTIMES - retries);
++		/* Do not leave the regulators and the power domain on for a dead chip. */
++		if (wmt_lib_reset_pwr_off() == MTK_WCN_BOOL_FALSE)
++			WMT_ERR_FUNC("[whole chip reset] power off failed!\n");
+ 	} else {
+ 		rstMsg = WMTRSTMSG_RESET_END;
+ 		WMT_INFO_FUNC("[whole chip reset] ok! retries = %d\n", RETRYTIMES - retries);
+diff --git a/connectivity/common/common_main/platform/mtk_wcn_consys_hw.c b/connectivity/common/common_main/platform/mtk_wcn_consys_hw.c
+index 73bdb2d..3376c04 100644
+--- a/connectivity/common/common_main/platform/mtk_wcn_consys_hw.c
++++ b/connectivity/common/common_main/platform/mtk_wcn_consys_hw.c
+@@ -786,6 +786,9 @@ INT32 mtk_wcn_consys_hw_reg_ctrl(UINT32 on, UINT32 co_clock_type)
+ 				wmt_consys_ic_ops->consys_ic_clock_buffer_ctrl(DISABLE);
+ 		}
+ 
++		/* Still on if the firmware never got as far as reading the efuse. */
++		mtk_wcn_consys_hw_efuse_paldo_ctrl(DISABLE, co_clock_type);
++
+ 		if (co_clock_type == 0) {
+ 			if (wmt_consys_ic_ops->consys_ic_vcn28_hw_mode_ctrl)
+ 				wmt_consys_ic_ops->consys_ic_vcn28_hw_mode_ctrl(DISABLE);
+@@ -825,6 +828,13 @@ EXPORT_SYMBOL(mtk_wcn_consys_hw_wifi_paldo_ctrl);
+ 
+ INT32 mtk_wcn_consys_hw_efuse_paldo_ctrl(UINT32 enable, UINT32 co_clock_type)
+ {
++	static MTK_WCN_BOOL is_on;
++
++	/* Keep the regulator use count balanced when a firmware start fails half way. */
++	if (is_on == !!enable)
++		return 0;
++	is_on = !!enable;
++
+ 	if (co_clock_type) {
+ 		if (wmt_consys_ic_ops->consys_ic_hw_vcn28_ctrl)
+ 			wmt_consys_ic_ops->consys_ic_hw_vcn28_ctrl(enable);

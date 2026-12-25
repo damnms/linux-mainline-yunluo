@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:51:44 +0100
+Subject: [PATCH] compat: keep the last character in strncpy
+
+The import mapped strncpy() to strscpy(). Most callers pass the length of
+the text, so every key and value of wifi.cfg lost its last character and
+none of the settings applied. The country stayed the one of the
+calibration data.
+---
+ include/linux/connsys_compat.h | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/connsys_compat.h b/include/linux/connsys_compat.h
+index 7682e37..6b1c425 100644
+--- a/include/linux/connsys_compat.h
++++ b/include/linux/connsys_compat.h
+@@ -26,9 +26,19 @@
+ #include <linux/pid.h>
+ #include <net/iw_handler.h>
+ 
++/*
++ * Same result as the strncpy() the drivers were written for: up to n characters,
++ * padded with zeros, no terminator if the text fills n. strscpy() is no substitute,
++ * callers that pass the text length would lose the last character.
++ */
+ static inline char *_connsys_strncpy(char *dst, const char *src, size_t n)
+ {
+-	strscpy(dst, src, n);
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = '\0';
+ 	return dst;
+ }
+ #ifndef strncpy

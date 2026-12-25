@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:01:16 +0100
+Subject: [PATCH] compat: convert dates without RTC_LIB
+
+---
+ include/linux/connsys_compat.h | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/include/linux/connsys_compat.h b/include/linux/connsys_compat.h
+index 8907995..7682e37 100644
+--- a/include/linux/connsys_compat.h
++++ b/include/linux/connsys_compat.h
+@@ -119,6 +119,24 @@ static inline void _connsys_netif_napi_add_4(struct net_device *dev, struct napi
+ #define netif_napi_add(...) _connsys_netif_napi_add_X(, ##__VA_ARGS__, \
+ 	_connsys_netif_napi_add_4(__VA_ARGS__), _connsys_netif_napi_add_3(__VA_ARGS__))
+ 
++/* RTC_LIB comes with the RTC drivers. Only the date conversion is needed. */
++#if !IS_ENABLED(CONFIG_RTC_LIB)
++#include <linux/rtc.h>
++#include <linux/time.h>
++static inline void _connsys_time64_to_rtc_tm(time64_t time, struct rtc_time *tm)
++{
++	struct tm t;
++
++	time64_to_tm(time, 0, &t);
++	*tm = (struct rtc_time) {
++		.tm_sec = t.tm_sec, .tm_min = t.tm_min, .tm_hour = t.tm_hour,
++		.tm_mday = t.tm_mday, .tm_mon = t.tm_mon, .tm_year = t.tm_year,
++		.tm_wday = t.tm_wday, .tm_yday = t.tm_yday,
++	};
++}
++#define rtc_time64_to_tm(time, tm) _connsys_time64_to_rtc_tm(time, tm)
++#endif
++
+ #define find_task_by_vpid(nr) pid_task(find_vpid(nr), PIDTYPE_PID)
+ #define sched_setattr(p, attr) (0)
+ #define wireless_send_event(dev, cmd, wrqu, extra) \

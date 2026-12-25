@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:05:38 +0100
+Subject: [PATCH] bt: send Android's radio settings and power offsets
+
+The factory record holds power offsets for every channel. Android sends
+them before each start, this driver did not. Take the address from the
+same record and refuse to start without it. Do not log the address.
+---
+ connectivity/bt/hci_mtk_stp.c | 66 ++++++++++++++++++++++++++++++-----
+ 1 file changed, 58 insertions(+), 8 deletions(-)
+
+diff --git a/connectivity/bt/hci_mtk_stp.c b/connectivity/bt/hci_mtk_stp.c
+index 9b0dd60..8ffbaa3 100644
+--- a/connectivity/bt/hci_mtk_stp.c
++++ b/connectivity/bt/hci_mtk_stp.c
+@@ -13,6 +13,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/firmware.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -367,19 +368,68 @@ static bool hci_mtk_stp_parse_bdaddr(const char *str, bdaddr_t *out)
+ 	return true;
+ }
+ 
++/*
++ * The factory data sits in a 440 byte NVRAM record. Android sends the radio
++ * settings and the per-channel power offsets before every start. Most offsets
++ * are negative, so without them the chip may transmit with more power than
++ * under Android. No record, no Bluetooth.
++ */
++#define MTK_BT_NVRAM_NAME	"BT_Addr"
++#define MTK_BT_NVRAM_SIZE	440
++#define MTK_BT_NVRAM_RADIO	12
++#define MTK_BT_NVRAM_RADIO_EXT	36
++#define MTK_BT_NVRAM_OFFSETS	88
++#define MTK_BT_OFFSETS_SIZE	96
++#define MTK_HCI_OP_SET_RADIO	0xfc79
++#define MTK_HCI_OP_SET_OFFSETS	0xfc93
++
++static int hci_mtk_stp_cmd(struct hci_dev *hdev, u16 op, u32 len, const void *data)
++{
++	struct sk_buff *skb = __hci_cmd_sync(hdev, op, len, data, HCI_INIT_TIMEOUT);
++
++	if (IS_ERR(skb)) {
++		bt_dev_err(hdev, "command 0x%04x failed (%ld)", op, PTR_ERR(skb));
++		return PTR_ERR(skb);
++	}
++	kfree_skb(skb);
++	return 0;
++}
++
+ static int hci_mtk_stp_setup(struct hci_dev *hdev)
+ {
++	const struct firmware *fw;
+ 	bdaddr_t bdaddr;
++	u8 radio[8];
++	int err, i;
+ 
+-	if (hci_mtk_stp_parse_bdaddr(g_mtk_bt_bdaddr, &bdaddr)) {
+-		int err = hci_mtk_stp_set_bdaddr(hdev, &bdaddr);
+-
+-		if (err)
+-			bt_dev_warn(hdev, "factory BD_ADDR setup ignored (%d)", err);
+-		else
+-			bt_dev_info(hdev, "programmed factory BD_ADDR %pMR", &bdaddr);
++	err = request_firmware(&fw, MTK_BT_NVRAM_NAME, &hdev->dev);
++	if (err)
++		return err;
++	if (fw->size != MTK_BT_NVRAM_SIZE) {
++		bt_dev_err(hdev, "NVRAM record has %zu bytes", fw->size);
++		err = -EINVAL;
++		goto out;
+ 	}
+-	return 0;
++
++	if (!hci_mtk_stp_parse_bdaddr(g_mtk_bt_bdaddr, &bdaddr))
++		for (i = 0; i < 6; i++)
++			bdaddr.b[i] = fw->data[5 - i];
++	err = hci_mtk_stp_set_bdaddr(hdev, &bdaddr);
++	if (err)
++		goto out;
++
++	memcpy(radio, fw->data + MTK_BT_NVRAM_RADIO, 6);
++	memcpy(radio + 6, fw->data + MTK_BT_NVRAM_RADIO_EXT, 2);
++	err = hci_mtk_stp_cmd(hdev, MTK_HCI_OP_SET_RADIO, sizeof(radio), radio);
++	if (err)
++		goto out;
++	err = hci_mtk_stp_cmd(hdev, MTK_HCI_OP_SET_OFFSETS, MTK_BT_OFFSETS_SIZE,
++			      fw->data + MTK_BT_NVRAM_OFFSETS);
++	if (!err)
++		bt_dev_info(hdev, "factory address, radio settings and power offsets set");
++out:
++	release_firmware(fw);
++	return err;
+ }
+ 
+ static int hci_mtk_stp_register(void)

@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:51:44 +0100
+Subject: [PATCH] gen4m: show the country in use without single SKU
+
+/proc/net/wlan/country read a variable that is only set with single SKU
+and always said 00 on this chip.
+---
+ connectivity/wlan/core/gen4m/os/linux/gl_proc.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/connectivity/wlan/core/gen4m/os/linux/gl_proc.c b/connectivity/wlan/core/gen4m/os/linux/gl_proc.c
+index 69f455e..a9ffe06 100644
+--- a/connectivity/wlan/core/gen4m/os/linux/gl_proc.c
++++ b/connectivity/wlan/core/gen4m/os/linux/gl_proc.c
+@@ -1195,6 +1195,13 @@ static ssize_t procCountryRead(struct file *filp, char __user *buf,
+ 	}
+ 
+ 	country = rlmDomainGetCountryCode();
++	/* Without single SKU the firmware gets u2CountryCode, first letter in the high byte. */
++	if (!regd_is_single_sku_en()) {
++		country = 0;
++		if (g_prGlueInfo_proc && g_prGlueInfo_proc->prAdapter)
++			country = swab16(g_prGlueInfo_proc->prAdapter
++					 ->rWifiVar.u2CountryCode);
++	}
+ 
+ 	if (country)
+ 		kalSnprintf(pucProcBuf, PROC_MAX_BUF_SIZE,

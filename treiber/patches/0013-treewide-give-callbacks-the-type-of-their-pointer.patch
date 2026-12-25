@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:42:12 +0100
+Subject: [PATCH] treewide: give callbacks the type of their pointer
+
+Three functions had another type than the pointer they are called
+through. A kernel with CONFIG_CFI stops there.
+---
+ connectivity/common/common_main/core/wmt_exp.c       |  2 +-
+ connectivity/common/common_main/include/wmt_exp.h    |  2 +-
+ connectivity/common/common_main/linux/wmt_dev.c      |  8 +++++++-
+ connectivity/wlan/core/gen4m/os/linux/gl_wext_priv.c | 10 ++++------
+ 4 files changed, 13 insertions(+), 9 deletions(-)
+
+diff --git a/connectivity/common/common_main/core/wmt_exp.c b/connectivity/common/common_main/core/wmt_exp.c
+index 835f29a..b791de6 100644
+--- a/connectivity/common/common_main/core/wmt_exp.c
++++ b/connectivity/common/common_main/core/wmt_exp.c
+@@ -228,7 +228,7 @@ EXPORT_SYMBOL(mtk_wcn_wmt_func_on);
+ *enable/disable thermal sensor function: true(1)/false(0)
+ *read thermal sensor function:thermal value
+ */
+-VOID mtk_wcn_wmt_func_ctrl_for_plat(UINT32 on, ENUM_WMTDRV_TYPE_T type)
++VOID mtk_wcn_wmt_func_ctrl_for_plat(UINT32 on, UINT32 type)
+ {
+ 	MTK_WCN_BOOL ret;
+ 
+diff --git a/connectivity/common/common_main/include/wmt_exp.h b/connectivity/common/common_main/include/wmt_exp.h
+index 7941f11..5b8e5a6 100644
+--- a/connectivity/common/common_main/include/wmt_exp.h
++++ b/connectivity/common/common_main/include/wmt_exp.h
+@@ -420,7 +420,7 @@ extern ENUM_WMT_ANT_RAM_STATUS mtk_wcn_wmt_ant_ram_ctrl(ENUM_WMT_ANT_RAM_CTRL ct
+ extern INT32 wmt_lib_set_aif(enum CMB_STUB_AIF_X aif, MTK_WCN_BOOL share);	/* set AUDIO interface options */
+ extern VOID wmt_lib_ps_irq_cb(VOID);
+ 
+-extern VOID mtk_wcn_wmt_func_ctrl_for_plat(UINT32 on, ENUM_WMTDRV_TYPE_T type);
++extern VOID mtk_wcn_wmt_func_ctrl_for_plat(UINT32 on, UINT32 type);
+ 
+ extern INT32 mtk_wcn_wmt_system_state_reset(VOID);
+ extern MTK_WCN_BOOL mtk_wcn_set_connsys_power_off_flag(MTK_WCN_BOOL value);
+diff --git a/connectivity/common/common_main/linux/wmt_dev.c b/connectivity/common/common_main/linux/wmt_dev.c
+index 2f38a96..ab1d281 100644
+--- a/connectivity/common/common_main/linux/wmt_dev.c
++++ b/connectivity/common/common_main/linux/wmt_dev.c
+@@ -1596,6 +1596,12 @@ UINT8 wmt_dev_is_close(VOID)
+ 	return gWmtClose;
+ }
+ 
++/* The callback takes plain integers, CFI refuses a function with an enum */
++static INT32 wmt_dev_trigger_assert(UINT32 type, UINT32 reason)
++{
++	return wmt_lib_trigger_assert(type, reason);
++}
++
+ static INT32 WMT_init(VOID)
+ {
+ 	dev_t devID = MKDEV(gWmtMajor, 0);
+@@ -1688,7 +1694,7 @@ static INT32 WMT_init(VOID)
+ 		mtk_wcn_hif_sdio_update_cb_reg(wmt_dev_tra_sdio_update);
+ 
+ 	wmt_lib_register_thermal_ctrl_cb(wmt_dev_tm_temp_query);
+-	wmt_lib_register_trigger_assert_cb(wmt_lib_trigger_assert);
++	wmt_lib_register_trigger_assert_cb(wmt_dev_trigger_assert);
+ 
+ 	if (chip_type == WMT_CHIP_TYPE_SOC)
+ 		wmt_dev_bgw_desense_init();
+diff --git a/connectivity/wlan/core/gen4m/os/linux/gl_wext_priv.c b/connectivity/wlan/core/gen4m/os/linux/gl_wext_priv.c
+index a036da5..7512db6 100644
+--- a/connectivity/wlan/core/gen4m/os/linux/gl_wext_priv.c
++++ b/connectivity/wlan/core/gen4m/os/linux/gl_wext_priv.c
+@@ -161,8 +161,7 @@ reqExtSetConfiguration(IN struct GLUE_INFO *prGlueInfo,
+ #endif
+ 
+ static uint32_t
+-reqExtSetAcpiDevicePowerState(IN struct GLUE_INFO
+-			      *prGlueInfo,
++reqExtSetAcpiDevicePowerState(IN void *pvGlueInfo,
+ 			      IN void *pvSetBuffer, IN uint32_t u4SetBufferLen,
+ 			      OUT uint32_t *pu4SetInfoLen);
+ 
+@@ -247,7 +246,7 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		TRUE, FALSE, ENUM_OID_GLUE_EXTENSION,
+ 		sizeof(enum PARAM_DEVICE_POWER_STATE),
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) reqExtSetAcpiDevicePowerState
++		reqExtSetAcpiDevicePowerState
+ 	}
+ 	,
+ 
+@@ -3679,14 +3678,13 @@ reqExtSetConfiguration(IN struct GLUE_INFO *prGlueInfo,
+  */
+ /*----------------------------------------------------------------------------*/
+ static uint32_t
+-reqExtSetAcpiDevicePowerState(IN struct GLUE_INFO
+-			      *prGlueInfo,
++reqExtSetAcpiDevicePowerState(IN void *pvGlueInfo,
+ 			      IN void *pvSetBuffer, IN uint32_t u4SetBufferLen,
+ 			      OUT uint32_t *pu4SetInfoLen)
+ {
+ 	uint32_t rStatus = WLAN_STATUS_SUCCESS;
+ 
+-	ASSERT(prGlueInfo);
++	ASSERT(pvGlueInfo);
+ 	ASSERT(pvSetBuffer);
+ 	ASSERT(pu4SetInfoLen);
+ 
