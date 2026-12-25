@@ -210,7 +210,7 @@ The system contains the open drivers and MediaTek's. The devicetree in the boot 
 - **Hotspot:** with the open drivers it runs on `wlan1` beside the WiFi connection and takes its channel. If that channel needs radar detection (52 to 144), the hotspot uses another one of the chosen band and the radio shares its time between both. Wi-Fi Direct is off meanwhile. With MediaTek's drivers the WiFi connection ends while the hotspot runs, and there is no 5 GHz.
 - **Wi-Fi Direct:** works only with the open drivers.
 - **Sleep:** the radio's processor sleeps, so that the 26 MHz oscillator can go off in standby. That needs boot image and `vendor` from the same build: new modules with an older boot image do not start the radio.
-- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, pairing and sound with Bluetooth, the daily version.
+- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, pairing and sound with Bluetooth.
 
 ### Key store in the TEE
 
@@ -224,7 +224,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 | Switch | Effect |
 |---|---|
 | `tee` | Android starts with KeyMint and Gatekeeper of the TEE. The gate in `treiber/isee-rpmb` refuses every write to the RPMB, so a PIN cannot be set |
-| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet with the development version |
+| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet; with the daily version only that the PIN opens the lock screen |
 
 **Read this before you use `tee-schreiben`:**
 
@@ -350,8 +350,9 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 
 ## Known problems
 
-- With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key wakes it up. The volume keys, the cover, a cable, a charger and a USB stick were not tested during this sleep.
+- With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key and a double tap wake it up. The volume keys, the cover, a cable, a charger and a USB stick were not tested during this sleep.
 - WiFi on 2.4 GHz is slow while a USB cable is connected.
+- After an app was killed while it drew a heavy WebGL picture, the GPU driver once reported a page fault and a timeout. Only that app was affected.
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.

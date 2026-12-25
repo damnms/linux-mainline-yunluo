@@ -797,7 +797,7 @@ Lists: `devicetree@vger.kernel.org`, `linux-bluetooth@vger.kernel.org`
 
 ### 0167–0175 WLAN
 
-Status: **gaps, see text**. Tested on the tablet: scan, connect, throughput, sleep, start of an AP and of a Wi-Fi Direct group. Not tested: any device that connects to them, an AP on 5 GHz. The power limits of 31 countries are a table in the driver, in all other countries it does not transmit; expect the request to use the regulatory database and the power limits of the devicetree. The module cannot be removed cleanly after a long sleep. Radar detection is missing.
+Status: **gaps, see text**. Tested on the tablet: scan, connect, throughput, sleep, start of an AP on 2.4 and 5 GHz, also beside a connection, and of a Wi-Fi Direct group. Not tested: any device that connects to them. The power limits of 31 countries are a table in the driver, in all other countries it does not transmit; expect the request to use the regulatory database and the power limits of the devicetree. The module cannot be removed cleanly after a long sleep. Radar detection is missing.
 
 Apply first: 0164
 
@@ -848,7 +848,7 @@ Not for mainline.
 | 0006 | watchdog: mtk_wdt: Allow the watchdog to run during suspend | damnms | Test aid for hangs in system sleep. |
 | 0007 | pmdomain: mediatek: Log switching of the power domains | damnms | Test aid, off by default. |
 | 0008 | drm/mediatek: Add a dry run of the modeset | damnms | Test aid. |
-| 0009 | soc: mediatek: Add switches for the deep sleep of yunluo | damnms | Keeps the untested steps off until each has passed on the tablet. Then drop it. |
+| 0009 | soc: mediatek: Add switches for the deep sleep of yunluo | damnms | Turns each step on or off. A to D have passed on the tablet and are on by default. Drop it after some weeks of daily use. |
 | 0010 | power: supply: xiaomi-yunluo-battery: Add simulated temperatures | damnms | Test aid for the limits of the battery driver. |
 | 0011 | power: supply: bq25890: Add a 9 V input for the SY6970 | damnms | Tried on the tablet with one power supply. Off by default. |
 | 0012 | power: supply: xiaomi-yunluo-battery: Add a switch for 9 V input | damnms | As above. |

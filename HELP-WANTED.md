@@ -28,6 +28,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Deep sleep switches, `local/0009` | all steps on by default, one hour of standby and 20 restarts tested | some weeks of daily use, then drop the switches | small | high |
 | Secure world, `local/0004`, `0018`, `0019`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | medium |
 | GPU hangs in Mesa, `android/quellen/mesa` | a patch of lexia lim reports them, WebView blocks WebGL without it; not in Mesa itself | review and a merge request, by its author | small | medium, for every tablet with a Mali before v10 |
+| GPU page fault in `panfrost` | once in four tries, after an app was killed while it drew a heavy WebGL picture: `Unhandled Page fault`, `JOB_BUS_FAULT`, a timeout. Everything else went on | find the cause, it is unknown; first repeat it with the kernel log | medium | medium |
 | Memory and core voltage scaling (DVFSRC), bandwidth control | missing | MT6789 data for `mtk-dvfsrc` and an interconnect driver; the vendor kernel has both | medium | medium, not measured |
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | small, needed for the scaler |
 | Scaler (MDP), JPEG encoder | missing | variants of the mainline drivers, not checked how close they are | medium | small |
@@ -60,7 +61,6 @@ What is missing:
 | [The cut off answer](#the-cut-off-answer-of-the-radios-processor) to the sleep command | find the cause |
 | Power limits of other countries | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
-| GPU page fault after an app was killed while it drew a heavy WebGL picture | once in four tries: `Unhandled Page fault`, `JOB_BUS_FAULT` and a timeout in `panfrost`. Only the killed app was affected. The cause is unknown |
 | `mt7615e` could not be removed cleanly after a long sleep | cause unknown. The radio then starts only after a reboot. Not tested again since the radio's processor sleeps |
 | Standby over hours | measured for one hour: 9.9 mA, the 26 MHz oscillator is off 91 % of the time with both radios on. With WiFi alone it was 97 % over three minutes. A whole night was not measured |
 | Factory data | the drivers read `WIFI` and `BT_Addr` as firmware files. Upstream will probably ask for NVMEM |

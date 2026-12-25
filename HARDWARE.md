@@ -29,12 +29,12 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
 | Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature; the backlight is not limited |
 | Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | missing | |
-| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2 |
+| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan is built in, off and not tested |
 | GPU at 976 and 1003 MHz | `gpufreq` | missing | needs `vsram` to follow |
 | Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
 | Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | missing | stays as the bootloader set it |
 | Bandwidth control | `interconnect`, `/mmdvfs` | missing | |
-| Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key wakes the tablet up, cover and charger not tested |
+| Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key and a double tap wake the tablet up, cover and charger not tested |
 | Clock gating by hardware (DCM), spread spectrum | `/dcm@10001000`, `/fhctl@1000ce00` | missing | |
 | DMA (CQDMA, UART) | `cq_dma@10212000` | missing | |
 | Serial ports | `serial@11002000` | not needed | not reachable on the tablet |
@@ -53,7 +53,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Charger Silergy SY6970 | `i2c@11017000/bq2589x@6A` | works | driver `bq25890`; 1.5 A at a PC port that offers it, 0.5 A at others, 2 A from a 5 V charger |
 | Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | partly | Quick Charge 2.0 works: 1.5 A at 9 V, up to 2.3 A into the battery, tested with one charger. Pump Express is missing |
 | Coulomb counter | `mtk_gauge` in the MT6366 | works | level, current and learned capacity; the scale was not checked against the charger |
-| Protection by temperature | `/lk_charger` | works | with simulated temperatures; the real ones were 25 to 30 °C |
+| Protection by temperature | `/lk_charger` | works | with simulated temperatures; the real ones reached 32 °C while charging |
 | Battery ID | `bat_id_adc` | missing | one fixed table |
 
 ## Display

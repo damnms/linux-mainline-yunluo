@@ -52,7 +52,7 @@ The hardware can do this, the software here cannot:
 
 | What | Today |
 |---|---|
-| Fast charging | 9 V only from a charger with Quick Charge 2.0; MediaTek's Pump Express is missing |
+| Fast charging with MediaTek's Pump Express | missing; 9 V works with a charger that has Quick Charge 2.0 |
 | Camera ISP | both cameras work, but the CPU computes the picture; in very low light it is dark |
 | Step counter | the accelerometer works; its step counter needs a configuration file that is not loaded |
 | Memory clock scaling (DVFSRC) | the clock stays as the bootloader set it |
@@ -72,11 +72,9 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Volume keys, cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
-| Charger with 5 V and 2 A | 1.5 A at a PC works |
 | USB sticks, mice, sound cards | tested in QEMU only |
 | Playback with Widevine L3 | the service starts |
 | Vulkan (PanVK) | built in, off by default |
-| Daily version with hardened kernel | built; only the development version ran on the tablet |
 
 ### Works, tested on the tablet
 
@@ -90,14 +88,15 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Sound | speakers, both microphones |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
 | Cameras | both, autofocus on the rear |
-| Battery | gauge, charging at a PC, about 10 mA in standby, Android's thermal service |
+| Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, Android's thermal service |
 | USB | adb, MTP; standby with USB |
 | Settings | "Erase all data", without a recovery: the first stage of the boot image does it |
 | Key store in the TEE | off by default. A PIN works, also after a restart; needs writes to the RPMB |
+| Daily version | hardened kernel, no debug access. A short test passed, not the long one |
 
 ### Tests
 
-**Which state was tested:** the whole series, as the development version with the open radio drivers and the key store in the TEE. The kernel of the test differs from the patches here only in a comment, a help text and one assignment without effect. The long test on 25 December 2026 took under three hours and had no crash:
+**Which state was tested:** the development version with the open radio drivers and the key store in the TEE. The long test on 25 December 2026 took under three hours and had no crash. After it came tap to wake, charging with 9 V, the hotspot beside a WiFi connection, "Erase all data" and the report of GPU hangs for WebGL. Each of them was tested alone on the tablet. The other kernel patches changed only in form since then:
 
 | Test | Result |
 |---|---|
