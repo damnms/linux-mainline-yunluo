@@ -1,0 +1,60 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# grafik [bis]: schaltet die GPU Stufe fuer Stufe ein, bricht bei der ersten Abweichung ab.
+# bis: 1 nur Pins, 2 PMIC, 3 Regler, 4 GPU, 5 Rechentest (Vorgabe)
+bis=${1:-5}
+M=/lib/modules
+# Kernel-Log laeuft mit: was vor einem Haenger passiert, ist schon beim PC.
+cat /dev/kmsg &
+k=$!
+trap 'sleep 1; kill $k' EXIT
+sag() { echo "grafik: $*" >/dev/kmsg; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+# Die Marke muss das Kabel verlassen haben, bevor etwas Neues passiert.
+stufe() { [ "$1" -le "$bis" ] || { sag "angehalten vor Stufe $1"; exit 0; }; sag "Stufe $1: $2"; sleep 1; }
+lade() { for m; do [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" || ende "Modul $m"; done; sleep 1; }
+spm() { devmem 0x1000616c 32; }
+regler() {
+	for r in /sys/class/regulator/*/; do
+		[ "$(cat "$r/name")" = "$1" ] && { echo "$(cat "$r/microvolts") $(cat "$r/state")"; return; }
+	done
+	echo fehlt
+}
+pruefe() {
+	a=$(regler vgpu); b=$(regler vsram_gpu)
+	sag "vgpu $a, vsram_gpu $b"
+	# Ohne GPU-Treiber steht vgpu irgendwo in den Grenzen der DTS, danach auf der niedrigsten Stufe.
+	v=${a%% *}
+	if [ -d /sys/module/panfrost ]; then
+		[ "$(cat /sys/class/devfreq/*gpu*/governor)" != powersave ] || [ "$v" = 575000 ] || ende "vgpu nicht auf 575000"
+	fi
+	[ "$v" -ge 575000 ] && [ "$v" -le 743750 ] && [ "${b%% *}" = 750000 ] || ende "Spannung weicht ab"
+	[ "$1" != an ] || [ "${a#* } ${b#* }" = "enabled enabled" ] || sag "Hinweis: Regler gerade aus (GPU schlaeft)"
+}
+
+if [ -z "$TESTLAUF" ]; then
+	[ -d /sys/module/panfrost ] || {
+		s=$(spm); sag "Einschaltzustand $s"
+		[ $((s & 0x3c)) = 0 ] || ende "GPU ist schon an"
+	}
+	[ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+fi
+
+stufe 1 "Pins"
+lade pinctrl-mt6789
+stufe 2 "Verbindung zum PMIC"
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+lade mfd-core mt6397
+stufe 3 "Regler vgpu und vsram_gpu, noch aus"
+lade mt6358-regulator
+pruefe
+stufe 4 "GPU einschalten, 390 MHz"
+lade gpu-sched panfrost
+# Der Kernel schaltet nach Last um; hier fest unten, bis takt die Stufen freigibt
+echo powersave >"$(ls -d /sys/class/devfreq/*gpu*)/governor" || ende "Regler der GPU"
+pruefe an
+ls /dev/dri/renderD* >/dev/null 2>&1 || ende "kein Render-Geraet, siehe dmesg"
+stufe 5 "GPU rechnet"
+gpu-test || ende "GPU-Test"
+pruefe an
+sag "fertig"

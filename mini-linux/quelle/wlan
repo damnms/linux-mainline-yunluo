@@ -1,0 +1,168 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# wlan [bis]: WLAN Stufe fuer Stufe, bricht bei der ersten Abweichung ab.
+#   1 Regler der Funkeinheit, noch aus
+#   2 Speicherbereiche pruefen, Treiber laden, Chip und Funkteil erkennen (danach wieder aus)
+#   3 Funkeinheit einschalten, Firmware laden
+#   4 wlan0 anlegen, Land aus wifi.cfg pruefen (braucht /lib/firmware/WIFI, siehe unten)
+#   5 nur suchen (Vorgabe): Netze je Band zaehlen, Liste in /run/suche.txt
+#   6 verbinden mit /run/wlan.conf (wpa_supplicant), Adresse per DHCP
+# wlan zustand   Verbindung, Land, Domain, Regler
+# wlan aus       trennen und WLAN aus; laeuft Bluetooth nicht, geht die ganze Funkeinheit aus
+# Vorher per senden.py ins RAM: WIFI nach /lib/firmware/WIFI, das Paket funk.tar.gz nach /run
+# (Stufe 5), wlan.conf nach /run (Stufe 6). Nichts davon liegt im Image.
+bis=${1:-5}
+M=/lib/modules
+F=/run/funk
+sag() { echo "wlan: $*" >/dev/kmsg; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+stufe() { [ "$1" -le "$bis" ] || { sag "angehalten vor Stufe $1"; exit 0; }; sag "Stufe $1: $2"; sleep 1; }
+da() { [ -d "/sys/module/$(echo "$1" | tr - _)" ]; }
+lade() { for m; do da "$m" || insmod "$M/$m.ko" || ende "Modul $m"; done; }
+domain() { awk '$1 == "conn" {print $2; exit}' /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null; }
+regler() {
+	for r in /sys/class/regulator/*/; do
+		[ "$(cat "$r/name")" = "$1" ] && { echo "$(cat "$r/microvolts") $(cat "$r/state")"; return; }
+	done
+	echo fehlt
+}
+treiberfehler() { dmesg | grep -E "whole chip reset|chip reset start|EVENT_ASSERT|Internal error|BUG:|Oops" | grep -v "wlan:" | tail -n1; }
+# Nach einem Fehler setzt der Treiber den Chip bis zu zehnmal zurueck (rund 20 s). Warten, bis er
+# drei Sekunden lang aus ist.
+ruhe() {
+	i=0; n=0
+	while [ $i -lt 45 ] && [ $n -lt 3 ]; do
+		[ "$(domain)" = on ] && { n=0; connsys aus >/dev/null; } || n=$((n + 1))
+		sleep 1; i=$((i + 1))
+	done
+	[ $n = 3 ] || sag "ACHTUNG: Funkeinheit bleibt an"
+}
+gesund() { z=$(treiberfehler); [ -z "$z" ] || ende "Treiber meldet: $z"; }
+# Schreibprobe: haelt die Speichersperre den Kernel ab, liest er etwas anderes zurueck.
+probe() {
+	for a in $1 $(($1 + $2 - 4)); do
+		for w in 0x5a5aa5a5 0x00000000; do
+			devmem "$a" 32 $w; z=$(devmem "$a" 32)
+			[ $((z)) = $((w)) ] || ende "Speicher $(printf 0x%x "$a") liest $z statt $w"
+		done
+	done
+}
+land() { z=$(sed -n 's/.*Code: //p' /proc/net/wlan/country 2>/dev/null); case $z in '' | NULL) echo fehlt ;; *) printf "\\$(printf %o $((z & 255)))\\$(printf %o $((z >> 8 & 255)))\n" ;; esac; }
+# Per TCP zum DNS-Server aus DHCP: das Testnetz filtert Ping.
+netz() { nc -w 3 "$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)" 53 </dev/null >/dev/null 2>&1; }
+# wpa_supplicant laeuft unter dem Namen des Laders, killall findet ihn nicht.
+trennen() {
+	killall udhcpc 2>/dev/null
+	p=$(cat /run/wpa.pid 2>/dev/null); [ -n "$p" ] || return
+	kill "$p" 2>/dev/null; i=0
+	while [ -d "/proc/$p" ] && [ $i -lt 5 ]; do sleep 1; i=$((i + 1)); done
+	[ ! -d "/proc/$p" ] || ende "wpa_supplicant laesst sich nicht beenden"
+	rm -f /run/wpa.pid
+}
+werkzeug() {
+	[ -x $F/start ] || { [ -f /run/funk.tar.gz ] && tar xzf /run/funk.tar.gz -C /run; }
+	[ -x $F/start ] || ende "Paket fehlt: funk.tar.gz nach /run senden"
+}
+zustand() {
+	echo "Domain conn: $(domain)"
+	for r in vcn18 vcn28 vcn33; do echo "$r: $(regler $r)"; done
+	[ -d /sys/class/net/wlan0 ] || { echo "wlan0: fehlt"; return; }
+	echo "wlan0: $(cat /sys/class/net/wlan0/operstate), Land $(land)"
+	[ -x $F/start ] && $F/start iw dev wlan0 link | grep -E "freq|signal|bitrate|Not connected"
+	ip -4 addr show wlan0 | grep -q inet && echo "Adresse: vorhanden"
+}
+aus() {
+	trennen
+	if [ -d /sys/class/net/wlan0 ]; then
+		ip link set wlan0 down
+	fi
+	if [ -e /run/wlan.an ]; then
+		connsys wlan aus || ende "WLAN laesst sich nicht ausschalten"
+		rm -f /run/wlan.an
+	fi
+	if [ -c /dev/stpwmt ] && [ ! -d /sys/class/bluetooth/hci0 ]; then
+		connsys aus || ende "Funkeinheit laesst sich nicht ausschalten"
+		sleep 1; [ "$(domain)" != on ] || ende "Domain conn ist noch an"
+		sag "Funkeinheit aus: vcn18 $(regler vcn18), vcn28 $(regler vcn28), vcn33 $(regler vcn33)"
+	fi
+}
+
+case $bis in
+zustand) zustand; exit 0 ;;
+aus)	aus; exit 0 ;;
+[1-6])	;;
+*)	echo "Aufruf: wlan [1-6]  oder  wlan zustand | aus"; exit 1 ;;
+esac
+cat /dev/kmsg &
+k=$!
+trap 'sleep 1; kill $k' EXIT
+
+stufe 1 "Regler vcn18, vcn28 und vcn33"
+da pinctrl-mt6789 || lade pinctrl-mt6789
+if [ -n "$TESTLAUF" ]; then lade pwrap-test; else
+	[ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+	lade mtk-pmic-wrap
+fi
+lade mfd-core mt6397 mt6358-regulator; sleep 1
+for r in "vcn18 1800000" "vcn28 2800000" "vcn33 3300000"; do
+	z=$(regler ${r% *}); sag "${r% *}: $z"
+	[ "${z%% *}" = "${r#* }" ] || ende "Spannung von ${r% *} weicht ab"
+done
+
+stufe 2 "Speicher, Treiber, Chip"
+if ! da wmt_drv; then
+	[ -n "$TESTLAUF" ] || { probe 0x7d000000 0x500000; probe 0xbf000000 0x600000; sag "Speicherbereiche frei"; }
+	[ "$(domain)" != on ] || ende "Domain conn ist schon an"
+	[ -z "$TESTLAUF" ] || lade connsys-test
+	lade btif_drv connadp wmt_drv; sleep 1
+	connsys chip >/run/chip.txt; r=$?
+	while read -r z; do sag "$z"; done </run/chip.txt
+	[ $r = 0 ] || ende "Chip nicht erkannt"
+	[ "$(domain)" != on ] || ende "Domain conn bleibt nach der Erkennung an"
+fi
+
+stufe 3 "Funkeinheit einschalten, Firmware laden"
+if [ "$(domain)" != on ]; then
+	connsys firmware >/run/firmware.txt; r=$?
+	while read -r z; do sag "$z"; done </run/firmware.txt
+	[ $r = 0 ] || { ruhe; ende "Firmware laeuft nicht, Domain conn '$(domain)'"; }
+fi
+gesund
+sag "vcn18 $(regler vcn18), vcn28 $(regler vcn28), vcn33 $(regler vcn33)"
+
+stufe 4 "wlan0"
+[ "$(wc -c </lib/firmware/WIFI 2>/dev/null)" = 2050 ] || ende "Kalibrierdaten fehlen: WIFI nach /lib/firmware/WIFI senden"
+lade rfkill cfg80211 wmt_chrdev_wifi wlan_drv_gen4m_6789
+if [ ! -e /run/wlan.an ]; then
+	connsys wlan an >/run/wlan.txt || ende "WLAN startet nicht, siehe dmesg"
+	: >/run/wlan.an
+fi
+i=0; while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+[ -d /sys/class/net/wlan0 ] || ende "kein wlan0"
+gesund
+soll=$(sed -n 's/^Country //p' /lib/firmware/wifi.cfg | tail -n1)
+[ "$(land)" = "$soll" ] || ende "Land ist '$(land)' statt '$soll', es wird nicht gesucht"
+sag "wlan0 da, Land $soll"
+
+stufe 5 "suchen"
+werkzeug
+ip link set wlan0 up || ende "wlan0 up"
+sleep 1
+$F/start iw dev wlan0 scan >/run/suche.txt 2>/run/suche.err || ende "Suche: $(tail -n1 /run/suche.err)"
+gesund
+awk '/freq:/ {f = $2 + 0} /signal:/ {b = f < 3000 ? "2,4 GHz" : "5 GHz"; n[b]++; if (!(b in s) || $2 > s[b]) s[b] = $2}
+	END {for (b in n) print b ": " n[b] " Netze, staerkstes " s[b] " dBm"}' /run/suche.txt >/run/baender.txt
+[ -s /run/baender.txt ] || ende "nichts gefunden"
+while read -r z; do sag "$z"; done </run/baender.txt
+
+stufe 6 "verbinden"
+[ -f /run/wlan.conf ] || ende "/run/wlan.conf fehlt"
+trennen
+$F/start wpa_supplicant -B -i wlan0 -D nl80211 -c /run/wlan.conf -f /run/wpa.log -P /run/wpa.pid || ende "wpa_supplicant"
+i=0; while [ "$(cat /sys/class/net/wlan0/operstate)" != up ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+[ "$(cat /sys/class/net/wlan0/operstate)" = up ] || ende "keine Verbindung nach 30 s, siehe /run/wpa.log"
+sag "verbunden nach $i s"
+udhcpc -i wlan0 -n -q -t 10 -s /bin/dhcp-wlan >/run/dhcp.txt 2>&1 || ende "keine Adresse per DHCP"
+netz || ende "DNS-Server nicht erreichbar"
+sag "DNS-Server erreichbar"
+sag "fertig"

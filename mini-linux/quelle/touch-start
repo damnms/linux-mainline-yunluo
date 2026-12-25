@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# touch-start: laedt Pins, SPI und den Touch-Treiber samt Firmware.
+M=/lib/modules
+# Kernel-Log laeuft mit: was vor einem Haenger passiert, ist schon beim PC.
+cat /dev/kmsg &
+k=$!
+trap 'sleep 1; kill $k' EXIT
+sag() { echo "touch: $*" >/dev/kmsg; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+[ -s /lib/firmware/novatek_nt36523_L83_fw01.bin ] || ende "Firmware fehlt"
+for m in pinctrl-mt6789 ${TESTLAUF:+spi-nt36523-test} ${TESTLAUF:-spi-mt65xx} novatek-nt36523; do
+	[ -f "$M/$m.ko" ] || continue
+	sag "lade $m"; sleep 1
+	[ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" || ende "Modul $m"
+	sleep 1
+done
+for e in /sys/class/input/event*/device/name; do
+	grep -q NT36523 "$e" 2>/dev/null || continue
+	d=${e%/device/name}; d=/dev/input/${d##*/}
+	sag "bereit: $d, anzeigen mit: finger"
+	exit 0
+done
+# Diagnose: nur lesen. Die SPI-Register selbst nicht, ohne Takt haengt das den Bus auf.
+sag "Diagnose"
+for c in msdcpll msdcpll_d2 spi_sel top_spi ifrao_spi0; do
+	d=/sys/kernel/debug/clk/$c
+	[ -d "$d" ] && sag "Takt $c: $(cat $d/clk_rate) Hz, an $(cat $d/clk_enable_count), vorbereitet $(cat $d/clk_prepare_count)"
+done
+for n in /proc/device-tree/soc/spi@1100a000/touchscreen@0/spi-*; do
+	sag "DT ${n##*/}: 0x$(od -An -tx1 "$n" | tr -d ' \n')"
+done
+grep -E "^pin (8|3[0-3]) " /sys/kernel/debug/pinctrl/*/pinconf-pins | while read -r z; do sag "$z"; done
+ende "kein Eingabegeraet, siehe dmesg"

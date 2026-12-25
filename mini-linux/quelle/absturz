@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# absturz: loest absichtlich einen Kernelabsturz aus, um die Log-Rettung zu pruefen.
+[ "$1" = ja ] || { echo "Aufruf: absturz ja"; exit 1; }
+echo "absturz: Marke $(cut -d. -f1 /proc/uptime)" >/dev/kmsg
+sleep 2
+echo 1 >/proc/sys/kernel/sysrq
+echo c >/proc/sysrq-trigger

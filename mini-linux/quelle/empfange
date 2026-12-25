@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# empfange BYTES SHA256 DATEI: nimmt eine Datei ueber die Konsole an (Gegenstueck: senden.py).
+alt=$(stty -g)
+stty raw -echo
+echo BEREIT
+head -c "$1" >"$3"
+stty "$alt"
+s=$(sha256sum "$3" | cut -d' ' -f1)
+[ "$s" = "$2" ] && echo "EMPFANG gut" || { echo "EMPFANG schlecht ($(wc -c <"$3") Bytes)"; rm -f "$3"; exit 1; }

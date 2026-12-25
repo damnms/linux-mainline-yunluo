@@ -1,0 +1,112 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# takt: GPU-Stufen, erst nach grafik. grafik haelt die GPU auf 390 MHz fest.
+#   takt            Zustand: Takt, Spannung, Grenzen, Temperaturen
+#   takt pruefen    AVS- und Sensor-Fuses vergleichen, Sensoren laden, Temperaturen pruefen
+#   takt MHZ        eine Stufe fest einstellen, zuruecklesen, 20 Rechentests. Nur die naechste Stufe
+#                   ueber der letzten bestandenen ist erlaubt; bei einem Fehler zurueck auf 390
+#   takt frei MHZ   nach Last umschalten, von 390 bis MHZ (MHZ muss bestanden sein)
+#   takt aus        fest 390 MHz, GPU darf wieder schlafen
+M=/lib/modules
+OK=/run/takt.ok		# hoechste bestandene Stufe
+HEISS=65000		# darueber wird nicht hochgeschaltet
+STUFEN="390:575000 493:593750 596:612500 700:625000 801:675000 880:706250 962:743750"
+sag() { echo "takt: $*" >/dev/kmsg; echo "takt: $*"; }
+D=$(ls -d /sys/class/devfreq/*gpu* 2>/dev/null | head -n1)
+G=$D/device/power/control
+regler() {
+	for r in /sys/class/regulator/*/; do
+		[ "$(cat "$r/name")" != "$1" ] || { cat "$r/microvolts"; return; }
+	done
+}
+lies() { printf '%d' "$(devmem "$1" 32)"; }
+mhz() { echo $(($(cat "$D/cur_freq") / 1000000)); }
+volt() { for s in $STUFEN; do [ "${s%:*}" != "$1" ] || echo "${s#*:}"; done; }
+zonen() { for z in /sys/class/thermal/thermal_zone*/; do echo "$(cat "$z/type") $(cat "$z/temp" 2>/dev/null || echo FEHLER)"; done; }
+waermste() { zonen | awk '$2 == "FEHLER" {f = 1} $2 > m {m = $2} END {print f ? "FEHLER" : m + 0}'; }
+zustand() {
+	sag "$(mhz) MHz ($(cat "$D/governor"), $(($(cat "$D/min_freq") / 1000000)) bis $(($(cat "$D/max_freq") / 1000000))), vgpu $(regler vgpu), vsram_gpu $(regler vsram_gpu), GPU $(cat "$D/device/power/runtime_status")"
+	[ ! -d /sys/module/lvts_thermal ] || sag "Temperaturen: $(zonen | tr '\n' ' ')"
+}
+# Reihenfolge: erst fest unten, dann die Grenzen oeffnen
+unten() { echo powersave >"$D/governor"; echo 0 >"$D/min_freq"; echo 390000000 >"$D/max_freq"; echo auto >"$G"; }
+ende() { sag "ABBRUCH: $*"; unten; zustand; exit 1; }
+
+sensoren() {
+	[ -z "$TESTLAUF" ] || { sag "Testlauf ohne Sensoren"; touch /run/takt.sensoren; return; }
+	# AVS: die Spannungen der Stufen gelten nur fuer diesen einen Chip
+	i=0
+	for soll in 0x44c80 0x2bc64 0x1865c; do
+		a=$((0x11c105c0 + i)); w=$(lies $a); i=$((i + 4))
+		sag "$(printf 'AVS-Fuse 0x%x: 0x%08x, erwartet 0x%05x' $a $w $soll)"
+		[ $((w & 0x7ffff)) = $((soll)) ] || ende "AVS-Fuse weicht ab, die Stufentabelle gilt nicht"
+	done
+	i=0
+	for soll in 0x3c000000 0x898689a0 0x89758977 0x8a068a0d 0x89d489fd 0x89838977 0x895b893c 0x8b9d8a37 0xa2c 0xa27 0xa2d; do
+		a=$((0x11c101a4 + i)); w=$(lies $a); i=$((i + 4))
+		[ "$w" = $((soll)) ] || ende "$(printf 'Sensor-Fuse 0x%x: 0x%08x, erwartet 0x%08x' $a $w $soll)"
+	done
+	sag "Sensor-Fuses stimmen"
+	if [ ! -d /sys/module/lvts_thermal ]; then insmod $M/lvts_thermal.ko || ende "Modul lvts_thermal"; sleep 3; fi
+	n=$(zonen | wc -l)
+	[ "$n" = 13 ] || ende "$n Temperaturzonen statt 13"
+	zonen | awk '$2 == "FEHLER" || $2 < 15000 || $2 > 65000 {f = 1} NR == 1 {a = b = $2} $2 < a {a = $2} $2 > b {b = $2}
+		END {exit f || b - a > 15000}' || { zustand; ende "Temperaturen nicht glaubhaft"; }
+	touch /run/takt.sensoren
+}
+kuehl() {
+	[ -z "$TESTLAUF" ] || return 0
+	w=$(waermste); [ "$w" != FEHLER ] && [ "$w" -lt $HEISS ] || ende "zu warm oder Sensor stumm: $w"
+}
+# Takt aus den PLL-Registern, unabhaengig vom Taktrahmen des Kernels
+register() {
+	[ -z "$TESTLAUF" ] || return 0
+	c=$(lies 0x1000c26c); m=$(lies 0x1000c344)
+	ist=$(((c & 0x3fffff) * 26 / 16384 / (1 << (c >> 24 & 7))))
+	[ $((ist - $1)) -ge -1 ] && [ $((ist - $1)) -le 1 ] || ende "$(printf 'MFGPLL 0x%08x: %d MHz' "$c" $ist)"
+	[ $(($(lies 0x10000050) >> 18 & 1)) = 1 ] || ende "GPU haengt nicht an MFGPLL"
+	[ -e /run/takt.mainpll ] || echo "$m" >/run/takt.mainpll
+	[ "$m" = "$(cat /run/takt.mainpll)" ] || ende "MAINPLL hat sich geaendert"
+}
+stufe() {
+	n=$1; v=$(volt "$n"); kuehl
+	unten
+	echo on >"$G" || ende "GPU wach halten"
+	register 390
+	sag "schalte auf $n MHz, $v uV"; sleep 1
+	echo "${n}000000" >"$D/max_freq" && echo "${n}000000" >"$D/min_freq" || ende "Grenzen"
+	sleep 1
+	[ "$(mhz)" = "$n" ] || ende "Takt $(mhz) statt $n"
+	[ "$(regler vgpu)" = "$v" ] && [ "$(regler vsram_gpu)" = 750000 ] || ende "Spannung weicht ab"
+	register "$n"
+	if [ -z "$TESTLAUF" ]; then
+		i=0; while [ $i -lt 20 ]; do gpu-test >/run/gpu.txt 2>&1 || ende "GPU-Test: $(tail -1 /run/gpu.txt)"; i=$((i + 1)); done
+		! dmesg | grep -q "panfrost.*\(fault\|timeout\|timed out\)" || ende "Panfrost-Fehler, siehe dmesg"
+	fi
+	[ "$(mhz)" = "$n" ] || ende "Takt nach dem Test $(mhz)"
+	kuehl; zustand
+	[ "$(cat $OK)" -ge "$n" ] || echo "$n" >$OK
+	sag "Stufe $n GUT"
+}
+
+[ -n "$D" ] || { echo "takt: GPU nicht geladen, erst grafik"; exit 1; }
+[ -e $OK ] || echo 0 >$OK
+case ${1:-} in
+'')	zustand ;;
+pruefen) sensoren; zustand; sag "Sensoren GUT" ;;
+aus)	unten; zustand ;;
+frei)
+	n=${2:-0}; [ -n "$(volt "$n")" ] || { sag "keine Stufe: $n"; exit 1; }
+	[ "$(cat $OK)" -ge "$n" ] || { sag "Stufe $n ist nicht bestanden"; exit 1; }
+	kuehl; unten
+	echo simple_ondemand >"$D/governor" && echo "${n}000000" >"$D/max_freq" || ende "Umschalten"
+	zustand ;;
+*)
+	[ -n "$(volt "$1")" ] || { sag "keine Stufe: $1"; exit 1; }
+	[ -e /run/takt.sensoren ] || { sag "erst: takt pruefen"; exit 1; }
+	for s in $STUFEN; do
+		m=${s%:*}; [ "$m" -lt "$1" ] || break
+		[ "$(cat $OK)" -ge "$m" ] || { sag "erst Stufe $m"; exit 1; }
+	done
+	stufe "$1" ;;
+esac

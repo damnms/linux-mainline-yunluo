@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# speicher [bis]: bindet den UFS-Speicher Stufe fuer Stufe ein, nur lesend.
+# bis: 1 Regler vemc, 2 UFS-Controller, 3 LUN 2 schreibgeschuetzt, 4 Pruefsummen (Vorgabe)
+# Die Boot-LUNs 0 und 1 und RPMB bekommen kein Blockgeraet: der Kernel startet mit
+# scsi_mod.scan=manual, eingebunden wird nur LUN 2.
+# ufshcd-core bringup_ro=1 laesst nur lesende Befehle zum Chip durch und meldet jedes
+# Laufwerk als schreibgeschuetzt, bevor die Partitionen gelesen werden.
+bis=${1:-4}
+M=/lib/modules
+cat /dev/kmsg &
+k=$!
+trap 'sleep 1; kill $k' EXIT
+sag() { echo "speicher: $*" >/dev/kmsg; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+stufe() { [ "$1" -le "$bis" ] || { sag "angehalten vor Stufe $1"; exit 0; }; sag "Stufe $1: $2"; sleep 1; }
+lade() { m=$1; shift; [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" "$@" || ende "Modul $m"; sleep 1; }
+regler() {
+	for r in /sys/class/regulator/*/; do
+		[ "$(cat "$r/name")" = "$1" ] && { echo "$(cat "$r/microvolts") $(cat "$r/state")"; return; }
+	done
+	echo fehlt
+}
+warte() { i=0; while [ $i -lt "$2" ]; do eval "$1" && return 0; sleep 1; i=$((i + 1)); done; return 1; }
+schreibzahl() { awk '{print $5}' "$1/stat"; }
+abgelehnt() { cat /sys/module/ufshcd_core/parameters/bringup_ro_refused; }
+
+[ -n "$TESTLAUF" ] || [ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+
+stufe 1 "Regler vemc lesen"
+lade pinctrl-mt6789
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+lade mfd-core
+lade mt6397
+lade mt6358-regulator
+v=$(regler vemc); sag "vemc $v"
+case $v in 2900000\ enabled | 3000000\ enabled | 3300000\ enabled) ;; *) ende "vemc nicht wie vom Bootloader" ;; esac
+
+stufe 2 "UFS-Controller, ohne WriteBooster, Verschluesselung, Takt- und Stromsparen"
+[ ! -e $M/libblake2b.ko ] || lade libblake2b
+lade ufshcd-core bringup_ro=1
+[ "$(cat /sys/module/ufshcd_core/parameters/bringup_ro)" = Y ] || ende "Schreibsperre im UFS-Kern fehlt"
+if [ -n "$TESTLAUF" ]; then lade ufshcd-pci; else
+	lade ufshcd-pltfrm
+	lade ufs-mediatek bringup_ro=1
+	[ "$(cat /sys/module/ufs_mediatek/parameters/bringup_ro)" = Y ] || ende "bringup_ro im MediaTek-Treiber fehlt"
+fi
+warte '[ -e /sys/class/scsi_host/host0 ]' 10 || ende "kein SCSI-Host, siehe dmesg"
+h=$(readlink -f /sys/class/scsi_host/host0/device/..)
+echo on >"$h/power/control"
+warte 'ls /sys/bus/scsi/devices/ | grep -q ":49488$"' 15 || ende "UFS-Geraet meldet sich nicht"
+for d in /sys/bus/scsi/devices/*/power/control; do echo on >"$d"; done
+sv=$(cat "$h/device_descriptor/specification_version"); mid=$(cat "$h/device_descriptor/manufacturer_id")
+sag "UFS-Version $sv, Hersteller $mid, Verbindung $(cat "$h/power_info/gear" "$h/power_info/lane" "$h/power_info/mode" 2>/dev/null | tr '\n' ' ')"
+sag "SCSI-Geraete: $(ls /sys/bus/scsi/devices | tr '\n' ' ')"
+[ -n "$TESTLAUF" ] || [ "$sv $mid" = "0x0220 0x01AD" ] || ende "anderes UFS-Geraet als unter Android"
+[ -z "$(ls /sys/block | grep '^sd')" ] || ende "Blockgeraet zu frueh da"
+sag "abgelehnte Befehle bisher: $(abgelehnt)"
+
+stufe 3 "LUN 2 einbinden und sofort schreibschuetzen"
+lade sd_mod
+echo "0 0 2" >/sys/class/scsi_host/host0/scan
+warte 'ls /sys/bus/scsi/devices/0:0:0:2/block/ >/dev/null 2>&1' 10 || ende "LUN 2 hat kein Blockgeraet"
+d=$(ls /sys/bus/scsi/devices/0:0:0:2/block/)
+[ "$(cat /sys/block/$d/ro)" = 1 ] || ende "$d meldet sich nicht schreibgeschuetzt"
+for t in /sys/block/$d /sys/block/$d/$d*; do
+	[ -e "$t/stat" ] || continue
+	n=${t##*/}; warte "[ -b /dev/$n ]" 5 || ende "/dev/$n fehlt"
+	blockdev --setro "/dev/$n" || ende "setro $n"
+done
+nro=0; nalle=0
+for t in /sys/block/$d /sys/block/$d/$d*; do
+	[ -e "$t/stat" ] || continue
+	nalle=$((nalle + 1)); [ "$(cat "$t/ro")" = 1 ] && nro=$((nro + 1))
+	[ "$(schreibzahl "$t")" = 0 ] || ende "${t##*/} hat Schreibzugriffe"
+done
+sag "$d: $nro von $nalle schreibgeschuetzt, Blockgeraete: $(ls /sys/block | tr '\n' ' ')"
+[ "$nro" = "$nalle" ] || ende "nicht alles schreibgeschuetzt"
+[ "$(ls /sys/block | grep -c '^sd')" = 1 ] || ende "mehr als ein Laufwerk"
+
+stufe 4 "Partitionen und Pruefsummen"
+s=$(cat /sys/block/$d/size); sag "sdc_sektoren512 $s"
+for t in /sys/block/$d/$d*; do
+	n=$(sed -n 's/^PARTNAME=//p' "$t/uevent"); sag "teil $n $(cat "$t/start") $(cat "$t/size")"
+done
+sag "pruef gpt_vorn $(dd if=/dev/$d bs=4096 count=6 2>/dev/null | sha256sum | cut -c1-64)"
+sag "pruef gpt_hinten $(dd if=/dev/$d bs=4096 skip=$((s / 8 - 5)) count=5 2>/dev/null | sha256sum | cut -c1-64)"
+for p in boot_a boot_b vbmeta_a dtbo_a lk_a; do
+	t=$(grep -l "^PARTNAME=$p\$" /sys/block/$d/$d*/uevent | head -1)
+	[ -n "$t" ] || { sag "pruef $p fehlt"; continue; }
+	t=${t%/uevent}; sag "pruef $p $(sha256sum "/dev/${t##*/}" | cut -c1-64)"
+done
+w=0; for t in /sys/block/$d /sys/block/$d/$d*; do [ -e "$t/stat" ] && w=$((w + $(schreibzahl "$t"))); done
+sag "Schreibzugriffe: $w, abgelehnte Befehle: $(abgelehnt)"
+[ "$w" = 0 ] || ende "es wurde geschrieben"
+sag "fertig"

@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# intern: internen Speicher beschreibbar einbinden, zum Einspielen von Android (android/intern-schreiben.sh).
+# Nur LUN 2, und darin nur misc, metadata, super, userdata und boot_b. Nur lesen: speicher
+M=/lib/modules
+sag() { echo "intern: $*" >/dev/kmsg; echo "intern: $*"; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+lade() { m=$1; shift; [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" "$@" || ende "Modul $m"; sleep 1; }
+[ ! -d /sys/module/ufshcd_core ] || [ "$(cat /sys/module/ufshcd_core/parameters/bringup_ro)" = N ] || ende "speicher hat den UFS-Kern nur lesend geladen, neu starten"
+[ -n "$TESTLAUF" ] || [ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+lade pinctrl-mt6789
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+for m in mfd-core mt6397 mt6358-regulator; do lade $m; done
+[ ! -e $M/libblake2b.ko ] || lade libblake2b
+lade ufshcd-core write_lun=2
+if [ -n "$TESTLAUF" ]; then lade ufshcd-pci; else lade ufshcd-pltfrm; lade ufs-mediatek plain=1; fi
+lade sd_mod
+sh /rettung/intern ""
+r=$?; [ $r = 0 ] && sag "bereit" || ende "Vorstufe $r"

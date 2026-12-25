@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# aus: Tablet ausschalten. Wartet bis zu 60 s, bis das USB-Kabel ab ist: mit Kabel
+# startet das Tablet nach dem Ausschalten gleich wieder.
+# aus sofort: ohne Warten.
+sag() { echo "aus: $*" >/dev/kmsg; }
+lauf() {
+	i=0
+	while [ "$1" != sofort ] && [ $i -lt 60 ]; do
+		[ "$(cat /sys/class/udc/*/state 2>/dev/null | head -n1)" = configured ] || { sleep 3; break; }
+		sleep 1; i=$((i + 1))
+	done
+	[ $i -lt 60 ] || { sag "Kabel steckt noch, nicht ausgeschaltet"; exit 1; }
+	sag "schalte aus"; sleep 1
+	poweroff -f
+}
+case ${1:-} in
+lauf)	lauf "$2" ;;
+'' | sofort) setsid sh -c "exec aus lauf '${1:-}'" </dev/null >/dev/null 2>&1 &
+	[ -n "${1:-}" ] || echo "aus: USB-Kabel ziehen, dann schaltet das Tablet aus (60 s Zeit)" ;;
+*)	echo "Aufruf: aus [sofort]"; exit 1 ;;
+esac

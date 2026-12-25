@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# akku [mal]: Akkuspannung und Temperaturen ueber den AUXADC des PMIC lesen.
+# Nur der AUXADC wird angesprochen, der Lader bleibt unberuehrt (dafuer: laden).
+mal=${1:-3}
+M=/lib/modules
+sag() { echo "akku: $*" >/dev/kmsg; echo "akku: $*"; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+lade() { m=$1; [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" || ende "Modul $m"; sleep 1; }
+
+[ -n "$TESTLAUF" ] || [ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+lade pinctrl-mt6789
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+lade mfd-core
+lade mt6397
+lade mt6359-auxadc
+a=""
+for i in /sys/bus/iio/devices/iio:device*; do [ "$(cat "$i/name")" = MT6358 ] && a=$i; done
+[ -n "$a" ] || ende "kein AUXADC, siehe dmesg"
+# Der Treiber gibt als scale Teilerverhaeltnis mal 1800 mV an, ohne die Aufloesung:
+# mV = raw * scale / 2^bits (Akku 15 Bit = 32768, sonst 12 Bit = 4096).
+# Kanal 0 Akku, 1 Ladeeingang (VCDT), 2 Akku-NTC, 3 Chip
+wert() { r=$(cat "$a/in_$1_raw" 2>/dev/null) || { echo "-"; return; }; awk -v r="$r" -v s="$(cat "$a/in_$1_scale")" -v b="$2" 'BEGIN{printf "%d mV (roh %d)", r*s/b, r}'; }
+# Akkutemperatur aus Xiaomis NTC-Tabelle: 100 kOhm an 2800 mV, -40 bis 90 Grad in Schritten von 5
+grad() {
+	r=$(cat "$a/in_temp2_raw" 2>/dev/null) || { echo unlesbar; return; }
+	awk -v r="$r" -v s="$(cat "$a/in_temp2_scale")" 'BEGIN {
+		n = split("4251000 3005000 2149000 1554000 1135000 837800 624100 469100 355600 271800 209400 162500 127000 100000 79230 63180 50680 40900 33190 27090 22220 18320 15180 12640 10580 8887 7500", o)
+		mv = r * s / 4096; if (mv <= 0 || mv >= 2800) { print "unlesbar"; exit }
+		w = 100000 * mv / (2800 - mv); if (w > o[1] || w < o[n]) { print "unlesbar"; exit }
+		for (i = 2; w < o[i]; i++);
+		printf "%.1f Grad", -40 + 5 * (i - 2) + 5 * (o[i-1] - w) / (o[i-1] - o[i]) }'
+}
+n=0
+while [ $n -lt "$mal" ]; do
+	sag "Akku $(wert resistance0 32768), Ladeeingang $(wert temp1 4096), NTC $(wert temp2 4096) = $(grad), Chip $(wert temp3 4096)"
+	n=$((n + 1)); [ $n -lt "$mal" ] && sleep 2
+done
+sag "fertig"

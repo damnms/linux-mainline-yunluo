@@ -1,0 +1,103 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Mini-Linux fuers Redmi Pad: laeuft ganz im RAM, fasst keinen Speicher an.
+export PATH=/bin HOME=/root TERM=linux
+WARTEN=${mini_warten:-900}
+
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /run /tmp /root
+mount -t devpts devpts /dev/pts
+mount -t tmpfs run /run
+mount -t debugfs debugfs /sys/kernel/debug
+mount -t configfs configfs /sys/kernel/config
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+
+exec >/dev/console 2>&1
+sag() { echo "mini: $*" >/dev/kmsg; }
+sag "init laeuft, $(uname -r)"
+
+[ -c /dev/watchdog0 ] && watchdog -T 30 -t 10 /dev/watchdog0 && sag "watchdog wird bedient"
+
+hostname yunluo-test
+ip link set lo up
+
+# Rest vom letzten Start, falls der Speicher den Neustart ueberstanden hat
+n=$(ls /sys/fs/pstore 2>/dev/null | wc -l)
+sag "pstore: $n Dateien vom letzten Start"
+
+# Der USB-Port darf nicht einschlafen: ueber ihn laeuft die Konsole.
+for p in /sys/bus/platform/devices/*usb*/power/control /sys/bus/platform/devices/musb-hdrc*/power/control; do
+	[ -e "$p" ] && echo on >"$p"
+done
+
+gadget() {
+	g=/sys/kernel/config/usb_gadget/g1
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
+	[ -n "$udc" ] || { sag "kein USB-Geraetecontroller"; return 1; }
+	mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 || return 1
+	echo 0x1d6b >$g/idVendor
+	echo 0x0104 >$g/idProduct
+	echo mainline >$g/strings/0x409/manufacturer
+	echo "Redmi Pad Testsystem" >$g/strings/0x409/product
+	echo yunluo-test >$g/strings/0x409/serialnumber
+	echo "Netz und Konsole" >$g/configs/c.1/strings/0x409/configuration
+	mkdir -p $g/functions/ncm.usb0 $g/functions/acm.0
+	echo 02:00:00:00:42:02 >$g/functions/ncm.usb0/host_addr
+	echo 02:00:00:00:42:01 >$g/functions/ncm.usb0/dev_addr
+	ln -s $g/functions/ncm.usb0 $g/functions/acm.0 $g/configs/c.1/
+	echo "$udc" >$g/UDC || return 1
+	ifc=$(cat $g/functions/ncm.usb0/ifname)
+	ip addr add 172.16.42.1/24 dev "$ifc"
+	ip link set "$ifc" up
+	printf 'interface %s\nstart 172.16.42.2\nend 172.16.42.2\nmax_leases 1\nlease_file /run/leases\noption subnet 255.255.255.0\n' "$ifc" >/run/udhcpd.conf
+	: >/run/leases
+	udhcpd /run/udhcpd.conf
+	telnetd -b 172.16.42.1:23 -l /bin/sh
+	sag "USB bereit an $udc, telnet 172.16.42.1"
+}
+gadget || sag "USB fehlgeschlagen"
+
+# Der Bootloader gibt das Laden ohne Temperaturueberwachung frei und laesst das Licht an.
+# Vor der Konsole, damit kein zweiter Befehl zugleich Module laedt. mini_start=ohne laesst es weg.
+if [ "${mini_start:-an}" != ohne ]; then
+	[ "$mini_start" = test ] && export TESTLAUF=1
+	(laden start; licht start; : >/run/start-fertig) >/run/start.log 2>&1 &
+	i=0; while [ ! -e /run/start-fertig ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+	[ -e /run/start-fertig ] || sag "Ladeschutz und Licht haengen, siehe /run/start.log"
+fi
+
+# Konsole ueber das USB-Kabel
+(while :; do [ -c /dev/ttyGS0 ] && setsid sh -c 'exec sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done) &
+# Konsole der virtuellen Testmaschine
+[ -c /dev/ttyAMA0 ] && (while :; do setsid sh -c 'exec sh -l </dev/ttyAMA0 >/dev/ttyAMA0 2>&1'; sleep 2; done) &
+
+sag "fertig"
+status >/run/status.txt 2>&1
+cat /run/status.txt
+
+# Ohne Eingriff zurueck in den Bootloader. "bleib" haelt das System an.
+# Das Licht geht nach DUNKEL Sekunden aus, damit nie ein Standbild stehen bleibt ("licht dauer").
+hell=0
+while :; do
+	l=/sys/class/backlight/ktz8866-backlight/brightness
+	DUNKEL=$(cat /run/dunkel 2>/dev/null || echo 300)
+	[ "$(cat $l 2>/dev/null || echo 0)" -gt 0 ] && hell=$((hell + 5)) || hell=0
+	if [ "$DUNKEL" -gt 0 ] && [ $hell -ge "$DUNKEL" ]; then
+		echo 0 >$l && sag "Licht aus nach $hell s"
+		hell=0
+	fi
+	up=$(cut -d. -f1 /proc/uptime)
+	[ -e /run/bleib ] && rest=aus || rest=$((WARTEN - up))
+	if [ "$rest" != aus ] && [ "$rest" -le 0 ]; then
+		sag "Zeit abgelaufen, Neustart in den Bootloader"
+		sleep 1
+		neustart bootloader
+		sleep 60
+	fi
+	u=$(cat /sys/class/udc/*/state 2>/dev/null | head -n1)
+	[ -c /dev/tty1 ] && printf '\rlaeuft %5s s | USB %-12s | Bootloader in %s s   ' "$up" "${u:-fehlt}" "$rest" >/dev/tty1
+	sleep 5
+done

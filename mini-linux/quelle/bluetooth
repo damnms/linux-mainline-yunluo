@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# bluetooth [bis]: Bluetooth Stufe fuer Stufe, nach "wlan 3" (Firmware laeuft).
+#   1 hci0 anlegen (braucht /lib/firmware/BT_Addr: Adresse und Leistungswerte aus dem NVRAM)
+#   2 einschalten: Adresse, Funkwerte und Korrekturen je Kanal setzen wie Android
+#   3 nur suchen (Vorgabe): Geraete zaehlen, Liste in /run/btsuche.txt
+# bluetooth aus: hci0 weg; ist auch wlan0 weg, danach "wlan aus" fuer die ganze Funkeinheit
+bis=${1:-3}
+M=/lib/modules
+F=/run/funk
+E=/sys/module/hci_mtk_stp/parameters/enable
+sag() { echo "bluetooth: $*" >/dev/kmsg; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+stufe() { [ "$1" -le "$bis" ] || { sag "angehalten vor Stufe $1"; exit 0; }; sag "Stufe $1: $2"; sleep 1; }
+lade() { for m; do [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" || ende "Modul $m"; done; }
+# btmgmt haengt an /dev/null als Eingabe; ein offenes FIFO endet nie und laesst sich abfragen.
+btm() { z=$1; shift; [ -p /run/bt.ein ] || mkfifo /run/bt.ein; timeout "$z" $F/start btmgmt --index 0 "$@" <>/run/bt.ein 2>&1; }
+case $bis in
+aus)	[ ! -e $E ] || echo 0 >$E; sag "hci0 weg"; exit 0 ;;
+[1-3])	;;
+*)	echo "Aufruf: bluetooth [1-3]  oder  bluetooth aus"; exit 1 ;;
+esac
+cat /dev/kmsg &
+k=$!
+trap 'sleep 1; kill $k' EXIT
+
+[ -c /dev/stpwmt ] || ende "erst: wlan 3"
+[ -x $F/start ] || { [ -f /run/funk.tar.gz ] && tar xzf /run/funk.tar.gz -C /run; }
+stufe 1 "hci0"
+[ "$(wc -c </lib/firmware/BT_Addr 2>/dev/null)" = 440 ] || ende "NVRAM fehlt: BT_Addr nach /lib/firmware/BT_Addr senden"
+lade ecc kpp ecdh_generic crc16 libaes rfkill bluetooth hci_mtk_stp
+[ -d /sys/class/bluetooth/hci0 ] || echo 1 >$E || ende "hci0"
+sleep 2; [ -d /sys/class/bluetooth/hci0 ] || ende "kein hci0"
+stufe 2 "einschalten"
+[ -x $F/start ] || ende "Paket fehlt: funk.tar.gz nach /run senden"
+btm 5 le on >/run/bt.txt	# sonst lehnt der Kernel die Suche ab; macht sonst bluetoothd
+btm 15 power on >>/run/bt.txt
+dmesg | grep -q "factory address, radio settings and power offsets set" || ende "Leistungswerte nicht gesetzt: $(tail -n1 /run/bt.txt)"
+btm 5 info >/run/btinfo.txt
+grep -q "current settings:.*powered" /run/btinfo.txt || ende "nicht eingeschaltet"
+sag "eingeschaltet"
+stufe 3 "suchen"
+btm 25 find >/run/btsuche.txt
+n=$(grep -o "dev_found: [0-9A-F:]*.* type [A-Z/ ]*[a-z]*" /run/btsuche.txt | sort -u)
+b=$(echo "$n" | grep -c "BR/EDR"); l=$(echo "$n" | grep -c " LE ")
+[ $((b + l)) -gt 0 ] || ende "keine Geraete gefunden"
+sag "gefunden: $b BR/EDR, $l LE"
+sag "fertig"

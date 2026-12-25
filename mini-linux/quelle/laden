@@ -1,0 +1,145 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# laden [bis]: Lader SY6970 (I2C 5, Adresse 0x6a) und Akku, Stufe fuer Stufe.
+#   1 I2C-Bus laden, Laderregister nur lesen
+#   2 Treiber laden (Vorgabe): schreibt die Grenzen, Laden bleibt aus
+#   3 Laden freigeben
+# laden start:          vom Startskript: Stufe 2 und Freigabe; scheitert das, sperrt es den Chip direkt
+# laden an | aus:       freigeben oder sperren
+# laden grenze N [M]:   bei N % aufhoeren, ab M % weiter (Vorgabe N-5)
+# laden probe T | weg:  Temperatur T in Grad vortaeuschen, kann Laden nur stoppen
+# laden entleeren N:    Akku bis N % (20-95) entladen, Kabel bleibt stecken; entleeren aus: Ende
+# laden zeige:          Zustand und Laderregister
+# laden folge N [S]:    N-mal eine Zeile Zustand, alle S Sekunden
+# Der Prozentwert kommt vom Ladungszaehler des PMIC und der Spannung. Im Standby laedt nichts.
+M=/lib/modules
+P=/sys/class/power_supply
+A=$P/yunluo-battery
+T=/sys/module/xiaomi_yunluo_battery/parameters/test_temp
+sag() { echo "laden: $*" >/dev/kmsg; echo "laden: $*"; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+lade() { m=$1; shift; [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" "$@" || ende "Modul $m"; sleep 1; }
+
+finde() {
+	bus=""
+	for d in /sys/bus/i2c/devices/*-006a; do
+		[ -e "$d/of_node/compatible" ] && grep -q silergy,sy6970 "$d/of_node/compatible" && bus=${d##*/} && bus=${bus%-006a}
+	done
+	L=""
+	for d in "$P"/bq25890-charger-*; do [ -d "$d" ] && L=$d; done
+}
+reg() { i2cget -f -y "$bus" 0x6a "$1" 2>/dev/null; }
+register() {
+	z=""
+	for r in 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14; do
+		v=$(reg 0x$r) || ende "Register 0x$r nicht lesbar"
+		z="$z 0x$r=$v"
+	done
+	sag "Register:$z"
+	b=$(($(reg 0x08) >> 5)); c=0; [ $b = 0 ] || c=$(((($(reg 0x08) >> 2) & 7) * 32))
+	case $((($(reg 0x0b) >> 3) & 3)) in 0) s="laedt nicht" ;; 1) s="Vorladen" ;; 2) s="laedt" ;; 3) s="fertig" ;; esac
+	sag "Chip: $s, Laden $([ $(($(reg 0x03) & 16)) != 0 ] && echo frei || echo gesperrt), hoechstens $((3840 + 16 * ($(reg 0x06) >> 2)))+$c mV, $((64 * ($(reg 0x04) & 127))) mA, Eingang $((100 + 50 * ($(reg 0x00) & 63))) mA"
+}
+w() { cat "$1" 2>/dev/null || echo "$2"; }
+zehntel() { case $1 in *[!0-9-]* | '') echo "$1" ;; *) awk -v t="$1" 'BEGIN{printf "%.1f", t/10}' ;; esac; }
+milli() { case $1 in *[!0-9]* | '') echo "$1" ;; *) echo $(($1 / 1000)) ;; esac; }
+zeile() {
+	# Die Strommessung des Laders zeigt ohne Laden bis 200 mA an: nur beim Laden brauchbar
+	i=$(w "$L/current_now" "-"); i=${i#-}
+	[ "$(w $A/status "?")" = Charging ] && i="Ladestrom $(milli "$i") mA" || i="kein Ladestrom"
+	sag "Akku $(zehntel "$(w $A/temp unlesbar)") Grad, $(milli "$(w $A/voltage_now unlesbar)") mV, etwa $(w $A/capacity unlesbar) % (geschaetzt, +-$(w $A/capacity_error_margin "?")), $i, $(w $A/status "?"), Halt: $(w $A/stop_reason "?")"
+}
+zeige() {
+	[ -d $A ] && zeile
+	register
+	[ ! -d $A ] || sag "Grenze $(w $A/charge_control_end_threshold "?") %, weiter ab $(w $A/charge_control_start_threshold "?") %, freigegeben: $(w $A/charge_behaviour "?")"
+}
+da() { [ -d $A ] && [ -n "$L" ] || ende "Treiber nicht geladen, erst laden 2"; }
+ganz() { case $1 in '' | *[!0-9]*) ende "Zahl fehlt" ;; esac; }
+
+finde
+case ${1:-2} in
+1 | 2 | 3) ;;
+start)
+	rm -f /run/ladeschutz
+	for v in 1 2; do "$0" 2 && "$0" an && { echo an >/run/ladeschutz; exit 0; }; sleep 2; done
+	finde
+	v=$([ -z "$bus" ] || reg 0x03)
+	[ -z "$v" ] || { i2cset -f -y "$bus" 0x6a 0x03 $((v & 0xcf)); v=$(reg 0x03); }
+	[ -n "$v" ] && [ $((v & 0x30)) = 0 ] && z="Laden im Chip gesperrt" || z="LADEN NICHT GESPERRT, Kabel abziehen"
+	echo "FEHLT, $z" >/run/ladeschutz
+	ende "kein Ladeschutz, $z" ;;
+zeige)	[ -n "$bus" ] || ende "kein Lader, erst laden 1"; zeige; exit 0 ;;
+an)	da; echo auto >$A/charge_behaviour || ende "Freigabe abgelehnt"; sag "freigegeben, laedt fruehestens nach 3 guten Messungen (15 s)"; exit 0 ;;
+aus)	da; echo inhibit-charge >$A/charge_behaviour || ende "SPERREN GESCHEITERT, Kabel abziehen"; sag "gesperrt"; zeile; exit 0 ;;
+grenze)
+	da; n=$2; ganz "$n"; m=${3:-$((n - 5))}; ganz "$m"
+	[ "$n" -le 100 ] && [ "$m" -lt "$n" ] || ende "Grenze hoechstens 100, weiter unter der Grenze"
+	# Der Treiber verlangt jederzeit weiter < Grenze
+	echo 0 >$A/charge_control_start_threshold && echo "$n" >$A/charge_control_end_threshold &&
+		echo "$m" >$A/charge_control_start_threshold || ende "abgelehnt"
+	sag "Grenze $n %, weiter ab $m %"; exit 0 ;;
+probe)
+	da
+	case $2 in
+	weg)	echo -2147483648 >$T; sag "keine vorgetaeuschte Temperatur" ;;
+	*)	n=${2#-}; ganz "$n"; echo "${2}0" >$T || ende "abgelehnt"; sag "vorgetaeuscht: $2 Grad" ;;
+	esac
+	exit 0 ;;
+entleeren)
+	da
+	if [ "$2" = aus ]; then
+		rm -f /run/entleeren; echo 1 >"$L/online"; sag "Eingang wieder an"; zeile; exit 0
+	fi
+	n=$2; ganz "$n"; [ "$n" -ge 20 ] && [ "$n" -le 95 ] || ende "20 bis 95 %"
+	: >/run/entleeren
+	echo 0 >"$L/online" || ende "Eingang laesst sich nicht abschalten"
+	sag "Eingang aus, das Tablet laeuft vom Akku bis $n %"
+	# Bei unlesbarem Wert oder 45 Grad sofort wieder ans Kabel
+	setsid sh -c "while [ -e /run/entleeren ]; do
+		c=\$(cat $A/capacity) t=\$(cat $A/temp)
+		[ -n \"\$c\" ] && [ -n \"\$t\" ] && [ \"\$c\" -gt $n ] && [ \"\$t\" -lt 450 ] || exec laden entleeren aus
+		sleep 10
+	done" </dev/null >/dev/null 2>&1 &
+	exit 0 ;;
+folge)	da; ganz "$2"; s=${3:-5}; ganz "$s"; i=0; while [ $i -lt "$2" ]; do [ $i = 0 ] || sleep "$s"; echo "$(cut -d' ' -f1 /proc/uptime) $(zeile)"; i=$((i + 1)); done; exit 0 ;;
+*)	sed -n '2,/^M=/s/^# \{0,1\}//p' "$0"; exit 1 ;;
+esac
+bis=${1:-2}
+stufe() { [ "$1" -le "$bis" ] || { sag "fertig bis Stufe $bis"; exit 0; }; sag "Stufe $1: $2"; }
+
+stufe 1 "I2C-Bus laden, Laderregister nur lesen"
+lade i2c-dev
+[ -n "$TESTLAUF" ] && lade i2c-sy6970-test || lade i2c-mt65xx
+finde
+[ -n "$bus" ] || ende "kein SY6970 auf einem I2C-Bus, siehe dmesg"
+sag "I2C-Bus $bus"
+v=$(reg 0x14)
+[ -n "$v" ] && [ $((v & 0x38)) = 8 ] || ende "Kennung '$v': kein SY6970"
+register
+
+stufe 2 "Treiber laden, Laden bleibt aus"
+[ -n "$TESTLAUF" ] || [ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+lade pinctrl-mt6789
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+lade mfd-core
+lade mt6397
+# Die Uhr im PMIC haelt den Akkustand ueber einen Neustart, der Akku-Waechter wartet auf sie
+lade rtc-mt6397
+lade mt6359-auxadc
+[ -n "$TESTLAUF" ] && lade soc-adc-test || lade mt6577_auxadc
+lade regmap-i2c
+# Nur die zwei Meldungen zum Netzteil, der Zustand kaeme sonst bei jedem Lesen
+lade bq25890_charger 'dyndbg="format sagged +p; format input +p"'
+finde
+[ -n "$L" ] || ende "Ladertreiber hat den Chip nicht angenommen, siehe dmesg"
+lade xiaomi-yunluo-battery
+[ -d $A ] || ende "Akku-Waechter fehlt, siehe dmesg"
+zeige
+v=$(reg 0x03)
+[ -n "$v" ] && [ $((v & 0x30)) = 0 ] || ende "Laden oder Boost ist an, obwohl gesperrt"
+
+stufe 3 "Laden freigeben"
+laden an || exit 1
+laden folge 5 5
+sag "fertig"

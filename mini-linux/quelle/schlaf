@@ -1,0 +1,161 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# schlaf WIE: Standby (s2idle) und wieder aufwachen, danach alles pruefen.
+#   test    nur Probe: alle Geraete schlafen 5 s, der Kernel weckt selbst (pm_test)
+#   N       N Sekunden (hoechstens 20), der Wecker yunluo-wecker weckt
+#   taste   bis die Ein-Taste weckt, Notwecker nach 20 s
+# schlaf log: Ergebnis des letzten Laufs
+# Laeuft losgeloest, weil die USB-Konsole im Schlaf wegfaellt. Log: /run/schlaf.log
+# Der Watchdog laeuft weiter: haengt das Tablet laenger als 30 s, startet es neu.
+M=/lib/modules
+LOG=/run/schlaf.log
+sag() { echo "schlaf: $*" >/dev/kmsg; echo "schlaf: $*"; }
+lade() { [ -d "/sys/module/$(echo "$1" | tr - _)" ] || insmod "$M/$1.ko" || ende "Modul $1"; }
+zahl() { dmesg | grep -c "$1"; }
+par() { [ ! -e "/sys/module/$1" ] || echo "$2" >"/sys/module/$1"; }
+domain() { awk -v d="$1" '$1 == d {print $2; exit}' /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null; }
+# Domain der Funkeinheit, wlan0 und hci0; leer, wenn die Treiber nicht geladen sind
+funkzustand() {
+	[ -d /sys/module/wmt_drv ] || return
+	echo "conn $(domain conn), wlan0 $(cat /sys/class/net/wlan0/operstate 2>/dev/null || echo fehlt), hci0 $([ -d /sys/class/bluetooth/hci0 ] && echo da || echo fehlt)"
+}
+# Per TCP zum DNS-Server aus DHCP: das Testnetz filtert Ping.
+netz() { nc -w 3 "$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)" 53 </dev/null >/dev/null 2>&1; }
+usbzustand() { cat /sys/class/udc/*/state 2>/dev/null | head -n1; }
+
+aufraeumen() {
+	echo none >/sys/power/pm_test
+	par yunluo_wecker/parameters/sekunden 0
+	par printk/parameters/console_suspend Y
+	par mtk_wdt/parameters/im_schlaf_an 0
+	par mtk_pm_domains/parameters/log_schalten 0
+	echo 0 >/sys/power/pm_debug_messages
+}
+usb_zurueck() {
+	i=0
+	while [ "$(usbzustand)" != configured ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+	[ "$(usbzustand)" = configured ] && { sag "USB wieder da nach $i s"; return; }
+	sag "USB nach 15 s '$(usbzustand)', binde das Gadget neu"
+	g=/sys/kernel/config/usb_gadget/g1
+	u=$(ls /sys/class/udc | head -n1)
+	echo "" >$g/UDC; sleep 1; echo "$u" >$g/UDC
+	sleep 5; sag "USB jetzt '$(usbzustand)'"
+}
+ende() { sag "ABBRUCH: $*"; aufraeumen; usb_zurueck; sag "ENDE FEHLER"; exit 1; }
+
+# PMIC-Register lesen (Zeilen "aaaa: wwww" im regmap-debugfs, je 11 Zeichen, Schritt 2)
+pmicreg() {
+	for r in /sys/kernel/debug/regmap/*pwrap*/registers; do
+		dd if="$r" bs=11 skip=$(($1 / 2)) count=1 2>/dev/null
+	done
+}
+
+lauf() {
+	wie=$1
+	fb=$(cat /sys/class/graphics/fb0/name 2>/dev/null)
+	bild=; [ "$fb" = mediatekdrmfb ] && bild=1
+	touch=; [ -d /sys/module/novatek_nt36523 ] && touch=1
+	gpu=; [ -d /sys/module/panfrost ] && gpu=1
+	funk=$(funkzustand); [ -z "$funk" ] || sag "Funk vorher: $funk"
+
+	# Der Schlaf schickt dem Speicher Cache leeren und Ruhezustand: nur mit "intern", nicht mit "speicher"
+	[ "$(cat /sys/module/ufshcd_core/parameters/bringup_ro 2>/dev/null)" != Y ] || ende "UFS nur lesend geladen: der Schlaf wuerde Befehle an den Speicher schicken"
+	[ -n "$bild$TESTLAUF" ] || ende "fb0 ist '$fb', erst bild 4"
+	case $(cat /sys/power/mem_sleep) in *"[s2idle]"*) ;; *) ende "mem_sleep: $(cat /sys/power/mem_sleep)" ;; esac
+	if [ -n "$bild" ]; then
+		[ $(($(devmem 0x14013014 32))) = 1 ] || ende "DSI nicht im Video-Modus"
+		bild zeige 2>/dev/null | grep "^mipitx\|^dsi" >/run/vorher.txt
+		for l in 14003000 14004000 14002000; do echo auto >/sys/bus/platform/devices/$l.smi/power/control; done
+	fi
+	if [ ! -d /sys/module/mtk_pmic_keys ]; then
+		lade mfd-core; lade mt6397
+		sag "PMIC TOP_RST_MISC vor den Tasten: $(pmicreg 0x14c)"
+		lade mtk-pmic-keys; sleep 1
+		z=$(pmicreg 0x14c); sag "PMIC TOP_RST_MISC danach: $z"
+		# Bit 9: Zwangs-Neustart per Ein-Taste, unter Android an (0225)
+		[ $((0x${z##* } & 0x200)) != 0 ] || ende "Zwangs-Neustart per Ein-Taste ist aus"
+	fi
+	grep -q "mtk-pmic-keys" /proc/bus/input/devices || ende "keine Ein-Taste, siehe dmesg"
+	lade yunluo-wecker
+
+	par printk/parameters/console_suspend N
+	par mtk_wdt/parameters/im_schlaf_an 1
+	par mtk_pm_domains/parameters/log_schalten 1
+	echo 1 >/sys/power/pm_debug_messages
+	d0=$(zahl "Domain disp: off"); a0=$(zahl "Domain disp: on")
+	k0=$(cat /sys/module/yunluo_wecker/parameters/geweckt)
+	n=$wie
+	case $wie in
+	test)	echo platform >/sys/power/pm_test || ende "pm_test"; n=0 ;;
+	*)	echo none >/sys/power/pm_test; [ "$wie" != taste ] || n=20 ;;
+	esac
+	sag "schlafe ($wie)"
+	sleep 1
+	u0=$(cut -d. -f1 /proc/uptime)
+	# Der Wecker startet vor dem Einfrieren und zaehlt ab hier.
+	echo "$n" >/sys/module/yunluo_wecker/parameters/sekunden
+	echo freeze >/sys/power/state
+	r=$?
+	u1=$(cut -d. -f1 /proc/uptime)
+	echo 0 >/sys/module/yunluo_wecker/parameters/sekunden
+	k1=$(cat /sys/module/yunluo_wecker/parameters/geweckt)
+	[ $r = 0 ] || ende "freeze abgelehnt: $(cat /sys/power/suspend_stats/last_failed_step) $(cat /sys/power/suspend_stats/last_failed_dev) $(cat /sys/power/suspend_stats/last_failed_errno)"
+	if [ "$wie" = test ]; then grund="Probe"
+	elif [ "$k1" -gt "$k0" ]; then grund="Wecker"
+	else grund="IRQ $(cat /sys/power/pm_wakeup_irq 2>/dev/null)"; fi
+	sag "wach nach $((u1 - u0)) s, geweckt durch: $grund"
+	sleep 4
+
+	if [ -n "$bild" ]; then
+		if [ "$(domain disp)" = on ]; then
+			bild zeige 2>/dev/null | grep "^mipitx\|^dsi" >/run/nachher.txt
+			diff /run/vorher.txt /run/nachher.txt | grep "^[+-][md]" | while read -r z; do sag "Register $z"; done
+		fi
+		! dmesg | grep -q "firmware state 0xa0" || ende "Touch-Firmware sieht kein laufendes Panel"
+		! dmesg | grep -q "failed to resume" || ende "ein Geraet wacht nicht auf, siehe dmesg"
+		[ "$(zahl "Domain disp: off")" -gt "$d0" ] || ende "DISP-Domain war nicht aus"
+		[ "$(zahl "Domain disp: on")" -gt "$a0" ] || ende "DISP-Domain meldet kein An"
+		[ "$(cat /sys/class/drm/card*-DSI-1/dpms)" = On ] || ende "Bildschirm ist nicht an"
+		[ "$(domain disp)" = on ] || ende "DISP-Domain '$(domain disp)'"
+		sag "DISP-Domain war aus und ist wieder an"
+		! dmesg | grep -q "Domain .*ERROR" || ende "Power-Domain, siehe dmesg"
+		! dmesg | grep -q "sleep in failed:\|sleep out failed:\|init table failed:\|no reset\|DSI command timeout\|panel does not answer\|DSI sleepout timeout\|failed to switch cmd mode" || ende "DSI-Befehl gescheitert, siehe dmesg"
+		! dmesg | grep -q "mtk-iommu.*fault" || ende "IOMMU-Fehler, siehe dmesg"
+		[ $(($(devmem 0x14013014 32))) = 1 ] || ende "DSI nach dem Aufwachen nicht im Video-Modus"
+		sag "RDMA0 INT_STATUS $(devmem 0x14007004 32), Licht $(cat /sys/class/backlight/ktz8866-backlight/actual_brightness)"
+		z=$(bild-test 100) || ende "Bildrate: $z"
+		sag "$(echo "$z" | tail -1)"
+	fi
+	if [ -n "$touch" ] && [ -n "$bild" ]; then
+		! dmesg | grep -q "nt36523-ts.*\(no firmware\|firmware download failed\|firmware info is damaged\)" || ende "Touch hat keine Firmware geladen"
+		sag "Touch wieder da"
+	fi
+	if [ -n "$gpu" ] && [ -z "$TESTLAUF" ]; then
+		gpu-test >/run/gpu.txt 2>&1 || ende "GPU-Test: $(tail -1 /run/gpu.txt)"
+		sag "GPU rechnet"
+	fi
+	if [ -n "$funk" ]; then
+		i=0; while [ "$(funkzustand)" != "$funk" ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+		[ "$(funkzustand)" = "$funk" ] || ende "Funk nachher: $(funkzustand)"
+		! dmesg | grep -q "whole chip reset start" || ende "Funkeinheit wurde zurueckgesetzt, siehe dmesg"
+		sag "Funk wieder wie vorher nach $i s"
+		if [ -s /run/gateway ] && [ -e /run/wlan.an ]; then
+			i=0; until netz; do i=$((i + 1)); [ $i -lt 5 ] || ende "DNS-Server nicht erreichbar"; sleep 1; done
+			sag "DNS-Server erreichbar"
+		fi
+	fi
+	aufraeumen
+	usb_zurueck
+	sag "ENDE GUT"
+}
+
+case ${1:-} in
+log)	cat $LOG 2>/dev/null; exit 0 ;;
+lauf)	lauf "$2"; exit 0 ;;
+test | taste) ;;
+'' | *[!0-9]*) echo "Aufruf: schlaf test|N|taste  oder  schlaf log"; exit 1 ;;
+*)	[ "$1" -ge 1 ] && [ "$1" -le 20 ] || { echo "1 bis 20 Sekunden"; exit 1; } ;;
+esac
+[ -z "${2:-}" ] || { echo "unbekannt: $2"; exit 1; }
+setsid sh -c "exec schlaf lauf '$1'" </dev/null >$LOG 2>&1 &
+echo "schlaf: laeuft, Ergebnis mit: schlaf log"

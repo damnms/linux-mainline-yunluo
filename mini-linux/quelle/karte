@@ -1,0 +1,101 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# karte [bis]: microSD Stufe fuer Stufe einbinden, nur lesend.
+# bis: 1 Regler, 2 Kartenleser und Karte, 3 Lesetest, 4 Inhalt zeigen (Vorgabe)
+# karte loeschen ja: Schreibtest ueber 64 MiB und Partitionstabelle loeschen, nur auf der microSD
+# karte aus: Kartenleser entladen, Regler aus
+bis=${1:-4}
+M=/lib/modules
+sag() { echo "karte: $*" >/dev/kmsg; echo "karte: $*"; }
+ende() { sag "ABBRUCH: $*"; dmesg | grep -E 'mmc|msdc|vmch|vmc' | tail -n 15; exit 1; }
+stufe() { [ "$1" -le "$bis" ] || { sag "angehalten vor Stufe $1"; exit 0; }; sag "Stufe $1: $2"; }
+lade() { [ -d "/sys/module/$(echo "$1" | tr - _)" ] || insmod "$M/$1.ko" || ende "Modul $1"; sleep 1; }
+warte() { i=0; while [ $i -lt "$2" ]; do eval "$1" && return 0; sleep 1; i=$((i + 1)); done; return 1; }
+regler() {
+	for r in /sys/class/regulator/*/; do
+		[ "$(cat "$r/name")" = "$1" ] && { echo "$(cat "$r/microvolts") $(cat "$r/state")"; return; }
+	done
+	echo fehlt
+}
+# Nur eine echte SD-Karte am MMC-Bus, nie der interne Speicher (sd*)
+finde() {
+	for d in /sys/block/mmcblk*; do
+		[ "$(cat "$d/device/type" 2>/dev/null)" = SD ] && { echo "${d##*/}"; return 0; }
+	done
+	return 1
+}
+
+if [ "$bis" = aus ]; then
+	for m in mmc_block mtk_sd sdhci_pci sdhci_uhs2 sdhci; do [ ! -d /sys/module/$m ] || rmmod $m || ende "$m entladen"; done
+	sag "aus, vmch $(regler vmch), vmc $(regler vmc)"; exit 0
+fi
+if [ "$bis" = loeschen ]; then
+	[ "$2" = ja ] || ende "Aufruf: karte loeschen ja"
+	d=$(finde) || ende "keine microSD eingebunden"
+	! grep -q "^/dev/$d" /proc/mounts || ende "$d ist noch eingehaengt"
+	n=$(($(cat /sys/block/$d/size) / 2048)); [ "$n" -gt 256 ] || ende "Karte zu klein: $n MiB"
+	blockdev --setrw /dev/$d || ende "Schreibschutz bleibt"	# Stufe 2 setzt ihn, nur Stufe 4 nimmt ihn zurueck
+	a=/tmp/karte-soll
+	for o in 0 $((n / 2)) $((n - 65)); do
+		dd if=/dev/urandom of=$a bs=1M count=64 2>/dev/null || ende "Zufallsdaten"
+		t=$(cut -d. -f1 /proc/uptime)
+		dd if=$a of=/dev/$d bs=1M seek=$o conv=fsync 2>/dev/null || ende "Schreiben bei $o MiB"
+		t=$(($(cut -d. -f1 /proc/uptime) - t)); echo 3 >/proc/sys/vm/drop_caches
+		s=$(sha256sum <$a); i=$(dd if=/dev/$d bs=1M skip=$o count=64 2>/dev/null | sha256sum)
+		[ "$s" = "$i" ] || ende "Daten bei $o MiB falsch"
+		sag "64 MiB bei $o MiB geschrieben und gleich gelesen, $t s"
+	done
+	rm -f $a
+	dd if=/dev/zero of=/dev/$d bs=1M count=16 conv=fsync 2>/dev/null; dd if=/dev/zero of=/dev/$d bs=1M seek=$((n - 1)) count=1 conv=fsync 2>/dev/null
+	blockdev --rereadpt /dev/$d; sag "KARTE GUT, Anfang und Ende geleert"; exit 0
+fi
+
+[ -n "$TESTLAUF" ] || [ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+stufe 1 "Regler"
+lade pinctrl-mt6789
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+lade mfd-core
+lade mt6397
+lade mt6358-regulator
+k=ohne; [ -n "$TESTLAUF" ] || k=$(($(devmem 0x10005200 32) >> 7 & 1))
+sag "vmch $(regler vmch), vmc $(regler vmc), Kontakt $k"
+[ "$(regler vmch)" != fehlt ] || ende "Regler fehlen"
+
+stufe 2 "Kartenleser und Karte"
+lade mmc_core
+lade mmc_block
+if [ -n "$TESTLAUF" ]; then m="sdhci sdhci-uhs2 cqhci sdhci-pci"; else m="cqhci mmc_hsq mtk-sd"; fi
+for x in $m; do [ ! -f $M/$x.ko ] || lade $x; done
+warte 'finde >/dev/null' 10 || { sag "vmch $(regler vmch), vmc $(regler vmc)"; ende "keine Karte gefunden"; }
+d=$(finde); g=/sys/block/$d/device
+sag "Karte $(cat $g/name), Hersteller $(cat $g/manfid), Datum $(cat $g/date), $(($(cat /sys/block/$d/size) / 2048)) MiB"
+sag "$(dmesg | grep -E 'mmc[0-9]+: new .* card' | tail -n 1 | sed 's/^\[[^]]*\] //'), vmch $(regler vmch), vmc $(regler vmc)"
+blockdev --setro /dev/$d; for p in /dev/${d}p*; do [ ! -b "$p" ] || blockdev --setro "$p"; done
+
+stufe 3 "Lesetest, 64 MiB zweimal"
+for x in 1 2; do
+	echo 3 >/proc/sys/vm/drop_caches; t=$(cut -d. -f1 /proc/uptime)
+	s=$(dd if=/dev/$d bs=1M count=64 2>/dev/null | sha256sum | cut -c1-16)
+	sag "Lauf $x: $s, $(($(cut -d. -f1 /proc/uptime) - t)) s"; [ "$x" = 1 ] && v=$s
+done
+[ "$s" = "$v" ] || ende "beide Laeufe verschieden"
+
+stufe 4 "Inhalt, nur lesend"
+for m in crc16 crc-ccitt libcrc32c mbcache jbd2 ext4 f2fs fat vfat nls_cp437 nls_iso8859-1 nls_utf8 exfat; do
+	[ ! -f $M/$m.ko ] || [ -d "/sys/module/$(echo $m | tr - _)" ] || insmod $M/$m.ko 2>/dev/null
+done
+mkdir -p /run/karte
+for p in /sys/block/$d /sys/block/$d/${d}p*; do
+	[ -e "$p/size" ] || continue; n=${p##*/}
+	sag "$n $(($(cat "$p/size") / 2048)) MiB $(blkid "/dev/$n" 2>/dev/null | cut -d: -f2-)"
+	for f in vfat exfat ext4 f2fs; do
+		o=ro; [ $f != ext4 ] || o=ro,noload; [ $f != f2fs ] || o=ro,norecovery
+		mount -t $f -o $o "/dev/$n" /run/karte 2>/dev/null || continue
+		sag "$n $f, belegt $(df -m /run/karte | awk 'NR==2{print $3}') MiB, Dateien $(find /run/karte -type f | wc -l)"
+		# Dateinamen sind privat: nur auf die Konsole, nicht ins Kernel-Log
+		find /run/karte -maxdepth 2 | head -n 40
+		umount /run/karte; break
+	done
+done
+blockdev --setrw /dev/$d
+sag "fertig"

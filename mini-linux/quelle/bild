@@ -1,0 +1,169 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# bild [bis]: Display ueber mediatek-drm, Stufe fuer Stufe. Bricht bei der ersten Abweichung ab.
+#   1 Pins, PMIC, Regler, Power-Controller mit DISP-Domain, Hintergrundlicht (wie licht)
+#   2 SMI und IOMMU laden (MMSYS, Mutex und Takte sind im Kernel), larb0 und larb1 wach halten
+#   3 Pruefen (Vorgabe): MIPI-TX, Panel, mediatek-drm dry_run=1 laden; rechnet die
+#     DSI-Werte, protokolliert sie und lehnt den Modeset ab; danach wieder entladen
+#   4 Uebernahme: mediatek-drm ohne pruefen; simpledrm geht, mediatek-drm zeigt das Bild
+# bild zeige: MIPI-TX und DSI lesen (/dev/mem), Zeilen "mipitx ..." und "dsi ..."
+# bild test:  Bildrate ueber 100 vblanks (nach Stufe 4)
+# bild aus-an [SEK]: Bildschirm aus (fb0 blank: Licht aus, Display-Off, Sleep-In,
+#     DSI stoppt), SEK Sekunden (Vorgabe 10) warten, wieder an (Reset und Init-Tabelle),
+#     danach Bildrate. smi_common haelt die
+#     DISP-Domain an (nach Stufe 4)
+# bild reihe N [MS]: Bildschirm N-mal schnell aus und an (MS Pause, Vorgabe 300). Zaehlt, wie oft
+#     das Panel danach nicht antwortet. Laeuft auf der Konsole, USB bleibt an (nach Stufe 4)
+# Bis Stufe 4 bekommt das Panel keinen Befehl: Sein Reset ist beim Laden nicht aktiv, also gilt es als an.
+# Beim Einschalten liest der Treiber den Zustand des Panels zurueck und meldet nur Fehler ("panel does not answer").
+M=/lib/modules
+cat /dev/kmsg &
+k=$!
+trap 'sleep 1; kill $k' EXIT
+sag() { echo "bild: $*" >/dev/kmsg; }
+ende() { sag "ABBRUCH: $*"; exit 1; }
+lade() { m=$1; shift; [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" "$@" || ende "Modul $m"; sleep 1; }
+weg() { for m; do [ ! -d "/sys/module/$(echo "$m" | tr - _)" ] || rmmod "$m" || ende "rmmod $m"; done; }
+larbs="14003000 14004000"
+larbzustand() { z=; for l in $larbs; do z="$z $(cat /sys/bus/platform/devices/$l.smi/power/runtime_status)"; done; echo $z; }
+iommufehler() { ! dmesg | grep -q "mtk-iommu.*fault" || ende "IOMMU-Fehler, siehe dmesg"; }
+domain() { awk -v d="$1" '$1 == d {print $2; exit}' /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null; }
+abzug() {
+	a=$1; e=$2
+	while [ $a -lt $e ]; do
+		z=$(printf '%s 0x%04x:' "$3" $((a - $1)))
+		for i in 0 4 8 12; do z="$z $(devmem $((a + i)) 32)"; done
+		echo "$z"; a=$((a + 16))
+	done
+}
+zeige() {
+	[ "$(domain disp)" = on ] || ende "DISP-Domain nicht an, Register nicht lesbar"
+	abzug $((0x11f60000)) $((0x11f60060)) mipitx
+	abzug $((0x14013000)) $((0x14013200)) dsi
+}
+
+panelfehler() { ! dmesg | grep -q "sleep in failed:\|sleep out failed:\|init table failed:\|no reset\|DSI command timeout\|panel does not answer\|failed to switch cmd mode" || ende "DSI-Befehl gescheitert, siehe dmesg"; }
+zahl() { dmesg | grep -c "$1"; }
+# Zustand des Bildschirms fuer DRM: On oder Off
+dpms() { cat /sys/class/drm/card*-DSI-1/dpms; }
+lichtwert() { cat /sys/class/backlight/ktz8866-backlight/actual_brightness; }
+dsimodus() { echo $(($(devmem 0x14013014 32))); }
+rdma() { printf 'INT_STATUS 0x%x' $(($(devmem 0x14007004 32))); }
+ausan() {
+	sek=${1:-10}; fb=/sys/class/graphics/fb0
+	[ "$(cat $fb/name 2>/dev/null)" = mediatekdrmfb ] || ende "fb0 ist nicht mediatekdrmfb (erst Stufe 4)"
+	[ "$(dsimodus)" = 1 ] || ende "DSI nicht im Video-Modus"
+	echo on >/sys/bus/platform/devices/14002000.smi/power/control || ende "smi_common wach halten"
+	sag "aus"
+	echo 4 >$fb/blank || ende "blank"
+	sleep 2
+	[ "$(dpms)" = Off ] || ende "Bildschirm ist '$(dpms)' statt Off, siehe dmesg"
+	panelfehler; iommufehler
+	sag "aus: DISP-Domain $(domain disp), DSI-Modus $(dsimodus), larbs $(larbzustand), Licht $(lichtwert)"
+	sleep "$sek"
+	sag "an"
+	echo 0 >$fb/blank || ende "unblank"
+	sleep 2
+	[ "$(dpms)" = On ] || ende "Bildschirm ist '$(dpms)' statt On, siehe dmesg"
+	panelfehler; iommufehler
+	[ "$(dsimodus)" = 1 ] || ende "DSI nach dem Einschalten nicht im Video-Modus"
+	sag "an: DSI-Modus $(dsimodus), larbs $(larbzustand), RDMA0 $(rdma), Licht $(lichtwert)"
+	bild-test 100 || ende "Bildrate"
+	echo auto >/sys/bus/platform/devices/14002000.smi/power/control
+}
+
+reihe() {
+	fb=/sys/class/graphics/fb0
+	[ "$(cat $fb/name 2>/dev/null)" = mediatekdrmfb ] || ende "fb0 ist nicht mediatekdrmfb (erst Stufe 4)"
+	kill $k; dmesg -c >/dev/null
+	i=0
+	while [ $i -lt "$1" ]; do
+		echo 4 >$fb/blank; usleep $(($2 * 1000)); echo 0 >$fb/blank; usleep $(($2 * 1000)); i=$((i + 1))
+	done
+	echo "bild: Reihe $1: stumm $(zahl "panel does not answer"), DSI-Timeout $(zahl "DSI command timeout"), Touch 0xa0 $(zahl "state 0xa0")"
+	[ "$(dpms)" = On ] || ende "Bildschirm ist '$(dpms)' statt On"
+	panelfehler
+}
+
+case ${1:-3} in
+zeige)	zeige; exit 0 ;;
+test)	bild-test 100 || ende "Bildrate"; sag "fertig"; exit 0 ;;
+aus-an)	ausan "$2"; sag "fertig"; exit 0 ;;
+reihe)	reihe "$2" "${3:-300}"; exit 0 ;;
+esac
+bis=${1:-3}
+stufe() { [ "$1" -le "$bis" ] || { sag "fertig bis Stufe $bis"; exit 0; }; sag "Stufe $1: $2"; sleep 1; }
+
+if [ -z "$TESTLAUF" ]; then
+	[ -d /sys/module/mediatek_drm ] && ende "mediatek-drm ist schon geladen"
+	[ $(($(devmem 0x10026000 32))) != 0 ] || ende "PMIC-Schnittstelle nicht vorbereitet"
+	# Bootloader-Bild laeuft: DISP-Domain an (SPM-Status Bit 21), PLL an
+	# (PLL_CON1 Bit 4), DSI im Video-Modus.
+	[ $(($(devmem 0x1000616c 32) & 0x200000)) != 0 ] || ende "DISP-Domain ist aus"
+	[ $(($(devmem 0x11f60030 32) & 0x10)) != 0 ] || ende "C-PHY-PLL ist aus"
+	[ $(($(devmem 0x14013014 32))) = 1 ] || ende "DSI nicht im Video-Modus"
+fi
+
+stufe 1 "Pins, PMIC, Regler, DISP-Domain, Hintergrundlicht"
+lade pinctrl-mt6789
+[ -n "$TESTLAUF" ] && lade pwrap-test || lade mtk-pmic-wrap
+lade mfd-core
+lade mt6397
+lade mt6358-regulator
+if [ -z "$TESTLAUF" ]; then
+	i=0; while [ -z "$(domain disp)" ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+	[ "$(domain disp)" = on ] || ende "DISP-Domain: '$(domain disp)', siehe dmesg"
+	sag "DISP-Domain an"
+fi
+licht 3 >/dev/null || ende "licht"
+
+stufe 2 "SMI und IOMMU"
+lade mtk-smi
+lade mtk_iommu
+if [ -z "$TESTLAUF" ]; then
+	ls /sys/class/iommu 2>/dev/null | grep -q . || ende "kein IOMMU, siehe dmesg"
+	# larb0 versorgt OVL0, das den Bootloader-Puffer liest, larb1 RDMA0.
+	# Schlaeft eine davon (Runtime-PM), sperrt ihr Schlafschutz den Weg:
+	# RDMA0 laeuft leer, Zeichensalat. Wach schaltet larb0 OVL0 auf die
+	# IOMMU, die den Puffer 1:1 abbildet.
+	for l in $larbs; do echo on >/sys/bus/platform/devices/$l.smi/power/control || ende "larb $l wach halten"; done
+	[ "$(larbzustand)" = "active active" ] || ende "larbs: $(larbzustand)"
+	sleep 1; iommufehler
+	sag "larb0 und larb1 wach, OVL0 liest ueber die IOMMU"
+fi
+
+stufe 3 "Pruefen: Werte rechnen, Modeset ablehnen"
+lade cec
+lade drm_display_helper
+lade drm_dma_helper
+lade phy-mtk-mipi-dsi-drv
+lade panel-xiaomi-l83-nt36523
+lade mediatek-drm dry_run=1 dyndbg=+p
+if [ -z "$TESTLAUF" ]; then
+	i=0; while ! dmesg | grep -q "dry run: modeset refused" && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+	dmesg | grep -q "dry run: modeset refused" || ende "kein Pruefprotokoll, siehe dmesg"
+	dmesg | grep "dry run:" | while read -r z; do sag "${z#*] }"; done
+	zeige
+	[ $(($(devmem 0x14013014 32))) = 1 ] || ende "DSI nach dem Pruefen nicht mehr im Video-Modus"
+	iommufehler
+	# RDMA0 INT_STATUS Bit 4: FIFO-Unterlauf seit dem Probe
+	[ $(($(devmem 0x14007004 32) & 0x10)) = 0 ] || ende "RDMA0-Unterlauf, Bild kaputt"
+fi
+weg mediatek-drm panel-xiaomi-l83-nt36523 phy-mtk-mipi-dsi-drv
+sag "Pruefmodule entladen"
+[ -n "$TESTLAUF" ] || { iommufehler; sag "larbs: $(larbzustand)"; }
+
+stufe 4 "Uebernahme durch mediatek-drm"
+lade phy-mtk-mipi-dsi-drv
+lade panel-xiaomi-l83-nt36523
+lade mediatek-drm
+i=0; while [ ! -e /sys/class/graphics/fb0 ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+sag "fb0: $(cat /sys/class/graphics/fb0/name 2>/dev/null || echo fehlt)"
+if [ -z "$TESTLAUF" ]; then
+	zeige
+	# Ab hier haelt der Treiber die larbs wach, solange das Bild laeuft
+	for l in $larbs; do echo auto >/sys/bus/platform/devices/$l.smi/power/control; done
+	sleep 2; sag "larbs nach Freigabe: $(larbzustand)"
+	iommufehler
+fi
+sag "fertig"

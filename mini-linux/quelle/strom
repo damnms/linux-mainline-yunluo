@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# strom: Panel ganz aus. Erst nach bild 4. Stufe 2 nimmt dem ktz8866 die Versorgung und ist am Tablet nicht freigegeben.
+#   lese       Pins und Register nur lesen
+#   1 [N]      Bias ueber Register 0x09 aus und an, Spannungen bleiben im Chip (N-mal, Vorgabe 1)
+#   2 [N]      dazu HWEN, ENP, ENN low; der Chip verliert die Register, der Treiber schreibt sie neu
+#   ein 1|2    Schalter setzen und lassen, damit `schlaf` ganz abschaltet
+#   ein 0      Schalter wieder aus
+# Bricht bei der ersten Abweichung ab. Spannungen: nur 0x26, 0x20, 0x20 (Panel 0x36).
+P=/sys/module/panel_xiaomi_l83_nt36523/parameters/power_off
+H=/sys/module/ktz8866/parameters/hwen_off
+fb=/sys/class/graphics/fb0
+sag() { echo "strom: $*" >/dev/kmsg; echo "strom: $*"; }
+ende() { echo 0 >$P; echo 0 >$H; sag "ABBRUCH: $*"; exit 1; }
+zahl() { dmesg | grep -c "$1"; }
+for d in /sys/bus/i2c/devices/*-0011; do
+	[ -e "$d/of_node/compatible" ] && grep -q kinetic,ktz8866 "$d/of_node/compatible" && bus=${d##*/} && bus=${bus%-0011}
+done
+[ -n "$bus" ] || ende "kein ktz8866"
+reg() { i2cget -f -y "$bus" 0x11 "$1" 2>/dev/null; }
+# GPIO 12, 150, 151: Funktion GPIO, Ausgang, Pegel $1 (0 oder 1)
+pins() {
+	dir=$(($(devmem 0x10005000 32) >> 12 & 1))$(($(devmem 0x10005040 32) >> 22 & 3))
+	aus=$(($(devmem 0x10005100 32) >> 12 & 1))$(($(devmem 0x10005140 32) >> 22 & 3))
+	fkt=$(($(devmem 0x10005310 32) >> 16 & 15))$(($(devmem 0x10005420 32) >> 24 & 255))
+	sag "Pins HWEN/ENP+ENN: Funktion $fkt, Richtung $dir, Pegel $aus"
+	[ "$fkt" = 00 ] && [ "$dir" = 13 ] && [ "$aus" = "$1" ] || ende "Pins anders als erwartet ($1)"
+}
+register() {
+	z=
+	for r in 02 03 08 09 0c 0d 0e 0f 15; do z="$z 0x$r=$(reg 0x$r)"; done
+	sag "Register:$z"
+	for p in 0x0c=0x26 0x0d=0x20 0x0e=0x20 0x15=0xac 0x09=0x9e; do
+		[ "$(reg ${p%=*})" = "${p#*=}" ] || ende "${p%=*} ist $(reg ${p%=*}) statt ${p#*=}"
+	done
+}
+schalter() {
+	case $1 in 0) p=0; h=0 ;; 1) p=1; h=0 ;; 2) p=1; h=1 ;; *) ende "Stufe 0, 1 oder 2" ;; esac
+	echo $h >$H && echo $p >$P || ende "Schalter"
+}
+case $1 in
+lese)	pins 13; register; sag "fertig"; exit 0 ;;
+ein)	pins 13; register; schalter "$2"; sag "Schalter: Panel stromlos $(cat $P), HWEN $(cat $H)"; exit 0 ;;
+1 | 2)	;;
+*)	echo "Aufruf: strom lese | 1 [N] | 2 [N] | ein 0|1|2"; exit 1 ;;
+esac
+[ "$(cat $fb/name 2>/dev/null)" = mediatekdrmfb ] || ende "erst bild 4"
+pins 13; register
+schalter "$1"
+i=0
+while [ $i -lt "${2:-1}" ]; do
+	i=$((i + 1))
+	a0=$(zahl "panel unpowered")
+	echo 4 >$fb/blank || ende "blank"
+	sleep 2
+	[ "$(zahl "panel unpowered")" -gt "$a0" ] || { echo 0 >$fb/blank; ende "Panel nicht stromlos, siehe dmesg"; }
+	if [ "$1" = 1 ]; then
+		z=$(reg 0x09); [ "$z" = 0x18 ] || { echo 0 >$fb/blank; ende "Bias-Register $z statt 0x18"; }
+	else
+		pins 00
+	fi
+	echo 0 >$fb/blank || ende "unblank"
+	sleep 2
+	pins 13; register
+	! dmesg | grep -q "panel does not answer\|init table failed:\|LCD bias stays off\|bias on failed:\|firmware state 0xa0\|DSI command timeout" || ende "siehe dmesg"
+	bild-test 100 || ende "Bildrate"
+	sag "Stufe $1, Runde $i gut"
+done
+schalter 0
+sag "ENDE GUT"

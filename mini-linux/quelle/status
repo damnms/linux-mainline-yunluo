@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+echo "Modell:   $(tr -d '\0' </proc/device-tree/model)"
+echo "Kernel:   $(uname -r) auf $(uname -m)"
+echo "CPUs:     $(cat /sys/devices/system/cpu/online)"
+echo "RAM:      $(awk '/MemTotal/{print int($2/1024)" MiB"}' /proc/meminfo)"
+echo "USB:      $(cat /sys/class/udc/*/state 2>/dev/null || echo fehlt)"
+echo "Bild:     $(cat /sys/class/graphics/fb0/name /sys/class/graphics/fb0/virtual_size 2>/dev/null | tr '\n' ' ')"
+echo "Watchdog: $(cat /sys/class/watchdog/watchdog0/identity 2>/dev/null || echo fehlt)"
+echo "pstore:   $(ls /sys/fs/pstore 2>/dev/null | tr '\n' ' ')"
+echo "Speicher: $(ls /sys/block 2>/dev/null | wc -l) Blockgeraete, schreibgeschuetzt: $(cat /sys/block/*/ro 2>/dev/null | grep -c 1)"
+echo "Laden:    Schutz $(cat /run/ladeschutz 2>/dev/null || echo "nicht gestartet")"
+echo "Befehle:  status, bleib, grafik, takt, touch-start, finger, speicher, akku, laden, licht, bild, strom, schlaf, wlan, bluetooth, aus, neustart bootloader, dmesg"
