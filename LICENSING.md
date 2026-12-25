@@ -17,6 +17,8 @@ The license of a file is the one in its head. `REUSE.toml` names it for files th
 | `android/quellen/v4l2_codec2` | BSD-3-Clause | for <https://github.com/LineageOS/android_external_v4l2_codec2>, commit `6685af1c6546` |
 | `android/quellen/hardware_interfaces` | Apache-2.0 | for AOSP `hardware/interfaces` |
 | `android/quellen/wifi` | Apache-2.0 | for <https://github.com/LineageOS/android_packages_modules_Wifi>, commit `a037b186db71` |
+| `android/quellen/hostapd` | BSD-3-Clause | for <https://github.com/LineageOS/android_external_wpa_supplicant_8>, commit `4d70ee05` |
+| `android/quellen/mesa` | MIT | for <https://github.com/LineageOS/android_external_mesa>, commit `2c12989`; the patch is by lexia lim, from <https://github.com/t70-pro-multi-os/mesa>, branch `t70pro` |
 | `android/f2fs/*.patch` | GPL-2.0-only | for <https://android.googlesource.com/platform/external/f2fs-tools>, commit `c64468cb6397` |
 | `android/geraet`, `android/vulkan`, `android/manifest` | Apache-2.0 | new, in the form of the LineageOS device trees; started from <https://github.com/sysretq0/android_device_advan_x1> |
 | everything else: scripts, configurations, `qemu/`, `mini-linux/`, `werkzeuge/`, `android/vorstufe/`, documentation | GPL-2.0-only | new |

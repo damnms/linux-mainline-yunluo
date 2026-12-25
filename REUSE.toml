@@ -19,7 +19,7 @@ SPDX-FileCopyrightText = ["MediaTek Inc.", "2026 damnms"]
 SPDX-License-Identifier = "GPL-2.0-only"
 
 [[annotations]]
-path = "android/f2fs/*.patch"
+path = ["android/f2fs/*.patch", "qemu/quelle/*.patch"]
 SPDX-FileCopyrightText = "2026 damnms"
 SPDX-License-Identifier = "GPL-2.0-only"
 
@@ -34,7 +34,7 @@ SPDX-FileCopyrightText = "2026 damnms"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["android/quellen/minigbm-upstream/**", "android/quellen/v4l2_codec2/**"]
+path = ["android/quellen/minigbm-upstream/**", "android/quellen/v4l2_codec2/**", "android/quellen/hostapd/**"]
 SPDX-FileCopyrightText = "2026 damnms"
 SPDX-License-Identifier = "BSD-3-Clause"
 
@@ -47,3 +47,8 @@ SPDX-License-Identifier = "Apache-2.0"
 path = ["android/geraet/media_codecs_c2.xml", "android/geraet/overlay/WifiResOverlay/**"]
 SPDX-FileCopyrightText = "See the head of the file"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "android/quellen/mesa/**"
+SPDX-FileCopyrightText = ["lexia lim", "2026 damnms"]
+SPDX-License-Identifier = "MIT"

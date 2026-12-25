@@ -5,7 +5,7 @@ Linux 7.4 and LineageOS 24 (Android 17) on the Xiaomi Redmi Pad, codename `yunlu
 This repository is for two groups:
 
 - **Kernel developers:** `patches-yunluo/` holds MT6789 support, drivers, fixes and the devicetree as patches on top of v7.4. Start with [For kernel developers](#for-kernel-developers). Nothing has been sent to a mailing list yet. Take what you need.
-- **Owners of the tablet:** [BUILDING.md](BUILDING.md) describes how to build the kernel and Android, what to save first, and the way back. There are no finished images.
+- **Owners of the tablet:** [BUILDING.md](BUILDING.md) describes how to build the kernel and Android, what to save first, and the way back. There are no finished images, and some files [have to come from your own tablet](#what-you-have-to-add-yourself).
 
 **Help is welcome**, most of all with the open drivers for WiFi and Bluetooth, which work here and still have to get into Linux. [HELP-WANTED.md](HELP-WANTED.md) lists what still has to get into Linux and every closed part of the tablet, with what is known about it.
 
@@ -20,6 +20,28 @@ This repository is for two groups:
 - Installing Android on the internal storage deletes the data of the system on slot A, both slots share `/data`. The bootloader changes to slot A by itself after seven failed starts; a system that starts there can make the data of slot B unreadable.
 - **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some, and the first one deletes the PIN entries of the system on slot A, too. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
+## What you have to add yourself
+
+**A clone of this repository does not build a complete system on its own.** The patches apply to Linux 7.4 as they are and the kernel builds without anything else, but the running tablet needs files that are not here:
+
+| Part | Why it is not here | Where it comes from | Without it |
+|---|---|---|---|
+| Touch firmware | **closed source**, belongs to Novatek and Xiaomi | your own tablet, `/vendor/firmware` | no touch |
+| Firmware of WiFi and Bluetooth | **closed source**, belongs to MediaTek | your own tablet, `/vendor/firmware` | no WiFi, no Bluetooth, and the build scripts stop |
+| Widevine | **closed source**, belongs to Google | your own tablet, `vendor` partition; optional | no protected video |
+| Programs of the TEE | **closed source**, belong to MICROTRUST and Xiaomi | your own tablet, `vendor` partition; optional | no key store in the TEE |
+| WiFi calibration | **unique to each tablet**, measured in the factory | your own tablet, partition `nvdata`; Android reads it there by itself | no WiFi |
+| Bluetooth address | **unique to each tablet** | your own tablet, partition `nvdata`; Android reads it there by itself | no Bluetooth |
+| Linux 7.4, LineageOS 24, BusyBox | open source, but large and maintained elsewhere | public downloads | |
+| PanVK library (Vulkan) | open source, built separately | Mesa; optional | no Vulkan, it is off by default |
+
+- **Closed source:** there is no license that allows to pass these files on. They are the same on every tablet of this model.
+- **Unique to each tablet:** the files of another tablet do not fit. The calibration would give wrong radio power, the address would exist twice.
+
+Do not add any of them to this repository.
+
+[BUILDING.md](BUILDING.md#files-from-your-own-tablet) names every file, its place and its checksum. Display, GPU, storage, USB, sound, cameras, sensors and the video codecs need no firmware. [HELP-WANTED.md](HELP-WANTED.md#closed-parts) says what each closed part does.
+
 ## Status
 
 All results come from one tablet: 4 GB of memory, panel `0x36`. [HARDWARE.md](HARDWARE.md) lists every part.
@@ -32,12 +54,8 @@ The hardware can do this, the software here cannot:
 |---|---|
 | Fast charging | only with 5 V, not with 9 V |
 | Camera ISP | both cameras work, but the CPU computes the picture; in very low light it is dark |
-| Tap to wake | only the power key turns the display on |
 | Step counter | the accelerometer works; its step counter needs a configuration file that is not loaded |
-| Hotspot beside a WiFi connection | WiFi disconnects while the hotspot runs and comes back afterwards |
-| "Erase all data" in the settings | there is no recovery; a script on the PC does it |
 | Memory clock scaling (DVFSRC) | the clock stays as the bootloader set it |
-| Crash log in memory (pstore) | empty after a crash; the log is only on the microSD card |
 
 And two limits that can hit you with another tablet or in another country:
 
@@ -51,7 +69,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | What | What is known |
 |---|---|
 | Bluetooth: pairing and sound | finds devices with both drivers |
-| Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver |
+| Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Volume keys, cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
 | Charger with 5 V and 2 A | 1.5 A at a PC works |
@@ -64,15 +82,17 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 | Area | What |
 |---|---|
-| Display | 90 and 60 Hz, backlight, touch, power key, rotation and light sensor |
+| Display | 90 and 60 Hz, backlight, touch, power key, tap to wake (off by default), rotation and light sensor |
 | Speed | GPU with panfrost, clock of CPU and GPU follows the load, throttling |
+| 3D in the browser | WebGL 1 and 2 in the built-in browser and in apps that use WebView; after a GPU hang only the page loses its picture |
 | Storage | internal storage (UFS), microSD, encrypted `/data` with metadata |
-| WiFi | 5 GHz with WPA3, with the open driver or MediaTek's |
+| WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
 | Cameras | both, autofocus on the rear |
 | Battery | gauge, charging at a PC, about 10 mA in standby, Android's thermal service |
 | USB | adb, MTP; standby with USB |
+| Settings | "Erase all data", without a recovery: the first stage of the boot image does it |
 | Key store in the TEE | off by default. A PIN works, also after a restart; needs writes to the RPMB |
 
 ### Tests
@@ -95,26 +115,26 @@ Some results under "Works" come from earlier versions; the [patch list](patches-
 
 ## For kernel developers
 
-199 patches on v7.4 (`87b69755cfd3`): 179 in `mainline/`, 16 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+205 patches on v7.4 (`87b69755cfd3`): 181 in `mainline/`, 20 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
 | Fixes and small changes, useful without the MT6789 | `0001`–`0040` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
 | Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0041`–`0086` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
 | USB: PHY, host mode, sleep | `0087`–`0098` | host mode ran only with simulated chips |
-| Display and touch | `0099`–`0122` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0123`–`0128` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0129`–`0154` | one driver or property each |
-| Deep sleep of the SoC | `0155`, `0156` | needs the idle states `0176`–`0178` |
-| WiFi and Bluetooth | `0157`–`0173` | start of the radio `0157`–`0162`, Bluetooth `0163`, `0164`, WiFi `0165`–`0173`. Each works only with those before it |
-| Devicetree | `0174`–`0179` | comes last, needs all bindings |
+| Display and touch | `0099`–`0124` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0125`–`0130` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0131`–`0156` | one driver or property each |
+| Deep sleep of the SoC | `0157`, `0158` | needs the idle states `0178`–`0180` |
+| WiFi and Bluetooth | `0159`–`0175` | start of the radio `0159`–`0164`, Bluetooth `0165`, `0166`, WiFi `0167`–`0175`. Each works only with those before it |
+| Devicetree | `0176`–`0181` | comes last, needs all bindings |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 118 and 15 are by damnms, written with Claude Code. Three in `android/` are by Google.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 120 and 17 are by damnms, written with Claude Code. Three in `android/` are by Google.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
-- **Checked on the PC:** each of the 199 states builds alone with `W=1`; `dt_binding_check` reports nothing.
+- **Checked on the PC:** each of the 205 states builds alone with `W=1`; `dt_binding_check` reports nothing.
 - **Open questions:** in the status line of each group in the patch list, and for the radio in [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth).
 
 ## Layout
@@ -131,10 +151,6 @@ Some results under "Works" come from earlier versions; the [patch list](patches-
 | `grafik/`, `funk/`, `images/` | packing of test programs and boot images |
 
 The project was written in German: names of scripts and options, their messages and most comments outside of the kernel patches are German. The patches, their descriptions and this documentation are English. [BUILDING.md](BUILDING.md#german-names) has a short glossary.
-
-## What is not included
-
-Firmware, images of Xiaomi, closed libraries (Widevine, TEE) and calibration data are not in this repository and must not be added. They come from your own tablet, see [BUILDING.md](BUILDING.md#files-from-your-own-tablet). [HELP-WANTED.md](HELP-WANTED.md#closed-parts) says what each closed part does.
 
 ## Who wrote this
 

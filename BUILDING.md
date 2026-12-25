@@ -58,7 +58,7 @@ None of these files is in this repository. Do not add them, they are closed or b
 |---|---|---|---|
 | `novatek_nt36523_L83_fw01.bin` | `touch/firmware/` | `/vendor/firmware` | touchscreen |
 | `WIFI_RAM_CODE_soc2_2_1d_1.bin`, `soc2_2_ram_wifi_1d_1_hdr.bin`, `soc2_2_ram_mcu_1d_1_hdr.bin`, `soc2_2_ram_bt_1d_1_hdr.bin`, `WMT_SOC.cfg`, `txpowerctrl.cfg`, `wifi.cfg` | `wlan/firmware/` | `/vendor/firmware` | WiFi, Bluetooth, with both sets of drivers; the build scripts need them |
-| `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, copied to `/data` once |
+| `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, only for a system on the microSD card. On the internal storage Android reads them from `nvdata` at every start |
 | Widevine and TEE | `../yunluo-tee/geschlossen/` | `android/geschlossen-holen.sh` with `QUELLE=` the unpacked `vendor` partition | only with `YUNLUO_WIDEVINE` and `YUNLUO_TEE` |
 | `fdt.dtb`, and `fdt.dts` made from it with `dtc` | `tablet/` | `/sys/firmware/fdt` under the original kernel | only `qemu/echte-dtb.py` and `qemu/stand-test.py` |
 | devicetree of `vendor_boot` | `original/vendor_boot-dtb.img` | `unpack_bootimg.py` on the saved `vendor_boot_b` | only a test image, not flashed |
@@ -182,7 +182,7 @@ The system offers a serial console and a network over USB. `werkzeuge/seriell.py
    PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android LLVM=1
    ```
 
-4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz) and, for Widevine, `hardware/interfaces`:
+4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection) `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it) and, for Widevine, `hardware/interfaces`:
 
    ```
    android/tablet/bauen-alles.sh
@@ -207,8 +207,7 @@ The system contains the open drivers and MediaTek's. The devicetree in the boot 
 
 - **Country:** `LAND` at the last build of the rescue system before the Android build. It ends up in `/vendor/firmware/wifi.cfg`, Android cannot change it while running. The driver knows the power limits for AL, AT, BA, BE, BG, CH, CY, CZ, DE, DK, EE, ES, FI, FR, GR, HR, HU, IE, IS, IT, LT, LU, LV, MT, NL, NO, PL, PT, SE, SI and SK. **In all other countries it does not transmit**, WiFi then finds networks but does not connect.
 - **Files:** the same firmware, `WIFI` and `BT_Addr` as for MediaTek's driver.
-- **Hotspot:** uses `wlan0`, so the WiFi connection ends while it runs, with both sets of drivers.
-On 5 GHz it works only with the open drivers.
+- **Hotspot:** with the open drivers it runs on `wlan1` beside the WiFi connection and takes its channel. If that channel needs radar detection (52 to 144), the hotspot uses another one of the chosen band and the radio shares its time between both. Wi-Fi Direct is off meanwhile. With MediaTek's drivers the WiFi connection ends while the hotspot runs, and there is no 5 GHz.
 - **Wi-Fi Direct:** works only with the open drivers.
 - **Sleep:** the radio's processor sleeps, so that the 26 MHz oscillator can go off in standby. That needs boot image and `vendor` from the same build: new modules with an older boot image do not start the radio.
 - **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, pairing and sound with Bluetooth, the daily version.
@@ -268,11 +267,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
    android/tablet/start.sh images/android-6-intern/boot_b.img
    ```
 
-5. Put the calibration of the WiFi in place, once after every `leeren`:
-
-   ```
-   android/funkdaten.sh
-   ```
+Android reads the calibration of the WiFi from `nvdata` by itself. A system on the microSD card needs it in `/data`, once after every `leeren`: `android/funkdaten.sh`.
 
 For an update build again and repeat steps 1, 3 and 4 with `super` alone. Only changed blocks are transferred.
 
@@ -360,11 +355,11 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
-- "Erase all data" in the settings does not work, there is no recovery. Use `android/intern-schreiben.sh leeren`.
+- There is no recovery. "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
 - When the display turns on, the IOMMU seldom reports one read fault. The picture is right.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.
 - In very low light the cameras are dark, the front one more than the rear.
-- The kernel log of a crash is only on the microSD card; ramoops stays empty.
+- The kernel log of a crash is only on the microSD card. A restart is a full reset by the PMIC, so ramoops loses its contents.
 
 [HARDWARE.md](HARDWARE.md) lists every part, `patches-yunluo/README.md` every patch.
 

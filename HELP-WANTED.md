@@ -19,27 +19,28 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 | Part | Today | Way into Linux | Effort | Benefit |
 |---|---|---|---|---|
-| WiFi | `mt76/mt7615` works and is the default, `mainline/0165` to `0173` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
-| Bluetooth | `btmtkuart` finds devices, `mainline/0163` and `0164` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
-| Power and start of the radio | `mtk-connsys`, `mainline/0157` to `0162` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 179 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
+| WiFi | `mt76/mt7615` works and is the default, `mainline/0167` to `0175` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
+| Bluetooth | `btmtkuart` finds devices, `mainline/0165` and `0166` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
+| Power and start of the radio | `mtk-connsys`, `mainline/0159` to `0164` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 181 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | high |
-| Panel power, `local/0011` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | small |
+| Panel power, `local/0013` and `0014` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | small |
 | Deep sleep switches, `local/0009` | all steps on by default, one hour of standby and 20 restarts tested | some weeks of daily use, then drop the switches | small | high |
-| Secure world, `local/0004`, `0015`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | medium |
+| Secure world, `local/0004`, `0018`, `0019`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | medium |
+| GPU hangs in Mesa, `android/quellen/mesa` | a patch of lexia lim reports them, WebView blocks WebGL without it; not in Mesa itself | review and a merge request, by its author | small | medium, for every tablet with a Mali before v10 |
 | Memory and core voltage scaling (DVFSRC), bandwidth control | missing | MT6789 data for `mtk-dvfsrc` and an interconnect driver; the vendor kernel has both | medium | medium, not measured |
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | small, needed for the scaler |
 | Scaler (MDP), JPEG encoder | missing | variants of the mainline drivers, not checked how close they are | medium | small |
 | Encryption in the UFS controller | the CPU encrypts | the crypto support of the UFS core; the way the keys get in is unknown | medium | small |
-| Fast charging with 9 V | missing | `bq25890` | medium | medium |
+| Fast charging with 9 V | built in, off by default, tested in QEMU only: `local/0011`, `0012` | tests with chargers, then `bq25890` | medium | medium |
 
-`local/0002`, `0003`, `0005` to `0008`, `0010` and `0014` are test aids or belong to this one tablet and stay out. `local/0012` and `0013` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0016` then move into the devicetree of the board.
+`local/0002`, `0003`, `0005` to `0008`, `0010` and `0017` are test aids or belong to this one tablet and stay out. `local/0015` and `0016` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0020` then move into the devicetree of the board.
 
 ### WiFi and Bluetooth
 
 The radio is a block in the SoC, `soc2_2` in MediaTek's names, with an MT6631 as the analog part: 802.11ac with one antenna, and Bluetooth. It belongs to the first CONNAC generation.
 
-Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0157` to `0173`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
+Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0159` to `0175`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
 
 | Part | What is known |
 |---|---|
@@ -47,7 +48,7 @@ Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the fir
 | WiFi | a variant of `mt7615`, a relative of the MT7663 with one stream. The CPU copies two regions of the firmware to memory, there is no ROM patch, data goes through ring 0 and commands through ring 15. The firmware owns the registers of MAC and PHY |
 | Bluetooth | `btmtkuart` over the BTIF, a serial port with extra registers |
 | Sleep | the radio's processor sleeps only after a WMT command from Linux, else it keeps the 26 MHz oscillator running, even with both radios off. The driver sends it after 100 ms without traffic and before suspend, and wakes the processor with a line of the BTIF |
-| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 248 Mbit/s to the tablet and 182 to 197 from it, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices |
+| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 248 Mbit/s to the tablet and 182 to 197 from it, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices |
 | Transmit power | the driver sends the tables and commands of the vendor driver. For Switzerland they were compared in QEMU and are identical. 31 countries share this table, in all others the driver does not transmit |
 
 What is missing:
@@ -56,7 +57,6 @@ What is missing:
 |---|---|
 | A second device: a client at the hotspot, a peer with Wi-Fi Direct, Bluetooth headphones | test on the tablet |
 | [The cut off answer](#the-cut-off-answer-of-the-radios-processor) to the sleep command | find the cause |
-| Hotspot beside a WiFi connection | needs a WiFi HAL in Android; the driver can do it |
 | Power limits of other countries | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
 | `mt7615e` could not be removed cleanly after a long sleep | cause unknown. The radio then starts only after a reboot. Not tested again since the radio's processor sleeps |
@@ -79,7 +79,7 @@ Shortly after boot, in 4 of 10 starts of one test and in none of 25 starts of a 
 | Unknown | whether the processor falls asleep before its answer has left the FIFO, whether the BTIF loses the rest, and why it happens only shortly after boot |
 | First step | trace `serdev_device_write_buf`, `ttyport_receive_buf` and the interrupts of the BTIF during a start, and compare the order of the steps with `wmt` in MediaTek's driver. **Such a trace contains the Bluetooth address, remove it before you post one** |
 
-First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0158` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
+First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0160` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
 
 ## Closed parts
 
@@ -128,9 +128,9 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | File | `novatek_nt36523_L83_fw01.bin`, 192 KB, in `/vendor/firmware`. It is loaded into the RAM of the controller after every reset of the panel |
 | Processor | unknown |
 | Signed | unknown. The driver writes checksums for two parts, code and data; no signature is known |
-| Known | download, checksums, event buffer and the commands for sleep: `mainline/0122`. The vendor driver is GPL |
-| Open | raw data of the sensor (32 × 48), gestures, all other commands |
-| First step | tap to wake: the GPL driver of the vendor (`drivers/input/touchscreen/nt36523`) shows the command and the event. This needs no change of the firmware |
+| Known | download, checksums, event buffer and the commands for sleep: `mainline/0122`; the double tap: `mainline/0124`. The vendor driver is GPL |
+| Open | raw data of the sensor (32 × 48), the other gestures, all other commands |
+| First step | the other gestures: the GPL driver of the vendor (`drivers/input/touchscreen/nt36523`) shows the events. This needs no change of the firmware |
 | Estimate | gestures small, open firmware large; benefit medium, because the file only works with this panel and Xiaomi has to provide it |
 
 ### SSPM
@@ -167,7 +167,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `spmfw`, 10 KB; registers at `0x10006000` |
 | Processor | unknown, a small sequencer inside the power manager |
 | Signed | yes |
-| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0156`. TF-A has an open SPM driver for the MT8186; coreboot ships the program for the sequencer of that SoC as a binary |
+| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0158`. TF-A has an open SPM driver for the MT8186; coreboot ships the program for the sequencer of that SoC as a binary |
 | Open | the instruction set, the conditions that keep the tablet awake, the voltage of the core in sleep |
 | First step | compare the registers before and after a sleep with TF-A's MT8186 driver and document them |
 | Estimate | large; benefit high: about 10 mA in standby are left |
@@ -206,7 +206,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Files | `lib3a.ccu` in `/vendor/firmware`, 2.6 MB, and many libraries in `/vendor/lib64` (`libcamalgo.*`, `libmtkisp_metadata.so`, tuning per sensor) |
 | Processor | the file is an ELF for ARCv2; the libraries are arm64 |
 | Signed | unknown |
-| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0148` |
+| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0150` |
 | Open | the meaning of the ISP registers |
 | First step | the first ISP stage, which writes raw pictures and statistics: describe its registers from the vendor kernel driver |
 | Estimate | very large; benefit medium. libcamera's software ISP takes the pictures today |
@@ -245,7 +245,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `tee`, image `atf`, 192 KB |
 | Processor | the arm64 CPU, EL3 |
 | Signed | yes |
-| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0156`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found |
+| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0158`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found |
 | Open | the other calls of the vendor kernel and the setup of the memory protection |
 | First step | a list of all calls (`MTK_SIP_*`) in the vendor kernel with arguments and effect, compared with TF-A's MT8186 port |
 | Estimate | the list small, a port very large; benefit high. The signature keeps a port off this tablet, but it would serve boards with the same SoC |
@@ -289,6 +289,6 @@ A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in 
 | Kernel process | one of the series marked "ready for a human review" in the [patch list](patches-yunluo/README.md) |
 | Bootloaders | U-Boot as a second stage |
 | Microcontrollers | SCP |
-| Little time | tap to wake, the list of the BL31 calls |
+| Little time | the list of the BL31 calls |
 
 [HARDWARE.md](HARDWARE.md) lists every part of the tablet. The vendor kernel is at <https://github.com/xiaomi-mt6789-devs/kernel_xiaomi-yunluo>. Open an issue before you start something large, so that nobody does the same work twice.

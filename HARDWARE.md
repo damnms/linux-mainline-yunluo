@@ -29,7 +29,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
 | Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature; the backlight is not limited |
 | Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | missing | |
-| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C |
+| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2 |
 | GPU at 976 and 1003 MHz | `gpufreq` | missing | needs `vsram` to follow |
 | Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
 | Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | missing | stays as the bootloader set it |
@@ -44,14 +44,14 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Video processor (VCP) | `vcp@1ec00000` | not needed | decoder and encoder do not need it |
 | Real-time clock | in the MT6366 | works | Xiaomi counts the years from 1968 |
 | Random generator | `/hwrng` | works | through the firmware |
-| Crash log (ramoops) | `/reserved-memory` | partly | set up, but empty after a crash |
+| Crash log (ramoops) | `/reserved-memory` | not needed | set up, but every restart is a full reset by the PMIC and the memory loses its contents. The log of a crash is on the microSD card |
 
 ## Battery and charging
 
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Charger Silergy SY6970 | `i2c@11017000/bq2589x@6A` | partly | driver `bq25890`; 1.5 A at a PC port that offers it, 0.5 A at others; 2 A from a 5 V charger not tested |
-| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | missing | |
+| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | untested | Quick Charge 2.0 is built in and off by default, tested in QEMU only |
 | Coulomb counter | `mtk_gauge` in the MT6366 | works | level, current and learned capacity; the scale was not checked against the charger |
 | Protection by temperature | `/lk_charger` | works | with simulated temperatures; the real ones were 25 to 30 °C |
 | Battery ID | `bat_id_adc` | missing | one fixed table |
@@ -72,7 +72,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Touchscreen NT36523 | `spi0@1100a000/novatek@0` | works | ten fingers, firmware from the own tablet |
-| Tap to wake | same | missing | |
+| Tap to wake | same | works | a double tap, off by default. The touch controller and the panel keep their supplies in standby for it, the current was not measured |
 | Power key | `mt6366keys/power` | works | turns the screen on and wakes the tablet from deep sleep with steps A to D |
 | Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
@@ -107,7 +107,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 
 ## Radio
 
-There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0157` to `0173`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0159` to `0175`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
 
 The column "State" holds for both sets unless the notes say something else.
 
@@ -115,7 +115,7 @@ The column "State" holds for both sets unless the notes say something else.
 |---|---|---|---|
 | WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; transmits only in 31 countries |
 | Bluetooth | `btif@1100c000` | partly | finds devices; pairing and sound not tested |
-| Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. The WiFi connection ends while it runs and comes back afterwards |
+| Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. With the open driver it runs beside the WiFi connection, on the same channel or, if that one needs radar detection, on another; tested beside channel 100. With MediaTek's driver the WiFi connection ends while it runs |
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
 | Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts one answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
 | Miracast | – | missing | |
@@ -125,7 +125,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | USB device | `usb0@11200000` | works | adb, MTP; without DMA |
-| USB host, 5 V output | same | untested | tested in QEMU only |
+| USB host, 5 V output | same | untested | tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role not |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | |
 | Encryption in the UFS controller | same | missing | the CPU encrypts, 280 to 334 MB/s |
