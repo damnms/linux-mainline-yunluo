@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # vorlauf: alles, was vor Androids SELinux-Regeln geschehen muss, noch in der Domaene kernel: Geraetedateien anlegen,
-# Fehlstarts zaehlen, Kernel-Log beginnen, in der Entwicklungsversion die USB-Konsole vorbereiten. Danach wechselt "rettung" in die eigene Domaene.
+# Fehlstarts zaehlen, Werksreset, Kernel-Log beginnen, in der Entwicklungsversion die USB-Konsole vorbereiten. Danach wechselt "rettung" in die eigene Domaene.
 # Drei Starts hintereinander ohne "bleib": Bootloader. Sonst wechselt der nach sieben Versuchen auf Slot A.
 export PATH=/bin
 /bin/busybox --install -s /bin
@@ -45,6 +45,7 @@ if [ -n "$m" ]; then
 	'' | 'yunluo '*) zaehle /dev/misc 2048 'yunluo '; gezaehlt=ja ;;
 	*) sag "misc: Platz des Zaehlers ist belegt" ;;
 	esac
+	sh /bin/werksreset ${m%/uevent}
 	rm /dev/misc
 fi
 # Partition "kernellog" am Namen finden, nie an der Nummer. Die Karte meldet sich nach 0,5 s, hoechstens 3 s warten
@@ -54,9 +55,9 @@ if [ -n "$p" ]; then
 	knoten b kernellog $p
 	# Ohne misc zaehlt die Karte, hinter dem Zaehler von kmsglog (57 MiB)
 	[ -n "$gezaehlt" ] || zaehle /dev/kernellog 116736 ''
-	kmsglog /dev/kernellog 3>&- &
+	kmsglog /dev/kernellog 3>&- 4>&- &
 else info "keine Partition kernellog"; fi
 
-echo bereit >&3; exec 3>&-
+echo bereit >&3; exec 3>&- 4>&-
 # Mit den Regeln darf kernel nichts mehr starten ausser dem Wechsel der Domaene
 exec wechsel

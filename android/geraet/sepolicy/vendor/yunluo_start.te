@@ -54,9 +54,17 @@ type yunluo_funk_dev_file, dev_type;
 allow yunluo_start yunluo_funk_dev_file:dir rw_dir_perms;
 allow yunluo_start yunluo_funk_dev_file:file create_file_perms;
 allow yunluo_start vendor_data_file:dir search;
+# nvdata mit Kalibrierung und Bluetooth-Adresse. init bindet es nur lesend ein, unter diesem einen Kontext
+type yunluo_nvdata_file, fs_type, contextmount_type;
+allow yunluo_start mnt_vendor_file:dir search;
+r_dir_file(yunluo_start, yunluo_nvdata_file)
 r_dir_file(yunluo_start, vendor_firmware_file)
 r_dir_file(yunluo_start, sysfs_net)
 allow yunluo_start sysfs_bluetooth_writable:file rw_file_perms;
+# wlan1 fuer den Hotspot mit iw anlegen
+allow yunluo_start self:capability net_admin;
+allow yunluo_start self:netlink_generic_socket create_socket_perms_no_ioctl;
+set_prop(yunluo_start, vendor_yunluo_prop)
 
 # yunluo-module.sh wartet auf die Grafikgeraete
 r_dir_file(yunluo_start, sysfs_gpu)
@@ -85,3 +93,8 @@ allow yunluo_kernellog kernel:system syslog_read;
 allow yunluo_kernellog vendor_data_file:dir search;
 allow yunluo_kernellog yunluo_kernellog_data_file:dir rw_dir_perms;
 allow yunluo_kernellog yunluo_kernellog_data_file:file create_file_perms;
+
+# Antippen zum Aufwecken: yunluo-module.sh gibt den Schalter dem Benutzer system, der Power-HAL (power/) schaltet ihn
+type yunluo_sysfs_tippen, fs_type, sysfs_type;
+allow yunluo_start yunluo_sysfs_tippen:file { getattr setattr };
+allow hal_power_default yunluo_sysfs_tippen:file rw_file_perms;

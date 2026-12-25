@@ -26,6 +26,9 @@
 /dev/yunluo-waerme(/.*)?	u:object_r:yunluo_thermal_dev_file:s0
 /vendor/bin/hw/android\.hardware\.thermal-service\.mediatek	u:object_r:hal_thermal_default_exec:s0
 
+# Antippen zum Aufwecken
+/vendor/bin/hw/android\.hardware\.power-service\.yunluo	u:object_r:hal_power_default_exec:s0
+
 # Kernel-Log ohne Karte
 /data/vendor/kernellog(/.*)?	u:object_r:yunluo_kernellog_data_file:s0
 
@@ -33,6 +36,7 @@
 /vendor/bin/yunluo-module\.sh	u:object_r:yunluo_start_exec:s0
 /vendor/bin/yunluo-entwicklung\.sh	u:object_r:yunluo_start_exec:s0
 /vendor/bin/yunluo-funk\.sh	u:object_r:yunluo_start_exec:s0
+/vendor/bin/iw	u:object_r:yunluo_start_exec:s0
 /vendor/bin/connsys	u:object_r:yunluo_start_exec:s0
 /vendor/bin/yunluo-kmsglog	u:object_r:yunluo_kernellog_exec:s0
 # Slot als gut eintragen ist Sache des Bootcontrol-HAL, deshalb dessen Domaene

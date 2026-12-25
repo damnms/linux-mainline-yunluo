@@ -80,6 +80,9 @@ land=; [ ! -d /sys/bus/platform/devices/18002000.connectivity ] || land=$(sed -n
 lade cfg80211 ${land:+ieee80211_regdom=$land}
 lade spi-mt65xx
 lade novatek-nt36523
+# Antippen zum Aufwecken schaltet der Power-HAL, er laeuft als system
+f=/sys/devices/platform/soc/1100a000.spi/spi_master/spi0/spi0.0/power/wakeup
+[ ! -e $f ] || chown system:system $f
 # Lagesensor und Lichtsensor; der Sensor-HAL wartet auf beide (sensors.conf)
 for m in kfifo_buf industrialio-triggered-buffer bma4xx rohm-bu27030; do lade $m; done
 # Durch das Deckglas kommt nur ein kleiner Teil des Lichts. Faktor geschaetzt

@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# werksreset MISC: Androids Nachricht an das Recovery ausfuehren, das es hier nicht gibt. MISC ist der Ordner der Partition in sysfs.
+# Laeuft in vorlauf, nach dem Zaehler der Fehlstarts und vor Androids init. /dev/misc ist da, 3 und 4 sind die Leitungen zu init.
+# "Alle Daten loeschen" schreibt boot-recovery und --wipe_data nach misc (bootloader_message.h). Nur das loescht, und nur mit
+# bekannten Zusaetzen. Alles andere, auch --prompt_and_wipe_data (hier kann niemand gefragt werden), loescht nichts. Die Nachricht kommt in jedem Fall weg.
+# Reihenfolge: Schluessel von /data, /data, zuletzt die Nachricht. Nach einem Stromausfall beginnt der naechste Start damit von vorn.
+sag() { echo "rettung: Werksreset: $*" >/dev/kmsg; }
+if [ -e /alltag ]; then info() { :; }; else info() { sag "$@"; }; fi
+# Mit halb geloeschten Daten oder stehengebliebener Nachricht darf Android nicht starten
+fehler() { sag "$*, Neustart in den Bootloader"; sleep 1; neustart bootloader; sleep 60; exit 1; }
+lies() { dd if=/dev/misc bs=32 skip=$1 count=$2 2>/dev/null; }	# in Stuecken zu 32 Bytes
+text() { tr '\n\0' '\001\n' | head -n1 | tr '\001' '\n'; }	# bis zum ersten Nullbyte
+leere() {
+	dd if=/dev/zero of=/dev/misc bs=2048 count=1 conv=notrunc,fsync 2>/dev/null; echo 1 >/proc/sys/vm/drop_caches
+	[ "$(lies 0 64 | tr -d '\0' | wc -c)" = 0 ]
+}
+# Befehl 32 Bytes, Status 32, Auftrag 768
+[ "$(lies 0 26 | tr -d '\0' | wc -c)" != 0 ] || exit 0
+mknod -m 600 /dev/zero c 1 5; befehl=$(lies 0 1 | text); auftrag=$(lies 2 24 | text)
+
+will=; n=0
+while IFS= read -r z; do
+	n=$((n + 1))
+	case $n:$z in
+	1:recovery) ;;
+	1:*) will=nein ;;
+	*:--wipe_data) [ "$will" = nein ] || will=ja ;;
+	*:--reason=* | *:--locale=* | *:--shutdown_after | *:--keep_memtag_mode | *:) ;;
+	*) will=nein ;;
+	esac
+done <<A
+$auftrag
+A
+# Beschaedigt: Steuerzeichen, kein Nullbyte am Ende, oder nach dem Text geht es weiter
+[ "$(lies 0 26 | tr -d '\0\n\040-\176\200-\377' | wc -c)" = 0 ] && [ "$(lies 25 1 | tail -c 1 | tr -d '\0' | wc -c)" = 0 ] &&
+	[ "$(lies 0 1 | tr -d '\0')" = "$befehl" ] && [ "$(lies 2 24 | tr -d '\0')" = "$auftrag" ] || will=nein
+if [ "$befehl" != boot-recovery ] || [ "$will" != ja ]; then
+	info "kein Auftrag zum Loeschen, Nachricht entfernt"
+	leere || sag "Nachricht in misc nicht entfernt"
+	rm /dev/zero; exit 0
+fi
+
+# init wartet sonst hoechstens 30 s und liesse Android dann an /data. Ohne Antwort ist es schon weiter: neu starten statt loeschen.
+# Hat Android die SELinux-Regeln schon geladen, geht von hier nichts mehr, und der Watchdog startet 90 s nach dem Einschalten neu
+echo warte >&3; read -t 10 x <&4
+[ "$x" = los ] || { sag "Android wartet nicht mehr, neuer Versuch"; sleep 1; neustart; sleep 60; exit 1; }
+info "beginnt"
+knoten() { # NAME: genau eine Partition dieses Namens auf demselben Laufwerk
+	set -- "$1" $(grep -lx "PARTNAME=$1" ${misc%/*}/*/uevent)
+	[ $# = 2 ] && mknod -m 600 /dev/$1 b $(tr : ' ' <${2%/uevent}/dev) && [ "$(blockdev --getro /dev/$1)" = 0 ] || fehler "Partition $1"
+}
+misc=$1; knoten metadata; knoten userdata
+
+# metadata: alles weg ausser ota, dort steht der Zustand der Updates beider Slots. Android legt die Ordner bei jedem Start an.
+# Den Schluessel zuerst ueberschreiben, sonst stuende er noch in freien Bloecken
+mkdir /m; mount -t ext4 -o noatime,nosuid,nodev,noexec /dev/metadata /m || fehler "metadata nicht eingebunden"
+find /m/vold -type f 2>/dev/null | while IFS= read -r f; do
+	dd if=/dev/zero of="$f" bs=4096 count=$((($(stat -c %s "$f") + 4095) / 4096)) conv=notrunc,fsync 2>/dev/null
+done
+for f in /m/* /m/.[!.]*; do
+	case $f in /m/ota | /m/lost+found) ;; *) rm -rf "$f" ;; esac
+done
+sync; fstrim /m 2>/dev/null
+[ ! -e /m/vold ] && umount /m || fehler "Schluessel nicht geloescht"
+
+# Android legt /data neu und verschluesselt an, wenn der erste Block leer ist
+dd if=/dev/zero of=/dev/userdata bs=1M count=16 conv=notrunc,fsync 2>/dev/null || fehler "userdata nicht geschrieben"
+echo 1 >/proc/sys/vm/drop_caches
+[ "$(head -c 16777216 /dev/userdata | tr -d '\0' | wc -c)" = 0 ] || fehler "userdata nicht leer"
+
+# Bliebe die Nachricht stehen, loeschte jeder Start von neuem
+leere || fehler "Nachricht in misc nicht entfernt"
+rm -r /dev/zero /dev/metadata /dev/userdata /m
+info "fertig"

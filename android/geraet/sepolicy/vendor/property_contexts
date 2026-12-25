@@ -1,2 +1,3 @@
 # SPDX-License-Identifier: Apache-2.0
 vendor.display.	u:object_r:vendor_display_prop:s0
+vendor.yunluo.	u:object_r:vendor_yunluo_prop:s0

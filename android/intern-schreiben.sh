@@ -5,7 +5,7 @@
 # Slot A bleibt in super liegen: seine Tabelle und seine Partitionen aendern sich nicht (werkzeuge/super-slot-b.py).
 # "daten" kopiert userdata der microSD auf den internen Speicher, damit sind die Daten des bisherigen Systems auf Slot A weg.
 # "misc" sichert misc jedes Mal neu und prueft, dass der Zaehler der Fehlstarts dort nichts ueberdeckt. Vor der ersten Vorstufe, die dort zaehlt.
-# "leeren" loescht alle Daten von Android samt ihrem Schluessel in metadata: Es legt /data beim naechsten Start neu und verschluesselt an (metadata_encryption in fstab.yunluo). Danach einmal android/funkdaten.sh, sonst fehlen WLAN und Bluetooth.
+# "leeren" loescht alle Daten von Android samt ihrem Schluessel in metadata: Es legt /data beim naechsten Start neu und verschluesselt an (metadata_encryption in fstab.yunluo). Am Tablet macht das "Alle Daten loeschen" in den Einstellungen (android/vorstufe/werksreset).
 # Noetig beim Wechsel von einem System ohne diese Verschluesselung, sonst schreibt Android das ganze /data beim ersten Start um. Ebenso bei jedem Wechsel
 # zwischen Startbildern mit und ohne "tee".
 # LINEAGE=ORDNER: LineageOS-Baum, ABLAGE=ORDNER: Sicherungen, Vorgabe lineage und yunluo-intern-sicherung neben dem Projektordner.

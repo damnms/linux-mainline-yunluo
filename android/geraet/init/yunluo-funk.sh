@@ -1,7 +1,9 @@
 #!/vendor/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # WLAN und Bluetooth einschalten: Treiber laden, Firmware in die Funkeinheit, wlan0 und hci0 anlegen.
-# Laeuft nach /data: die Kalibrierung dieses Geraets liegt in /data/vendor/firmware (android/funkdaten.sh).
+# yunluo-funk.sh kopieren: vorher WLAN-Kalibrierung und Bluetooth-Adresse dieses Geraets nach /dev/yunluo-funk legen, darauf zeigt
+# /vendor/firmware. Der Kernel darf sie sonst nirgends lesen. Sie stehen in nvdata, das init dafuer kurz nur lesend einbindet:
+# So ueberstehen sie einen Werksreset. Ohne internen Speicher liegen sie in /data/vendor/firmware (android/funkdaten.sh).
 M=/vendor/lib/modules
 sag() { echo "yunluo-funk: $*" >/dev/kmsg; }
 ende() { sag "ABBRUCH: $*"; exit 1; }
@@ -13,6 +15,9 @@ offen() {
 	lade rfkill mtk-connsys ecc kpp ecdh_generic bluetooth btmtk serial_mctrl_gpio 8250_base 8250 8250_fsl 8250_of hci_uart btmtkuart
 	lade mac80211 mt76 mt76-connac-lib mt7615-common mt7615e
 	i=0; while [ $i -lt 100 ] && { [ ! -d /sys/class/net/wlan0 ] || [ ! -d /sys/class/bluetooth/hci0 ]; }; do sleep 0.1; i=$((i + 1)); done
+	# Zweite Schnittstelle fuer den Hotspot neben dem WLAN. Die Adressen des Treibers braucht Wi-Fi Direct, deshalb bei jedem Start eine zufaellige
+	[ -d /sys/class/net/wlan1 ] || { set -- $(od -An -N5 -tx1 /dev/urandom); iw "phy#$(cat /sys/class/net/wlan0/phy80211/index)" interface add wlan1 type station addr "02:$1:$2:$3:$4:$5" 2>/dev/kmsg; }
+	if [ -d /sys/class/net/wlan1 ]; then setprop vendor.yunluo.hotspot wlan1; else sag "wlan1 fehlt, der Hotspot trennt das WLAN"; fi
 }
 fertig() {
 	for n in net/wlan0 bluetooth/hci0; do [ -d /sys/class/$n ] || ende "${n#*/} fehlt"; done
@@ -20,10 +25,11 @@ fertig() {
 }
 schritt() { z=$(connsys "$@"); r=$?; sag "$* ergibt $r: $(echo $z)"; [ $r = 0 ] || ende "connsys $*"; }
 
-for f in "WIFI 2050" "BT_Addr 440"; do
-	[ "$(stat -c %s "/data/vendor/firmware/${f% *}" 2>/dev/null)" = "${f#* }" ] || ende "/data/vendor/firmware/${f% *} fehlt"
-done
-mkdir -p /dev/yunluo-funk && cp /data/vendor/firmware/WIFI /data/vendor/firmware/BT_Addr /dev/yunluo-funk/ || ende "Kopie nach /dev/yunluo-funk"
+Z=/dev/yunluo-funk
+da() { [ "$(stat -c %s "$1/WIFI" 2>/dev/null) $(stat -c %s "$1/BT_Addr" 2>/dev/null)" = "2050 440" ]; }
+hole() { da "$1" && cp "$1/WIFI" "$1/BT_Addr" $Z/ && da $Z; }
+if [ "$1" = kopieren ]; then hole /mnt/vendor/nvdata/APCFG/APRDEB || sag "keine Funkdaten in nvdata"; exit 0; fi
+da $Z || hole /data/vendor/firmware || ende "Kalibrierung und Bluetooth-Adresse fehlen"
 [ ! -d /sys/bus/platform/devices/18002000.connectivity ] || { offen; fertig; }
 lade btif_drv connadp wmt_drv
 schritt chip

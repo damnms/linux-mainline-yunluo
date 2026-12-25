@@ -1,0 +1,26 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// Power-HAL fuer "Zum Aktivieren tippen", ersetzt com.android.hardware.power (Beispieldienst ohne Wirkung)
+cc_binary {
+    name: "android.hardware.power-service.yunluo",
+    defaults: ["android.hardware.power-ndk_shared"],
+    srcs: ["service.cpp"],
+    relative_install_path: "hw",
+    init_rc: ["power-yunluo.rc"],
+    vintf_fragments: ["power-yunluo.xml"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    // Wie im ersetzten APEX: die alte HIDL-Bibliothek braucht niemand
+    overrides: ["power.default"],
+    vendor: true,
+}

@@ -73,7 +73,7 @@ New values can be tested without a build: change the folder `simple` with all `.
 
 ## Limits
 
-- The colors were not checked with a color chart. In the dark, overexposed lamps have a turquoise fringe.
+- The colors were not checked with a color chart. The edge of overexposed lamps was only checked with test pictures.
 - Autofocus only at the rear, the front camera has no motor. No flash, no manual exposure or focus. Hardware level LIMITED.
 - `YUV_420_888` has the range 16 to 235, Android apps expect 0 to 255.
 - `device/mainline/common` announces `camera.full` and `camera.raw`, the HAL does not fulfil them.

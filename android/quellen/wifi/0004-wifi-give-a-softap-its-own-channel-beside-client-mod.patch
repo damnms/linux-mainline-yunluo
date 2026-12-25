@@ -1,0 +1,449 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:48:46 +0100
+Subject: [PATCH] wifi: give a softap its own channel beside client mode
+
+Without a vendor HAL a softap stops client mode if the client is on a
+channel with radar detection. The driver can serve two channels, so keep
+the connection.
+
+- Start the softap on an allowed channel of its chosen band, if it is
+  not allowed on the channel of the client. For both bands this is
+  5 GHz, as without a connection: one radio shares its time either way
+  and is faster there.
+- Stay on the present channel when the client moves to such a channel,
+  unless the band was only the choice of the client. Move to the client
+  as before when it comes to an allowed channel.
+- Stop client mode only if hostapd cannot start a tethered softap
+  beside it, and start that softap again.
+---
+ .../android/server/wifi/SoftApManager.java    |  82 ++++++++---
+ .../server/wifi/SoftApModeConfiguration.java  |  23 +++
+ .../com/android/server/wifi/WifiNative.java   |   4 +-
+ .../server/wifi/SoftApManagerTest.java        | 135 ++++++++++++++++--
+ .../WifiNativeInterfaceManagementTest.java    |   6 +-
+ 5 files changed, 217 insertions(+), 33 deletions(-)
+
+diff --git a/service/java/com/android/server/wifi/SoftApManager.java b/service/java/com/android/server/wifi/SoftApManager.java
+index 55891147d7..c1848dada4 100644
+--- a/service/java/com/android/server/wifi/SoftApManager.java
++++ b/service/java/com/android/server/wifi/SoftApManager.java
+@@ -208,7 +208,9 @@ public class SoftApManager implements ActiveModeManager {
+     private String mApInterfaceName;
+     // The frequency requested from hostapd, 0 before the start.
+     private int mRequestedFrequency = 0;
+-    private boolean mIsRestartingForClientChannel = false;
++    private final boolean mCanRunBesideClient;
++    private boolean mIsOnClientChannel = false;
++    private boolean mIsRestartingForClient = false;
+     private boolean mIfaceIsUp;
+     private boolean mIfaceIsDestroyed;
+ 
+@@ -523,6 +525,7 @@ public class SoftApManager implements ActiveModeManager {
+             mIsUsingPersistentSoftApConfiguration = true;
+             // may still be null if we fail to load the default config
+         }
++        mCanRunBesideClient = !apConfig.isClientModeStopRequired();
+         // Store mode configuration before update the configuration.
+         mSpecifiedModeConfiguration =
+                 new SoftApModeConfiguration(
+@@ -825,33 +828,73 @@ public class SoftApManager implements ActiveModeManager {
+         return allowedFreqs != null && Arrays.stream(allowedFreqs).anyMatch(f -> f == freq);
+     }
+ 
++    /** Whether this softap may run beside client mode, false after a failed start there. */
++    public boolean canRunBesideClient() {
++        return mCanRunBesideClient;
++    }
++
++    /** Whether this softap runs beside client mode without a vendor HAL and can start again. */
++    private boolean canRestartForClient() {
++        // An app gets its local only hotspot back only by a new request, so leave that one alone.
++        return !mIsRestartingForClient
++                && mSpecifiedModeConfiguration.getTargetMode() == WifiManager.IFACE_IP_MODE_TETHERED
++                && mWifiNative.isConcurrentApIfaceWithoutHal(mApInterfaceName);
++    }
++
+     /**
+-     * Whether this softap can run beside client mode on a radio with one channel: there is no
+-     * connection, or its channel is allowed for a softap.
++     * Starts again without client mode, if hostapd could not start this softap beside a connection.
++     *
++     * @return true if the softap starts again, so there is no failure to report.
+      */
+-    public boolean canRunBesideClient() {
+-        int clientFreq = getClientFrequency();
+-        return clientFreq <= 0 || isFrequencyAllowedForSoftAp(clientFreq);
++    private boolean restartWithoutClient() {
++        if (!canRestartForClient() || getClientFrequency() <= 0) {
++            return false;
++        }
++        Log.w(getTag(), "No start beside the client, stopping client mode");
++        mIsRestartingForClient = true;
++        mActiveModeWarden.restartSoftApForCcChange(
++                mSpecifiedModeConfiguration.copyWithClientModeStopRequired(), mRequestorWs);
++        return true;
++    }
++
++    /**
++     * Whether a failure of the running softap needs no report, because it starts again. Without any
++     * information from hostapd it never got running.
++     */
++    private boolean isRestartingAfterFailure() {
++        return mIsRestartingForClient
++                || (mCurrentSoftApInfoMap.isEmpty() && restartWithoutClient());
++    }
++
++    private void handleStartSoftApFailureOrRestart(@StartResult int startResult) {
++        if (startResult == START_RESULT_FAILURE_ADD_AP_HOSTAPD && restartWithoutClient()) {
++            stopSoftAp();
++        } else {
++            handleStartSoftApFailure(startResult);
++        }
+     }
+ 
+     /**
+      * Moves a softap beside client mode to the channel of the client. If a softap is not allowed
+-     * there, the restart stops client mode.
++     * there, it uses a channel of its own and the radio serves both.
+      */
+     private void followClientChannel() {
+-        // An app gets its local only hotspot back only by a new request, so leave that one alone.
+-        if (mIsRestartingForClientChannel
+-                || mSpecifiedModeConfiguration.getTargetMode() != WifiManager.IFACE_IP_MODE_TETHERED
+-                || !mWifiNative.isConcurrentApIfaceWithoutHal(mApInterfaceName)) {
++        if (!canRestartForClient()) {
+             return;
+         }
+         int clientFreq = getClientFrequency();
+         if (clientFreq <= 0 || clientFreq == mRequestedFrequency) {
+             return;
+         }
++        // Stay on the present channel, unless its band was only the choice of the client.
++        if (!isFrequencyAllowedForSoftAp(clientFreq) && (!mIsOnClientChannel
++                || ApConfigUtil.containsBand(mCurrentSoftApConfiguration.getBand(),
++                        ApConfigUtil.convertFrequencyToBand(mRequestedFrequency)))) {
++            return;
++        }
+         Log.i(getTag(), "Restarting, the client moved from " + mRequestedFrequency + " to "
+                 + clientFreq);
+-        mIsRestartingForClientChannel = true;
++        mIsRestartingForClient = true;
+         mActiveModeWarden.restartSoftApForCcChange(mSpecifiedModeConfiguration, mRequestorWs);
+     }
+ 
+@@ -998,8 +1041,9 @@ public class SoftApManager implements ActiveModeManager {
+ 
+         int clientFreq = mWifiNative.isConcurrentApIfaceWithoutHal(mApInterfaceName)
+                 ? getClientFrequency() : WifiInfo.UNKNOWN_FREQUENCY;
+-        if (clientFreq > 0 && isFrequencyAllowedForSoftAp(clientFreq)) {
+-            // There is one radio, so the channel of the client also decides the band.
++        mIsOnClientChannel = clientFreq > 0 && isFrequencyAllowedForSoftAp(clientFreq);
++        if (mIsOnClientChannel) {
++            // One channel for both needs no time sharing, so the client also decides the band.
+             Log.i(getTag(), "Using the client frequency " + clientFreq);
+             int channel = ScanResult.convertFrequencyMhzToChannelIfSupported(clientFreq);
+             localConfigBuilder.setChannel(channel, ApConfigUtil.convertFrequencyToBand(clientFreq));
+@@ -1486,7 +1530,7 @@ public class SoftApManager implements ActiveModeManager {
+                         }
+                         int startResult = startSoftAp();
+                         if (startResult != START_RESULT_SUCCESS) {
+-                            handleStartSoftApFailure(startResult);
++                            handleStartSoftApFailureOrRestart(startResult);
+                             break;
+                         }
+ 
+@@ -1672,7 +1716,7 @@ public class SoftApManager implements ActiveModeManager {
+                 }
+                 int startResult = startSoftAp();
+                 if (startResult != START_RESULT_SUCCESS) {
+-                    handleStartSoftApFailure(startResult);
++                    handleStartSoftApFailureOrRestart(startResult);
+                     transitionTo(mIdleState);
+                     return HANDLED;
+                 }
+@@ -2289,6 +2333,9 @@ public class SoftApManager implements ActiveModeManager {
+                         quitNow();
+                         break;
+                     case CMD_FAILURE:
++                        if (isRestartingAfterFailure()) {
++                            break;
++                        }
+                         String instance = (String) message.obj;
+                         if (isBridgedMode()) {
+                             List<String> instances =
+@@ -2319,6 +2366,9 @@ public class SoftApManager implements ActiveModeManager {
+                         writeSoftApStoppedEvent(STOP_EVENT_HOSTAPD_FAILURE);
+                         /* fall through */
+                     case CMD_INTERFACE_DOWN:
++                        if (isRestartingAfterFailure()) {
++                            break;
++                        }
+                         Log.w(getTag(), "interface error, stop and report failure");
+                         updateApState(WifiManager.WIFI_AP_STATE_FAILED,
+                                 WifiManager.WIFI_AP_STATE_ENABLED,
+diff --git a/service/java/com/android/server/wifi/SoftApModeConfiguration.java b/service/java/com/android/server/wifi/SoftApModeConfiguration.java
+index ad279a7ea6..8936043c8e 100644
+--- a/service/java/com/android/server/wifi/SoftApModeConfiguration.java
++++ b/service/java/com/android/server/wifi/SoftApModeConfiguration.java
+@@ -47,9 +47,21 @@ class SoftApModeConfiguration {
+      */
+     private final @Nullable TetheringManager.TetheringRequest mTetheringRequest;
+ 
++    /**
++     * Whether client mode has to stop for this softap, even if both could run without a vendor HAL.
++     */
++    private final boolean mIsClientModeStopRequired;
++
+     SoftApModeConfiguration(int targetMode, @Nullable SoftApConfiguration config,
+             SoftApCapability capability, @Nullable String countryCode,
+             @Nullable TetheringManager.TetheringRequest request) {
++        this(targetMode, config, capability, countryCode, request, false);
++    }
++
++    private SoftApModeConfiguration(int targetMode, @Nullable SoftApConfiguration config,
++            SoftApCapability capability, @Nullable String countryCode,
++            @Nullable TetheringManager.TetheringRequest request,
++            boolean isClientModeStopRequired) {
+         Preconditions.checkArgument(
+                 targetMode == WifiManager.IFACE_IP_MODE_TETHERED
+                         || targetMode == WifiManager.IFACE_IP_MODE_LOCAL_ONLY);
+@@ -59,6 +71,17 @@ class SoftApModeConfiguration {
+         mCapability = capability;
+         mCountryCode = countryCode;
+         mTetheringRequest = request;
++        mIsClientModeStopRequired = isClientModeStopRequired;
++    }
++
++    /** Returns the same configuration for a softap which stops client mode. */
++    SoftApModeConfiguration copyWithClientModeStopRequired() {
++        return new SoftApModeConfiguration(mTargetMode, mSoftApConfig, mCapability, mCountryCode,
++                mTetheringRequest, true);
++    }
++
++    public boolean isClientModeStopRequired() {
++        return mIsClientModeStopRequired;
+     }
+ 
+     public int getTargetMode() {
+diff --git a/service/java/com/android/server/wifi/WifiNative.java b/service/java/com/android/server/wifi/WifiNative.java
+index 1348743499..79be2cd5ec 100644
+--- a/service/java/com/android/server/wifi/WifiNative.java
++++ b/service/java/com/android/server/wifi/WifiNative.java
+@@ -1316,7 +1316,7 @@ public class WifiNative {
+ 
+     /**
+      * Returns whether this is the interface of a softap which runs beside client mode without a
+-     * vendor HAL. Such a softap has to follow the channel of the client.
++     * vendor HAL. Such a softap follows the channel of the client, if it is allowed there.
+      */
+     public boolean isConcurrentApIfaceWithoutHal(@Nullable String ifaceName) {
+         synchronized (mLock) {
+@@ -1411,7 +1411,7 @@ public class WifiNative {
+                 Log.i(TAG, "Vendor Hal not supported, ignoring createApIface.");
+                 String concurrentApIfaceName = getConcurrentApIfaceNameWithoutHal();
+                 if (concurrentApIfaceName != null && !softApManager.canRunBesideClient()) {
+-                    Log.i(TAG, "No softap on the channel of the client, stopping client mode");
++                    Log.i(TAG, "No softap beside the client, stopping client mode");
+                     concurrentApIfaceName = null;
+                 }
+                 return handleIfaceCreationWhenVendorHalNotSupported(iface, concurrentApIfaceName);
+diff --git a/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java b/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java
+index 5edcf7ca96..b13c620047 100644
+--- a/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java
++++ b/service/tests/wifitests/src/com/android/server/wifi/SoftApManagerTest.java
+@@ -40,6 +40,7 @@ import static com.google.common.truth.Truth.assertThat;
+ 
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotEquals;
+ import static org.junit.Assert.assertTrue;
+ import static org.junit.Assume.assumeTrue;
+ import static org.mockito.ArgumentMatchers.anyList;
+@@ -3822,6 +3823,10 @@ public class SoftApManagerTest extends WifiBaseTest {
+ 
+     /** Starts a softap beside client mode without a HAL and returns the used configuration. */
+     private SoftApConfiguration startSoftApBesideClientWithoutHal(int targetMode) {
++        return startSoftApBesideClientWithoutHal(targetMode, SoftApConfiguration.BAND_2GHZ);
++    }
++
++    private SoftApConfiguration startSoftApBesideClientWithoutHal(int targetMode, int band) {
+         when(mWifiNative.isHalStarted()).thenReturn(false);
+         when(mWifiNative.isConcurrentApIfaceWithoutHal(TEST_INTERFACE_NAME)).thenReturn(true);
+         SoftApCapability capability = new SoftApCapability(
+@@ -3829,9 +3834,10 @@ public class SoftApManagerTest extends WifiBaseTest {
+                         | SoftApCapability.SOFTAP_FEATURE_BAND_5G_SUPPORTED
+                         | SoftApCapability.SOFTAP_FEATURE_MAC_ADDRESS_CUSTOMIZATION);
+         capability.setCountryCode(TEST_COUNTRY_CODE);
++        capability.setSupportedChannelList(SoftApConfiguration.BAND_5GHZ, new int[] {149});
+         mSoftApManager = createSoftApManager(new SoftApModeConfiguration(targetMode,
+-                        createDefaultApConfig(), capability, TEST_COUNTRY_CODE,
+-                        TEST_TETHERING_REQUEST),
++                        new Builder(createDefaultApConfig()).setBand(band).build(), capability,
++                        TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST),
+                 targetMode == IFACE_IP_MODE_LOCAL_ONLY
+                         ? ROLE_SOFTAP_LOCAL_ONLY : ROLE_SOFTAP_TETHERED);
+         verify(mCmiMonitor).registerListener(mCmiListenerCaptor.capture());
+@@ -3839,7 +3845,7 @@ public class SoftApManagerTest extends WifiBaseTest {
+         ArgumentCaptor<SoftApConfiguration> configCaptor =
+                 ArgumentCaptor.forClass(SoftApConfiguration.class);
+         verify(mWifiNative).startSoftAp(eq(TEST_INTERFACE_NAME), configCaptor.capture(),
+-                anyBoolean(), any(), anyBoolean());
++                anyBoolean(), mSoftApHalCallbackCaptor.capture(), anyBoolean());
+         return configCaptor.getValue();
+     }
+ 
+@@ -3888,20 +3894,125 @@ public class SoftApManagerTest extends WifiBaseTest {
+         verify(mActiveModeWarden, never()).restartSoftApForCcChange(any(), any());
+     }
+ 
++    /** Lets the client move and verifies whether the softap restarts because of that. */
++    private void moveClientAndVerifyRestart(int freq, boolean isRestartExpected) {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(freq);
++        mCmiListenerCaptor.getValue().onFrequencyChanged(mConcreteClientModeManager);
++        mLooper.dispatchAll();
++        verify(mActiveModeWarden, isRestartExpected ? times(1) : never())
++                .restartSoftApForCcChange(any(), any());
++    }
++
+     @Test
+-    public void testCanRunBesideClientOnlyOnAllowedChannel() throws Exception {
+-        when(mPrimaryWifiInfo.getFrequency()).thenReturn(WifiInfo.UNKNOWN_FREQUENCY);
+-        startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED);
+-        assertTrue(mSoftApManager.canRunBesideClient());
+-        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5745);
++    public void testSoftApBesideClientOnRadarChannelUsesChosenBand() throws Exception {
++        // A radar channel is not in the list of the allowed ones.
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5500);
++        SoftApConfiguration config =
++                startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED);
+         assertTrue(mSoftApManager.canRunBesideClient());
+-        // A radar channel is not in the list.
+-        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5260);
+-        assertFalse(mSoftApManager.canRunBesideClient());
+-        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5945);
++        assertEquals(SoftApConfiguration.BAND_2GHZ, config.getBand());
++        assertNotEquals(0, config.getChannel());
++
++        // Stay on another radar channel, move to an allowed one.
++        moveClientAndVerifyRestart(5260, false);
++        moveClientAndVerifyRestart(5765, true);
++    }
++
++    @Test
++    public void testSoftApBesideClientOnRadarChannelPrefers5GhzForBothBands() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5500);
++        SoftApConfiguration config = startSoftApBesideClientWithoutHal(
++                WifiManager.IFACE_IP_MODE_TETHERED,
++                SoftApConfiguration.BAND_2GHZ | SoftApConfiguration.BAND_5GHZ);
++        assertEquals(SoftApConfiguration.BAND_5GHZ, config.getBand());
++        assertEquals(149, config.getChannel());
++        moveClientAndVerifyRestart(5260, false);
++    }
++
++    @Test
++    public void testSoftApStaysWhenClientMovesToRadarChannel() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5765);
++        assertEquals(153, startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED,
++                SoftApConfiguration.BAND_5GHZ).getChannel());
++        moveClientAndVerifyRestart(5500, false);
++    }
++
++    @Test
++    public void testSoftApReturnsToChosenBandWhenClientMovesToRadarChannel() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5765);
++        assertEquals(153, startSoftApBesideClientWithoutHal(
++                WifiManager.IFACE_IP_MODE_TETHERED).getChannel());
++        moveClientAndVerifyRestart(5500, true);
++    }
++
++    private void verifyRestartWithoutClient() {
++        ArgumentCaptor<SoftApModeConfiguration> configCaptor =
++                ArgumentCaptor.forClass(SoftApModeConfiguration.class);
++        verify(mActiveModeWarden).restartSoftApForCcChange(
++                configCaptor.capture(), eq(TEST_WORKSOURCE));
++        SoftApModeConfiguration config = configCaptor.getValue();
++        assertTrue(config.isClientModeStopRequired());
++        assertEquals(WifiManager.IFACE_IP_MODE_TETHERED, config.getTargetMode());
++        assertEquals(DEFAULT_SSID, config.getSoftApConfiguration().getSsid());
++        assertEquals(TEST_COUNTRY_CODE, config.getCountryCode());
++        assertEquals(TEST_TETHERING_REQUEST, config.getTetheringRequest());
++        verify(mListener, never()).onStartFailure(any());
++        verify(mCallback, never()).onStateChanged(
++                argThat(state -> state.getState() == WIFI_AP_STATE_FAILED));
++    }
++
++    @Test
++    public void testSoftApDoesNotRunBesideClientAfterFailedStart() throws Exception {
++        mSoftApManager = createSoftApManager(new SoftApModeConfiguration(
++                        WifiManager.IFACE_IP_MODE_TETHERED, createDefaultApConfig(),
++                        mTestSoftApCapability, TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST)
++                        .copyWithClientModeStopRequired(), ROLE_SOFTAP_TETHERED);
+         assertFalse(mSoftApManager.canRunBesideClient());
+     }
+ 
++    @Test
++    public void testSoftApRestartsWithoutClientWhenHostapdRefusesIt() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5500);
++        when(mWifiNative.startSoftAp(any(), any(), anyBoolean(), any(), anyBoolean()))
++                .thenReturn(SoftApManager.START_RESULT_FAILURE_ADD_AP_HOSTAPD);
++        startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED);
++        verify(mWifiNative).teardownInterface(TEST_INTERFACE_NAME);
++        verifyRestartWithoutClient();
++    }
++
++    @Test
++    public void testSoftApRestartsWithoutClientWhenStartFailsLater() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5500);
++        startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED);
++        mSoftApHalCallbackCaptor.getValue().onFailure();
++        mSoftApHalCallbackCaptor.getValue().onFailure();
++        mLooper.dispatchAll();
++        verifyRestartWithoutClient();
++    }
++
++    @Test
++    public void testRunningSoftApBesideClientReportsFailure() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(5500);
++        startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED);
++        mockApInfoChangedEvent(mTestSoftApInfo);
++        mLooper.dispatchAll();
++        mSoftApHalCallbackCaptor.getValue().onFailure();
++        mLooper.dispatchAll();
++        verify(mActiveModeWarden, never()).restartSoftApForCcChange(any(), any());
++        verify(mCallback).onStateChanged(
++                argThat(state -> state.getState() == WIFI_AP_STATE_FAILED));
++    }
++
++    @Test
++    public void testSoftApWithoutConnectionReportsStartFailure() throws Exception {
++        when(mPrimaryWifiInfo.getFrequency()).thenReturn(WifiInfo.UNKNOWN_FREQUENCY);
++        when(mWifiNative.startSoftAp(any(), any(), anyBoolean(), any(), anyBoolean()))
++                .thenReturn(SoftApManager.START_RESULT_FAILURE_ADD_AP_HOSTAPD);
++        startSoftApBesideClientWithoutHal(WifiManager.IFACE_IP_MODE_TETHERED);
++        verify(mActiveModeWarden, never()).restartSoftApForCcChange(any(), any());
++        verify(mListener).onStartFailure(mSoftApManager);
++    }
++
+     @Test
+     public void testBridgedModeShutDownInstanceDueToWifiConnectedToUnavailableChannel()
+             throws Exception {
+diff --git a/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java b/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java
+index 5db478b081..2b604cffa2 100644
+--- a/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java
++++ b/service/tests/wifitests/src/com/android/server/wifi/WifiNativeInterfaceManagementTest.java
+@@ -1403,11 +1403,11 @@ public class WifiNativeInterfaceManagementTest extends WifiBaseTest {
+     }
+ 
+     /**
+-     * Verifies that a softap stops client mode without a vendor HAL, if it is not allowed on the
+-     * channel of the client.
++     * Verifies that a softap stops client mode without a vendor HAL, if it could not start beside
++     * it.
+      */
+     @Test
+-    public void testSoftApStopsClientOnForbiddenChannelWithNoVendorHal() throws Exception {
++    public void testSoftApStopsClientAfterFailedStartWithNoVendorHal() throws Exception {
+         setupConcurrentApIfaceWithoutVendorHal();
+         when(mSoftApManager.canRunBesideClient()).thenReturn(false);
+         setupClientWithoutVendorHal();

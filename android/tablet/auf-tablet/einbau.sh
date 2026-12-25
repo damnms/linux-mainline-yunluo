@@ -19,5 +19,6 @@ soll "CPU-Schlafzustaende" "$(cat /sys/devices/system/cpu/cpu0/cpuidle/state*/na
 echo "       CPU 0 clusteroff: $(cat /sys/devices/system/cpu/cpu0/cpuidle/state2/usage)-mal, abgelehnt $(cat /sys/devices/system/cpu/cpu0/cpuidle/state2/rejected)"
 soll "Automatische Helligkeit" "$(dumpsys display 2>&1 | grep -o 'mAutoBrightnessAvailable= *[a-z]*' | sed 's/.*= *//' | sort -u)" true
 soll "Faktor Lichtsensor" "$(cat /sys/bus/iio/devices/iio:device*/in_illuminance_calibscale | cut -d. -f1)" 6500
+soll "Hotspot neben dem WLAN" "$(getprop wifi.concurrent.interface)" "$([ -d /sys/module/mt7615e ] && echo wlan1)"
 soll "Kernelfehler" "$(dmesg | grep -cE 'BUG:|Oops|Call trace|cut here')" 0
 [ $s = 0 ] && echo BESTANDEN || echo FEHLER

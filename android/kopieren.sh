@@ -37,9 +37,14 @@ if grep -qx 'YUNLUO_WIDEVINE := true' "$hier/geraet/schalter.mk"; then
 else
 	rm -rf "$g"; ! git -C "$m" apply -R --check "$p" 2>/dev/null || git -C "$m" apply -R "$p"
 fi
-# WLAN ohne HAL: nach dem Hotspot wieder an, Hotspot auch auf 5 GHz. Aendert nur Wege ohne HAL, das normale ROM bleibt gleich
-m=$baum/packages/modules/Wifi
-for p in "$hier"/quellen/wifi/*.patch; do git -C "$m" apply -R --check "$p" 2>/dev/null || git -C "$m" apply "$p" || exit 1; done
+# WLAN ohne HAL: nach dem Hotspot wieder an, Hotspot auch auf 5 GHz und neben dem WLAN. Aendert nur Wege ohne HAL, das normale ROM bleibt gleich.
+# hostapd: Hotspot auch auf 40, 48, 153 und 161 mit voller Breite, gilt fuer den ganzen Baum. Es fehlt nur, was nach dem letzten kommt, der rueckwaerts passt
+# mesa: meldet GPU-Haenger, sonst sperrt der eingebaute Browser WebGL
+for x in wifi:packages/modules/Wifi hostapd:external/wpa_supplicant_8 mesa:external/mesa; do
+	m=$baum/${x#*:}; fehlt=
+	for p in "$hier/quellen/${x%%:*}"/*.patch; do if git -C "$m" apply -R --check "$p" 2>/dev/null; then fehlt=; else fehlt="$fehlt ${p##*/}"; fi; done
+	for p in $fehlt; do git -C "$m" apply "$hier/quellen/${x%%:*}/$p" || exit 1; done
+done
 # Schluesselspeicher im TEE, ebenso vom eigenen Tablet
 g=$baum/vendor/xiaomi/yunluo_geschlossen/tee; q=${TEE:-$neben/yunluo-tee/geschlossen/tee}
 if grep -qx 'YUNLUO_TEE := true' "$hier/geraet/schalter.mk"; then

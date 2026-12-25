@@ -35,6 +35,8 @@ TARGET_BLUETOOTH_HAL := default-aidl
 TARGET_HOSTAPD_AND_WPA_SUPPLICANT_FORM := legacy
 TARGET_HAS_VIBRATOR := false
 TARGET_HEALTH_HAL := default-aidl
+# Kein Dienst aus dem gemeinsamen Baum, siehe power/
+TARGET_POWER_HAL := yunluo
 TARGET_LIGHT_HAL_SCAN_FOR_BACKLIGHT_DEVICES := true
 
 include $(DEVICE_PATH)/schalter.mk
@@ -75,6 +77,7 @@ PRODUCT_PACKAGES += \
     fstab.yunluo \
     fstab.yunluo.ramdisk \
     init.yunluo.rc \
+    iw_vendor \
     ueventd.yunluo.rc \
     connsys \
     libcamera_configuration.yaml \
@@ -85,6 +88,11 @@ PRODUCT_PACKAGES += \
     yunluo-kmsglog \
     yunluo-module.sh \
     yunluo-slotgut
+
+# Power-HAL nur fuer "Zum Aktivieren tippen". Die Statistik kam bisher aus demselben APEX wie der ersetzte Dienst
+PRODUCT_PACKAGES += \
+    android.hardware.power-service.yunluo \
+    android.hardware.power.stats-service.example
 
 # Nur in der Entwicklungsversion
 PRODUCT_PACKAGES_DEBUG += \

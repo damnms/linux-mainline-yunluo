@@ -16,6 +16,10 @@ genfscon sysfs /devices/platform/soc/18000000.wifi/wakeup	u:object_r:sysfs_wakeu
 genfscon sysfs /devices/platform/soc/18002000.consys/wakeup	u:object_r:sysfs_wakeup:s0
 genfscon sysfs /devices/platform/soc/11e00000.i2c/i2c-0/0-0060/wakeup	u:object_r:sysfs_wakeup:s0
 genfscon sysfs /devices/platform/gpio-keys/wakeup	u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/1100a000.spi/spi_master/spi0/spi0.0/wakeup	u:object_r:sysfs_wakeup:s0
+
+# Antippen zum Aufwecken, Schalter des Power-HAL
+genfscon sysfs /devices/platform/soc/1100a000.spi/spi_master/spi0/spi0.0/power/wakeup	u:object_r:yunluo_sysfs_tippen:s0
 
 # USB-Anschluss, der USB-Dienst liest die Geschwindigkeit
 genfscon sysfs /devices/platform/soc/11200000.usb/musb-hdrc.4.auto/udc	u:object_r:sysfs_udc:s0

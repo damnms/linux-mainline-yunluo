@@ -77,8 +77,7 @@ sh_binary {
     vendor: true,
 }
 
-// Kalibrierung und Bluetooth-Adresse des einzelnen Geraets: android/funkdaten.sh legt sie nach /data,
-// yunluo-funk.sh kopiert sie beim Start dorthin. Der Kernel darf nicht aus /data lesen.
+// Kalibrierung und Bluetooth-Adresse des einzelnen Geraets: yunluo-funk.sh kopiert sie beim Start aus nvdata dorthin.
 install_symlink {
     name: "yunluo-WIFI",
     installed_location: "firmware/WIFI",

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 ro.sf.lcd_density=280
-ro.opengles.version=196610
+ro.opengles.version=196609
 # Zwei Grafikgeraete: panfrost rechnet, mediatek-drm zeigt an
 vendor.minigbm.generic_backend=dumb_generic
 # yunluo-module.sh laedt mediatek-drm zuerst, es ist card0 und gibt den Bildspeicher

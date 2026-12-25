@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+service vendor.power-yunluo /vendor/bin/hw/android.hardware.power-service.yunluo
+    class hal
+    user system
+    group system

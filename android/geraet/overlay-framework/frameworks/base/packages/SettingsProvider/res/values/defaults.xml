@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- "Zum Aktivieren tippen" haelt Panel und Touch im Standby unter Strom, deshalb aus. Gilt fuer neue Daten,
+         sonst "settings put secure double_tap_to_wake 0" -->
+    <bool name="def_double_tap_to_wake">false</bool>
+</resources>

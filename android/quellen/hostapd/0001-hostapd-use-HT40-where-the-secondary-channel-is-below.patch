@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:02:18 +0100
+Subject: [PATCH] hostapd: use HT40- where the secondary channel is below
+
+The AIDL service always asks for HT40+ at 5 GHz. On every second
+channel (40, 48, 153, 161) the secondary channel has to be the one
+below. There hostapd falls back to 20 MHz or, on channel 48, does not
+start at all, because the channel above needs radar detection.
+
+A softap beside client mode has to use the channel of the client, so
+these channels are common now.
+---
+ hostapd/aidl/hostapd.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/hostapd/aidl/hostapd.cpp b/hostapd/aidl/hostapd.cpp
+index 2ea7333e..ef296a03 100644
+--- a/hostapd/aidl/hostapd.cpp
++++ b/hostapd/aidl/hostapd.cpp
+@@ -803,6 +803,16 @@ std::string CreateHostapdConfig(
+ 				sec_channel = -1;
+ 			}
+ 		}
++		// At 5 GHz every second channel has its secondary channel below.
++		if (sec_channel == 1 && (freq >= 5180 && freq <= 5805)
++		    && ((freq - (freq < 5745 ? 5180 : 5745)) / 20) % 2 == 1) {
++			sec_channel = -1;
++			size_t pos = ht_cap_vht_oper_he_oper_eht_oper_chwidth_as_string.find("[HT40+]");
++			if (pos != std::string::npos) {
++				ht_cap_vht_oper_he_oper_eht_oper_chwidth_as_string.replace(
++					pos, strlen("[HT40+]"), "[HT40-]");
++			}
++		}
+ 		mode = ieee80211_freq_to_channel_ext(freq, sec_channel, chanwidth, &op_class,
+ 						     &chan);
+ 		if (mode == NUM_HOSTAPD_MODES) {

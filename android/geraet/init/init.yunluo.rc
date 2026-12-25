@@ -28,6 +28,14 @@ on fs
 on late-fs
     mount_all /vendor/etc/fstab.yunluo --late
 
+# Funkdaten des Geraets aus seiner Kalibrierpartition, nur vom internen Speicher. Die Vorstufe hat nvdata gegen Schreiben gesperrt,
+# noload laesst auch das Journal in Ruhe
+on post-fs-data && property:ro.boot.boot_devices=soc/11270000.ufshci
+    mkdir /mnt/vendor/nvdata 0750 root system
+    mount ext4 /dev/block/by-name/nvdata /mnt/vendor/nvdata ro noatime nosuid nodev noexec noload,context=u:object_r:yunluo_nvdata_file:s0
+    exec u:r:yunluo_start:s0 root system -- /vendor/bin/yunluo-funk.sh kopieren
+    umount /mnt/vendor/nvdata
+
 on post-fs-data
     mkdir /data/vendor/firmware 0750 root system
     mkdir /data/vendor/akku 0750 root system
@@ -43,6 +51,10 @@ on property:sys.boot_completed=1
 # Vom internen Speicher: Slot B als gut eintragen, Zaehler der Fehlstarts zuruecksetzen
 on property:sys.boot_completed=1 && property:ro.boot.slot_suffix=_b
     start yunluo-slotgut
+
+# Nur mit den offenen Funktreibern: Der Hotspot laeuft neben dem WLAN (android/quellen/wifi/0003)
+on property:vendor.yunluo.hotspot=wlan1
+    setprop wifi.concurrent.interface wlan1
 
 service yunluo-funk /vendor/bin/yunluo-funk.sh
     user root

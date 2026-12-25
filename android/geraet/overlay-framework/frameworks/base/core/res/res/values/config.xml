@@ -6,6 +6,9 @@
     <!-- Huelle zu: Bildschirm aus. Gilt fuer neue Daten, sonst "settings put global lid_behavior 1" -->
     <bool name="config_lidControlsSleep">true</bool>
 
+    <!-- Doppeltipp weckt, geschaltet vom Power-HAL (power/). Vorgabe im Overlay des SettingsProvider: aus -->
+    <bool name="config_supportDoubleTapWake">true</bool>
+
     <!-- Das Panel kann 90 und 60 Hz. Mit Androids Vorgabe bliebe es bei 60 Hz -->
     <integer name="config_defaultRefreshRate">0</integer>
     <integer name="config_defaultPeakRefreshRate">90</integer>

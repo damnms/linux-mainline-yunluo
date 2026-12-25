@@ -52,8 +52,9 @@
     <!-- List of allowed channels in 5GHz band for softap. If the device doesn't want to restrict
          channels this should be empty. Values is a comma separated channel string and/or channel
          range string like '36-48,149'.
-         hostapd always adds the channel above. This pair is only allowed from
-         these channels, from the others the hotspot falls back to 20 MHz. -->
+         One channel per pair of 40 MHz is enough for the hotspot on its own. Beside
+         a WiFi connection it uses the channel of the connection, or one of these if that
+         channel needs radar detection. -->
     <string  translatable="false" name="config_wifiSoftap5gChannelList">36,44,149,157</string>
     <!-- List of allowed channels in 6GHz band for softap. If the device doesn't want to restrict
          channels this should be empty. Values is a comma separated channel string and/or channel

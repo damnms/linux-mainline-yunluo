@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# pruefen.sh einbau | gesamt | sensoren | kamera | video | aufnahme back|front [SEK] | schlaf [SEK] | anzeige [ANZAHL] | spiel MEDIA-ID [SEK] | bildrate [REGLER...] | alltag | ohne-root: Tests auf dem laufenden Android, Skripte in auf-tablet/.
+# pruefen.sh einbau | gesamt | sensoren | kamera | video | aufnahme back|front [SEK] | schlaf [SEK] | anzeige [ANZAHL] | spiel MEDIA-ID [SEK] | bildrate [REGLER...] | alltag | hotspot | ohne-root: Tests auf dem laufenden Android, Skripte in auf-tablet/.
 # kamera und video legen Dateien in DCIM/Camera ab. aufnahme misst Bildrate und Luecken am PC und loescht ihr Video. Am Ende ist der Bildschirm dunkel.
 # Alle brauchen die Entwicklungsversion, nur ohne-root laeuft auf der Alltagsversion: dort einmal am Bildschirm adb erlauben.
 set -e; h=$(cd "$(dirname "$0")" && pwd)/auf-tablet; export TMPDIR="$h/../../../tmp"; mkdir -p "$TMPDIR"; a=$1; shift; [ -e "$h/$a.sh" ] || { sed -n 3,5p "$0"; exit 1; }

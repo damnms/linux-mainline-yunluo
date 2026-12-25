@@ -2,10 +2,10 @@
 # Eigenes tmpfs: Androids init loescht die Ramdisk. Wird dabei ein Einhaengepunkt geloescht, haengt der Kernel
 # ihn ueberall aus. Deshalb zieht das tmpfs auf / um, das kann niemand loeschen.
 B=/rettung/busybox; R=/rettung/r
-exec 3<>/rettung/bereit
+exec 3<>/rettung/bereit 4<>/rettung/los
 $B mkdir -p $R; $B mount -t tmpfs tmpfs $R
 $B mkdir -p $R/bin $R/dev $R/proc $R/sys
-$B cp $B /rettung/neustart /rettung/kmsglog /rettung/wechsel /rettung/vorlauf /rettung/rettung $R/bin/
+$B cp $B /rettung/neustart /rettung/kmsglog /rettung/wechsel /rettung/vorlauf /rettung/werksreset /rettung/rettung $R/bin/
 # Alltagsversion: keine Konsole ueber USB, kein debugfs, nur Fehler melden
 [ ! -e /rettung/alltag ] || $B cp /rettung/alltag $R/
 $B mknod -m 600 $R/dev/null c 1 3; $B mknod -m 600 $R/dev/kmsg c 1 11
