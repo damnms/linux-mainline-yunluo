@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Tue, 24 Nov 2026 09:30:01 +0000
-Subject: [PATCH 031/193] drm/mediatek: Defer probe until disp-mutex device is
+Subject: [PATCH 031/196] drm/mediatek: Defer probe until disp-mutex device is
  bound
 
 mtk_drm_bind() only checked whether of_find_device_by_node() returned a

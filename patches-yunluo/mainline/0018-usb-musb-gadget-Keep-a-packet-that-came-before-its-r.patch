@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 15:11:35 +0100
-Subject: [PATCH 018/193] usb: musb: gadget: Keep a packet that came before its
+Subject: [PATCH 018/196] usb: musb: gadget: Keep a packet that came before its
  request
 
 When a request is queued to an idle OUT endpoint, musb_ep_restart()

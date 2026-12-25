@@ -1,0 +1,512 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:51:30 +0100
+Subject: [PATCH 139/196] power: supply: bq25890: Find out the USB port type
+ with the SY6970
+
+The input current was fixed at 500 mA, whatever was plugged in. Let the
+chip look at D+ and D- when a source appears, and allow 1.5 A from a
+charging downstream port and 2 A from a dedicated charger. Everything else
+stays at 500 mA: ports without a known type, and errors.
+
+The chip sets its own input current limit from the result, up to 3.25 A.
+So keep charging off during the detection and write the limit right after
+it. Results that allow more than 500 mA must come twice in a row, because
+the data pins of a plug can touch later than VBUS.
+
+The USB controller needs the same data lines. Move the switch on the board
+and the one in the PHY to the charger for the detection only.
+
+A port that cannot deliver what it announces sags when the load rises.
+Below the battery voltage the chip reports the source as gone, and as a new
+one a moment later. Another detection would break a running transfer. So
+keep the type of a data port that is back within a second, and limit the
+input to 500 mA until the next plug event.
+
+Nobody watches the port during suspend, so go back to 500 mA before it and
+detect again after resume. High voltage requests stay off.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
+Redmi Pad (MT8781) on a computer: it finds a charging downstream port, and
+USB stays connected when the input sags. A dedicated charger was only
+simulated in QEMU.
+---
+ drivers/power/supply/bq25890_charger.c | 338 ++++++++++++++++++++++++-
+ 1 file changed, 326 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
+index d2b43c686..5c449361a 100644
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -15,6 +15,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/delay.h>
++#include <linux/phy/phy.h>
+ #include <linux/usb/phy.h>
+ 
+ #include <linux/acpi.h>
+@@ -33,6 +34,17 @@
+ #define PUMP_EXPRESS_MAX_TRIES		6
+ #define PUMP_EXPRESS_VBUS_MARGIN_uV	1000000
+ 
++/* Input current of a port of unknown type */
++#define BQ25890_IINLIM_UNKNOWN_uA	500000
++/* Give up on the port type after this many tries with nothing usable */
++#define BQ25890_DETECT_TRIES		4
++#define BQ25890_DETECT_RETRY_MS		2000
++#define BQ25890_SAG_MS			1000
++#define BQ25890_DETECT_POLL_US		20000
++#define BQ25890_DETECT_TIMEOUT_US	2000000
++/* Below this input voltage the charger takes less current: 4.5 V */
++#define BQ25890_VINDPM_4V5		19
++
+ enum bq25890_chip_version {
+ 	BQ25890,
+ 	BQ25892,
+@@ -136,6 +148,22 @@ struct bq25890_device {
+ 	struct bq25890_init_data init_data;
+ 	struct bq25890_state state;
+ 
++	/* Port type detection, SY6970 only */
++	struct delayed_work detect_work;
++	struct gpio_desc *dpdm_switch;
++	struct phy *dpdm_phy;
++	enum power_supply_usb_type usb_type;
++	enum power_supply_usb_type last_type;	/* result of the last try */
++	u32 iinlim_port;	/* uA, what the attached port can deliver */
++	unsigned int detect_gen;	/* counts the plug events */
++	int detect_tries;
++	bool detect_ready;
++	bool detecting;
++	bool detect_hidden;	/* not reported as online yet */
++	bool port_online;
++	enum power_supply_usb_type lost_type;	/* source before it went away */
++	ktime_t lost_time;
++
+ 	struct mutex lock; /* protect state data */
+ };
+ 
+@@ -483,6 +511,9 @@ static void bq25890_update_state(struct bq25890_device *bq,
+ 	do_adc_conv = (!state->online || state->hiz) && bq25890_is_adc_property(psp);
+ 	if (do_adc_conv)
+ 		bq25890_field_write(bq, F_CONV_START, 1);
++	/* User space shall see a new source together with its type */
++	if (bq->detecting && bq->detect_hidden)
++		state->online = 0;
+ 	mutex_unlock(&bq->lock);
+ 
+ 	if (do_adc_conv)
+@@ -490,6 +521,17 @@ static void bq25890_update_state(struct bq25890_device *bq,
+ 			ret, !ret, 25000, 1000000);
+ }
+ 
++/* Highest allowed input current in uA, U32_MAX without a limit */
++static u32 bq25890_iinlim_cap(struct bq25890_device *bq)
++{
++	u32 cap = bq->iinlim_max ?: U32_MAX;
++
++	if (bq->chip_version == SY6970)
++		cap = min(cap, bq->iinlim_port);
++
++	return cap;
++}
++
+ static int bq25890_power_supply_get_property(struct power_supply *psy,
+ 					     enum power_supply_property psp,
+ 					     union power_supply_propval *val)
+@@ -542,6 +584,11 @@ static int bq25890_power_supply_get_property(struct power_supply *psy,
+ 		val->intval = state.online && !state.hiz;
+ 		break;
+ 
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = state.online ? bq->usb_type :
++					     POWER_SUPPLY_USB_TYPE_UNKNOWN;
++		break;
++
+ 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+ 		ret = bq25890_field_read(bq, F_CHG_CFG);
+ 		if (ret < 0)
+@@ -720,14 +767,21 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
+ 		lval = bq25890_find_idx(min(val->intval, maxval), TBL_VREG);
+ 		return bq25890_field_write(bq, F_VREG, lval);
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+-		maxval = bq->iinlim_max ? min_t(u32, val->intval, bq->iinlim_max) :
+-					  val->intval;
+-		lval = bq25890_find_idx(maxval, TBL_IINLIM);
+-		return bq25890_field_write(bq, F_IINLIM, lval);
++		/* The limit of the port can change at any time */
++		scoped_guard(mutex, &bq->lock) {
++			lval = bq25890_find_idx(min_t(u32, val->intval,
++						      bq25890_iinlim_cap(bq)),
++						TBL_IINLIM);
++			ret = bq25890_field_write(bq, F_IINLIM, lval);
++		}
++		return ret;
+ 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+ 		switch (val->intval) {
+ 		case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
+-			return bq25890_field_write(bq, F_CHG_CFG, 1);
++			scoped_guard(mutex, &bq->lock)
++				ret = bq->detecting ? -EBUSY :
++				      bq25890_field_write(bq, F_CHG_CFG, 1);
++			return ret;
+ 		case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
+ 			return bq25890_field_write(bq, F_CHG_CFG, 0);
+ 		default:
+@@ -848,6 +902,193 @@ static int bq25890_get_chip_state(struct bq25890_device *bq,
+ 	return 0;
+ }
+ 
++/* Connect D+ and D- to the charger or to the USB controller */
++static void bq25890_dpdm_to_charger(struct bq25890_device *bq, bool charger)
++{
++	int ret;
++
++	gpiod_set_value_cansleep(bq->dpdm_switch, charger);
++
++	ret = phy_set_mode_ext(bq->dpdm_phy, PHY_MODE_USB_DEVICE,
++			       charger ? PHY_USB_DPDM_CHARGER : PHY_USB_DPDM_USB);
++	if (ret)
++		dev_dbg(bq->dev, "PHY switch: %pe\n", ERR_PTR(ret));
++}
++
++/* Set what the port can deliver, in the driver and in the chip */
++static int bq25890_set_port_limit(struct bq25890_device *bq, u32 ua)
++{
++	int ret;
++
++	bq->iinlim_port = ua;
++
++	if (ua > BQ25890_IINLIM_UNKNOWN_uA) {
++		/* A weak source or a long cable must not collapse */
++		ret = bq25890_field_write(bq, F_FORCE_VINDPM, 1);
++		if (!ret)
++			ret = bq25890_field_write(bq, F_VINDPM, BQ25890_VINDPM_4V5);
++		if (ret) {
++			bq->iinlim_port = BQ25890_IINLIM_UNKNOWN_uA;
++			return ret;
++		}
++	}
++
++	return bq25890_field_write(bq, F_IINLIM,
++				   bq25890_find_idx(bq25890_iinlim_cap(bq), TBL_IINLIM));
++}
++
++/*
++ * The chip looks at D+ and D- and sets its own input current limit from the
++ * result, up to 3.25 A. So charging is off meanwhile, and the driver replaces
++ * the limit at once.
++ */
++static void bq25890_detect_start(struct bq25890_device *bq, bool hidden)
++{
++	bq->detecting = true;
++	bq->detect_hidden = hidden;
++	bq->detect_gen++;
++	bq->detect_tries = 0;
++	bq->last_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++
++	if (bq25890_field_write(bq, F_CHG_CFG, 0) ||
++	    bq25890_set_port_limit(bq, BQ25890_IINLIM_UNKNOWN_uA))
++		dev_err(bq->dev, "Cannot limit the input current\n");
++
++	mod_delayed_work(system_freezable_wq, &bq->detect_work, 0);
++}
++
++static void bq25890_detect_stop(struct bq25890_device *bq)
++{
++	bq->detecting = false;
++	bq->detect_gen++;
++	bq->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	cancel_delayed_work(&bq->detect_work);
++
++	if (bq25890_set_port_limit(bq, BQ25890_IINLIM_UNKNOWN_uA))
++		dev_err(bq->dev, "Cannot limit the input current\n");
++}
++
++/*
++ * Start over whenever a source comes or goes. But a weak port can sag below the
++ * battery voltage for a moment when the load rises, and the chip reports that
++ * like an unplugged cable. Another detection would take D+ and D- away from a
++ * running data connection. So keep the type of a data port that is back at
++ * once, and leave it at the 500 mA of bq25890_detect_stop().
++ */
++static void bq25890_detect_update(struct bq25890_device *bq, bool online)
++{
++	ktime_t now = ktime_get_boottime();
++
++	if (!bq->detect_ready || online == bq->port_online)
++		return;
++
++	bq->port_online = online;
++	if (!online) {
++		bq->lost_type = bq->usb_type;
++		bq->lost_time = now;
++		bq25890_detect_stop(bq);
++	} else if ((bq->lost_type == POWER_SUPPLY_USB_TYPE_SDP ||
++		    bq->lost_type == POWER_SUPPLY_USB_TYPE_CDP) &&
++		   ktime_ms_delta(now, bq->lost_time) < BQ25890_SAG_MS) {
++		bq->usb_type = bq->lost_type;
++		dev_dbg(bq->dev, "Input sagged, up to %u mA from now on\n",
++			bq25890_iinlim_cap(bq) / 1000);
++	} else {
++		bq25890_detect_start(bq, true);
++	}
++}
++
++static enum power_supply_usb_type bq25890_read_usb_type(struct bq25890_device *bq)
++{
++	/*
++	 * Only what the USB charging specification knows. No current is
++	 * defined for all others, so do not trust them with more.
++	 */
++	switch (bq25890_field_read(bq, F_VBUS_STAT)) {
++	case 1:
++		return POWER_SUPPLY_USB_TYPE_SDP;
++	case 2:
++		return POWER_SUPPLY_USB_TYPE_CDP;
++	case 3:
++		return POWER_SUPPLY_USB_TYPE_DCP;
++	default:
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	}
++}
++
++static void bq25890_detect_work(struct work_struct *work)
++{
++	struct bq25890_device *bq = container_of(work, struct bq25890_device,
++						 detect_work.work);
++	enum power_supply_usb_type type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	unsigned int gen;
++	int ret, busy;
++	u32 ua;
++
++	scoped_guard(mutex, &bq->lock) {
++		if (!bq->detecting)
++			return;
++		gen = bq->detect_gen;
++		bq25890_dpdm_to_charger(bq, true);
++		ret = bq25890_field_write(bq, F_FORCE_DPM, 1);
++	}
++
++	/* The chip clears the bit at the end */
++	if (!ret)
++		ret = regmap_field_read_poll_timeout(bq->rmap_fields[F_FORCE_DPM],
++						     busy, !busy, BQ25890_DETECT_POLL_US,
++						     BQ25890_DETECT_TIMEOUT_US);
++
++	guard(mutex)(&bq->lock);
++
++	/* Even if the source is gone already: the chip may have raised it */
++	if (bq25890_set_port_limit(bq, BQ25890_IINLIM_UNKNOWN_uA))
++		ret = -EIO;
++	bq25890_dpdm_to_charger(bq, false);
++
++	if (!bq->detecting || gen != bq->detect_gen)
++		return;
++
++	if (!ret)
++		type = bq25890_read_usb_type(bq);
++	bq->detect_tries++;
++
++	/*
++	 * The data pins of a plug can touch later than VBUS, that looks like
++	 * another type. So more than 500 mA needs the same result twice.
++	 */
++	if (type != POWER_SUPPLY_USB_TYPE_SDP &&
++	    (type == POWER_SUPPLY_USB_TYPE_UNKNOWN || type != bq->last_type) &&
++	    bq->detect_tries < BQ25890_DETECT_TRIES) {
++		bq->last_type = type;
++		queue_delayed_work(system_freezable_wq, &bq->detect_work,
++				   msecs_to_jiffies(BQ25890_DETECT_RETRY_MS));
++		return;
++	}
++
++	if (type != POWER_SUPPLY_USB_TYPE_SDP && type != bq->last_type)
++		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++
++	if (type == POWER_SUPPLY_USB_TYPE_DCP)
++		ua = 2000000;
++	else if (type == POWER_SUPPLY_USB_TYPE_CDP)
++		ua = 1500000;
++	else
++		ua = BQ25890_IINLIM_UNKNOWN_uA;
++
++	ret = bq25890_set_port_limit(bq, ua);
++	if (ret) {
++		dev_err(bq->dev, "Cannot set the input current: %pe\n", ERR_PTR(ret));
++		bq->iinlim_port = BQ25890_IINLIM_UNKNOWN_uA;
++	}
++
++	bq->usb_type = type;
++	bq->detecting = false;
++	dev_dbg(bq->dev, "USB port type %d, input up to %u mA\n", type,
++		bq25890_iinlim_cap(bq) / 1000);
++	power_supply_changed(bq->charger);
++}
++
+ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
+ {
+ 	bool adc_conv_rate, new_adc_conv_rate;
+@@ -858,6 +1099,8 @@ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
+ 	if (ret < 0)
+ 		return IRQ_NONE;
+ 
++	bq25890_detect_update(bq, new_state.online);
++
+ 	if (!memcmp(&bq->state, &new_state, sizeof(new_state)))
+ 		return IRQ_NONE;
+ 
+@@ -990,11 +1233,7 @@ static int bq25890_sy6970_init(struct bq25890_device *bq)
+ 			return ret;
+ 	}
+ 
+-	if (!bq->iinlim_max)
+-		return 0;
+-
+-	return bq25890_field_write(bq, F_IINLIM,
+-				   bq25890_find_idx(bq->iinlim_max, TBL_IINLIM));
++	return bq25890_set_port_limit(bq, BQ25890_IINLIM_UNKNOWN_uA);
+ }
+ 
+ static int bq25890_hw_init(struct bq25890_device *bq)
+@@ -1074,6 +1313,28 @@ static const enum power_supply_property bq25890_power_supply_props[] = {
+ 	POWER_SUPPLY_PROP_TEMP,
+ };
+ 
++/* The same, plus the port type */
++static const enum power_supply_property sy6970_power_supply_props[] = {
++	POWER_SUPPLY_PROP_MANUFACTURER,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_USB_TYPE,
++	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_PRECHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_TEMP,
++};
++
+ static char *bq25890_charger_supplied_to[] = {
+ 	"main-battery",
+ };
+@@ -1104,6 +1365,14 @@ static int bq25890_power_supply_init(struct bq25890_device *bq)
+ 	snprintf(bq->name, sizeof(bq->name), "bq25890-charger-%d", bq->id);
+ 	bq->desc = bq25890_power_supply_desc;
+ 	bq->desc.name = bq->name;
++	if (bq->chip_version == SY6970) {
++		bq->desc.properties = sy6970_power_supply_props;
++		bq->desc.num_properties = ARRAY_SIZE(sy6970_power_supply_props);
++		bq->desc.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++				     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++				     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++				     BIT(POWER_SUPPLY_USB_TYPE_DCP);
++	}
+ 
+ 	/* Lets a battery node find its charger by "power-supplies" */
+ 	psy_cfg.fwnode = dev_fwnode(bq->dev);
+@@ -1518,6 +1787,17 @@ static int bq25890_fw_probe(struct bq25890_device *bq)
+ 		bq->iinlim_percentage = 100;
+ 	}
+ 
++	if (bq->chip_version == SY6970) {
++		bq->dpdm_switch = devm_gpiod_get_optional(bq->dev, "dpdm-switch",
++							  GPIOD_OUT_LOW);
++		if (IS_ERR(bq->dpdm_switch))
++			return PTR_ERR(bq->dpdm_switch);
++
++		bq->dpdm_phy = devm_phy_optional_get(bq->dev, "usb2-phy");
++		if (IS_ERR(bq->dpdm_phy))
++			return PTR_ERR(bq->dpdm_phy);
++	}
++
+ 	bq->skip_reset = device_property_read_bool(bq->dev, "linux,skip-reset") ||
+ 			 bq->chip_version == SY6970;
+ 	bq->read_back_init_data = device_property_read_bool(bq->dev,
+@@ -1564,6 +1844,7 @@ static int bq25890_probe(struct i2c_client *client)
+ 
+ 	mutex_init(&bq->lock);
+ 	INIT_DELAYED_WORK(&bq->pump_express_work, bq25890_pump_express_work);
++	INIT_DELAYED_WORK(&bq->detect_work, bq25890_detect_work);
+ 
+ 	bq->rmap = devm_regmap_init_i2c(client, &bq25890_regmap_config);
+ 	if (IS_ERR(bq->rmap))
+@@ -1633,6 +1914,12 @@ static int bq25890_probe(struct i2c_client *client)
+ 		usb_register_notifier(bq->usb_phy, &bq->usb_nb);
+ 	}
+ 
++	if (bq->chip_version == SY6970) {
++		guard(mutex)(&bq->lock);
++		bq->detect_ready = true;
++		bq25890_detect_update(bq, bq->state.online);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1650,9 +1937,15 @@ static void bq25890_remove(struct i2c_client *client)
+ 		bq25890_chip_reset(bq);
+ 	}
+ 
+-	/* Without a driver nobody watches the battery */
+-	if (bq->chip_version == SY6970)
++	/* Without a driver nobody watches the battery and the USB port */
++	if (bq->chip_version == SY6970) {
++		scoped_guard(mutex, &bq->lock) {
++			bq->detect_ready = false;
++			bq25890_detect_stop(bq);
++		}
++		cancel_delayed_work_sync(&bq->detect_work);
+ 		bq25890_field_write(bq, F_CHG_CFG, 0);
++	}
+ }
+ 
+ static void bq25890_shutdown(struct i2c_client *client)
+@@ -1682,6 +1975,15 @@ static int bq25890_suspend(struct device *dev)
+ {
+ 	struct bq25890_device *bq = dev_get_drvdata(dev);
+ 
++	/* Nobody notices another source from here on, so back to 500 mA */
++	if (bq->chip_version == SY6970) {
++		scoped_guard(mutex, &bq->lock) {
++			bq->detect_ready = false;
++			bq25890_detect_stop(bq);
++		}
++		cancel_delayed_work_sync(&bq->detect_work);
++	}
++
+ 	/*
+ 	 * If charger is removed, while in suspend, make sure ADC is disabled
+ 	 * since it consumes slightly more power.
+@@ -1696,10 +1998,22 @@ static int bq25890_resume(struct device *dev)
+ 
+ 	mutex_lock(&bq->lock);
+ 
++	/* Even if reading fails now: the next interrupt or read starts it */
++	bq->detect_ready = bq->chip_version == SY6970;
++
+ 	ret = bq25890_get_chip_state(bq, &bq->state);
+ 	if (ret < 0)
+ 		goto unlock;
+ 
++	/*
++	 * It can be another source than before. But do not report it as gone
++	 * if there was one before: user space would take that for an unplug.
++	 */
++	if (bq->port_online && bq->state.online && bq->detect_ready)
++		bq25890_detect_start(bq, false);
++	else
++		bq25890_detect_update(bq, bq->state.online);
++
+ 	/* Re-enable ADC only if charger is plugged in. */
+ 	if (bq->state.online) {
+ 		ret = bq25890_field_write(bq, F_CONV_RATE, 1);

@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:48 +0100
+Subject: [PATCH 117/196] drm/mediatek: dsi: Support C-PHY on MT6789
+
+Panels with a C-PHY interface need other PHY timings, another HS packet
+overhead and another relation between the symbol rate and the pixel clock:
+each trio carries 16 bits in 7 symbols. The symbol rate comes from the
+hs_rate of the panel.
+
+The calculation has its own file and does not touch the hardware, so that
+it can be compared with the registers the bootloader leaves behind.
+
+The timing calculation is based on mtk_dsi_cphy_timconfig() and
+mtk_dsi_calc_vdo_timing() of the vendor kernel,
+drivers/gpu/drm/mediatek/mediatek_v2/mtk_dsi.c, GPL-2.0, Copyright (c) 2021
+MediaTek Inc.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
+Redmi Pad (MT8781), 1200x2000 with 970 Msym/s over three trios.
+---
+ drivers/gpu/drm/mediatek/Makefile       |   1 +
+ drivers/gpu/drm/mediatek/mtk_dsi.c      | 160 +++++++++++++++++++++++-
+ drivers/gpu/drm/mediatek/mtk_dsi_cphy.c |  93 ++++++++++++++
+ drivers/gpu/drm/mediatek/mtk_dsi_cphy.h |  33 +++++
+ 4 files changed, 283 insertions(+), 4 deletions(-)
+ create mode 100644 drivers/gpu/drm/mediatek/mtk_dsi_cphy.c
+ create mode 100644 drivers/gpu/drm/mediatek/mtk_dsi_cphy.h
+
+diff --git a/drivers/gpu/drm/mediatek/Makefile b/drivers/gpu/drm/mediatek/Makefile
+index 952d29464..9529b94f3 100644
+--- a/drivers/gpu/drm/mediatek/Makefile
++++ b/drivers/gpu/drm/mediatek/Makefile
+@@ -12,6 +12,7 @@ mediatek-drm-y := mtk_crtc.o \
+ 		  mtk_disp_rdma.o \
+ 		  mtk_drm_drv.o \
+ 		  mtk_dsi.o \
++		  mtk_dsi_cphy.o \
+ 		  mtk_dpi.o \
+ 		  mtk_ethdr.o \
+ 		  mtk_mdp_rdma.o \
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index c6887220b..999cdc8af 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -30,7 +30,10 @@
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
+ 
++#include <dt-bindings/phy/phy.h>
++
+ #include "mtk_ddp_comp.h"
++#include "mtk_dsi_cphy.h"
+ #include "mtk_disp_drv.h"
+ #include "mtk_drm_drv.h"
+ 
+@@ -108,6 +111,9 @@
+ #define CMDQ_SIZE_SEL		BIT(15)
+ 
+ #define DSI_HSTX_CKL_WC		0x64
++
++#define DSI_CMD_TYPE1_HS	0x6c
++#define CMD_CPHY_6BYTE_EN		BIT(18)
+ #define HSTX_CKL_WC			GENMASK(15, 2)
+ 
+ #define DSI_RX_DATA0		0x74
+@@ -153,6 +159,8 @@
+ #define CLK_TRAIL			GENMASK(31, 24)
+ 
+ #define DSI_PHY_TIMECON3	0x11c
++
++#define DSI_CPHY_CON0		0x120
+ #define CLK_HS_PREP			GENMASK(7, 0)
+ #define CLK_HS_POST			GENMASK(15, 8)
+ #define CLK_HS_EXIT			GENMASK(23, 16)
+@@ -244,6 +252,8 @@ struct mtk_dsi {
+ 
+ 	u32 data_rate;
+ 	unsigned long hs_rate;
++	bool cphy;
++	u32 cphy_hs_trail;
+ 	const struct drm_dsc_config *dsc;
+ 
+ 	unsigned long mode_flags;
+@@ -364,6 +374,108 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
+ 	writel(timcon3, dsi->regs + DSI_PHY_TIMECON3);
+ }
+ 
++static int mtk_dsi_cphy_timing(struct mtk_dsi *dsi, const struct videomode *vm,
++			       u32 rate, struct mtk_dsi_cphy_regs *w)
++{
++	struct mtk_dsi_cphy_params e = {
++		.rate_mhz = DIV_ROUND_UP(rate, HZ_PER_MHZ),
++		.lanes = dsi->lanes,
++		.bpp_byte = dsi->format == MIPI_DSI_FMT_RGB565 ? 2 : 3,
++		.hactive = vm->hactive,
++		.hsa = vm->hsync_len,
++		.hbp = vm->hback_porch,
++		.hfp = vm->hfront_porch,
++		.vactive = vm->vactive,
++		.vsa = vm->vsync_len,
++		.vbp = vm->vback_porch,
++		.vfp = vm->vfront_porch,
++		.hs_trail = dsi->cphy_hs_trail,
++	};
++
++	if (dsi->dsc || !(dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE))
++		return -EOPNOTSUPP;
++
++	return mtk_dsi_cphy_calc(&e, w);
++}
++
++static u32 mtk_dsi_cphy_psctrl(struct mtk_dsi *dsi, const struct mtk_dsi_cphy_regs *w)
++{
++	u32 sel;
++
++	switch (dsi->format) {
++	case MIPI_DSI_FMT_RGB666:
++		sel = LOOSELY_PS_24BIT_RGB666;
++		break;
++	case MIPI_DSI_FMT_RGB666_PACKED:
++		sel = PACKED_PS_18BIT_RGB666;
++		break;
++	case MIPI_DSI_FMT_RGB565:
++		sel = PACKED_PS_16BIT_RGB565;
++		break;
++	default:
++		sel = PACKED_PS_24BIT_RGB888;
++		break;
++	}
++
++	return FIELD_PREP(DSI_PS_WC, w->ps_wc) | FIELD_PREP(DSI_PS_SEL, sel);
++}
++
++static void mtk_dsi_cphy_log(struct mtk_dsi *dsi, const char *what,
++			     u32 rate, const struct mtk_dsi_cphy_regs *w)
++{
++	dev_dbg(dsi->dev,
++		"%s: C-PHY %u trios, %u Msym/s, LPX %u, HS prepare %u, HS zero %u, HS trail %u, TA %u/%u/%u, HS exit %u, data_phy_cycle %u\n",
++		what, dsi->lanes, (u32)DIV_ROUND_UP(rate, HZ_PER_MHZ), w->lpx,
++		w->hs_prep, w->hs_zero, w->hs_trail, w->ta_go, w->ta_sure,
++		w->ta_get, w->da_hs_exit, w->data_phy_cycle);
++	dev_dbg(dsi->dev,
++		"%s: 0x110=0x%08x 0x114=0x%08x 0x120=0x%08x 0x1c=0x%08x 0x20=0x%08x 0x24=0x%08x 0x28=0x%08x 0x2c=0x%08x 0x38=0x%08x 0x50=0x%08x 0x54=0x%08x 0x58=0x%08x\n",
++		what, w->timcon0, w->timcon1, w->cphy_con0,
++		mtk_dsi_cphy_psctrl(dsi, w), w->vsa, w->vbp, w->vfp, w->vact,
++		w->size_con, w->hsa_byte, w->hbp_byte, w->hfp_byte);
++}
++
++/* Everything that phy_timconfig, ps_control and config_vdo_timing do for D-PHY. */
++static int mtk_dsi_cphy_config(struct mtk_dsi *dsi)
++{
++	struct mtk_dsi_cphy_regs w;
++	int ret;
++
++	ret = mtk_dsi_cphy_timing(dsi, &dsi->vm, dsi->data_rate, &w);
++	if (ret)
++		return ret;
++
++	mtk_dsi_cphy_log(dsi, "set", dsi->data_rate, &w);
++
++	dsi->phy_timing.lpx = w.lpx;
++	dsi->phy_timing.da_hs_prepare = w.hs_prep;
++	dsi->phy_timing.da_hs_zero = w.hs_zero;
++	dsi->phy_timing.da_hs_trail = w.hs_trail;
++	dsi->phy_timing.ta_go = w.ta_go;
++	dsi->phy_timing.ta_sure = w.ta_sure;
++	dsi->phy_timing.ta_get = w.ta_get;
++	dsi->phy_timing.da_hs_exit = w.da_hs_exit;
++
++	/* TIMECON2/3 belong to the clock lane, which C-PHY does not have. */
++	writel(w.timcon0, dsi->regs + DSI_PHY_TIMECON0);
++	writel(w.timcon1, dsi->regs + DSI_PHY_TIMECON1);
++	writel(w.cphy_con0, dsi->regs + DSI_CPHY_CON0);
++	mtk_dsi_mask(dsi, DSI_CMD_TYPE1_HS, CMD_CPHY_6BYTE_EN, 0);
++
++	writel(w.vsa, dsi->regs + DSI_VSA_NL);
++	writel(w.vbp, dsi->regs + DSI_VBP_NL);
++	writel(w.vfp, dsi->regs + DSI_VFP_NL);
++	writel(w.vact, dsi->regs + DSI_VACT_NL);
++	if (dsi->driver_data->has_size_ctl)
++		writel(w.size_con, dsi->regs + DSI_SIZE_CON);
++	writel(w.hsa_byte, dsi->regs + DSI_HSA_WC);
++	writel(w.hbp_byte, dsi->regs + DSI_HBP_WC);
++	writel(w.hfp_byte, dsi->regs + DSI_HFP_WC);
++	writel(mtk_dsi_cphy_psctrl(dsi, &w), dsi->regs + DSI_PSCTRL);
++
++	return 0;
++}
++
+ static void mtk_dsi_enable(struct mtk_dsi *dsi)
+ {
+ 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_EN, DSI_EN);
+@@ -926,6 +1038,16 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+ 	if (dsi->driver_data->mt6789_dphy_timing && dsi->hs_rate > dsi->data_rate)
+ 		dsi->data_rate = dsi->hs_rate;
+ 
++	/* C-PHY: the rate is the symbol rate of each trio, given by the panel. */
++	if (dsi->cphy) {
++		if (!dsi->hs_rate) {
++			dev_err(dev, "C-PHY needs the hs_rate of the panel\n");
++			ret = -EINVAL;
++			goto err_pm_runtime_put;
++		}
++		dsi->data_rate = dsi->hs_rate;
++	}
++
+ 	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to set data rate: %d\n", ret);
+@@ -965,14 +1087,26 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+ 	else
+ 		mtk_dsi_reset_engine(dsi);
+ 
+-	mtk_dsi_phy_timconfig(dsi);
++	if (dsi->cphy) {
++		ret = mtk_dsi_cphy_config(dsi);
++		if (ret) {
++			dev_err(dev, "no C-PHY timing: %d\n", ret);
++			goto err_disable_digital_clk;
++		}
++		mtk_dsi_set_vm_cmd(dsi);
++	} else {
++		mtk_dsi_phy_timconfig(dsi);
+ 
+-	mtk_dsi_ps_control(dsi, true);
+-	mtk_dsi_set_vm_cmd(dsi);
+-	mtk_dsi_config_vdo_timing(dsi);
++		mtk_dsi_ps_control(dsi, true);
++		mtk_dsi_set_vm_cmd(dsi);
++		mtk_dsi_config_vdo_timing(dsi);
++	}
+ 	mtk_dsi_set_interrupt_enable(dsi);
+ 
+ 	return 0;
++err_disable_digital_clk:
++	mtk_dsi_disable(dsi);
++	clk_disable_unprepare(dsi->digital_clk);
+ err_disable_engine_clk:
+ 	clk_disable_unprepare(dsi->engine_clk);
+ err_phy_power_off:
+@@ -1140,6 +1274,14 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
+ 			return MODE_ERROR;
+ 	}
+ 
++	if (dsi->cphy) {
++		/* Each trio carries 16 bits in 7 symbols */
++		if (!dsi->hs_rate ||
++		    (u64)mode->clock * 1000 * bpp * 7 > (u64)dsi->hs_rate * 16 * dsi->lanes)
++			return MODE_CLOCK_HIGH;
++		return MODE_OK;
++	}
++
+ 	if (mode->clock * bpp / dsi->lanes > 1500000)
+ 		return MODE_CLOCK_HIGH;
+ 
+@@ -1566,6 +1708,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_dsi *dsi;
+ 	struct device *dev = &pdev->dev;
++	u32 phy_type;
+ 	int irq_num;
+ 	int ret;
+ 
+@@ -1599,6 +1742,15 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+ 	if (IS_ERR(dsi->phy))
+ 		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
+ 
++	if (!of_property_read_u32(dsi->phy->dev.of_node, "phy-type", &phy_type) &&
++	    phy_type == PHY_TYPE_CPHY) {
++		if (!dsi->driver_data->mt6789_dphy_timing)
++			return dev_err_probe(dev, -EINVAL, "C-PHY not supported\n");
++		dsi->cphy = true;
++		of_property_read_u32(dev->of_node, "mediatek,cphy-hs-trail",
++				     &dsi->cphy_hs_trail);
++	}
++
+ 	irq_num = platform_get_irq(pdev, 0);
+ 	if (irq_num < 0)
+ 		return irq_num;
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi_cphy.c b/drivers/gpu/drm/mediatek/mtk_dsi_cphy.c
+new file mode 100644
+index 000000000..9c19d653d
+--- /dev/null
++++ b/drivers/gpu/drm/mediatek/mtk_dsi_cphy.c
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Register values for MediaTek DSI with C-PHY (MT6789).
++ *
++ * Based on mtk_dsi_cphy_timconfig() and mtk_dsi_calc_vdo_timing() of the vendor
++ * kernel, Copyright (c) 2021 MediaTek Inc.
++ *
++ * The PHY timing follows the registers the bootloader of the Xiaomi Redmi Pad
++ * leaves behind: cycles rounded up, TA from LPX before the parity rule, LPX and
++ * HS prepare even, HS exit odd. The vendor kernel uses LPX + 1 instead.
++ */
++#include <linux/errno.h>
++#include <linux/kernel.h>
++#include <linux/math.h>
++
++#include "mtk_dsi_cphy.h"
++
++#define MTK_DSI_CPHY_CON0	0x012c0003
++
++static u32 round_up_even(u32 v)
++{
++	return (v & 1) ? v + 1 : v;
++}
++
++static u32 round_up_odd(u32 v)
++{
++	return (v & 1) ? v : v + 1;
++}
++
++int mtk_dsi_cphy_calc(const struct mtk_dsi_cphy_params *e,
++		      struct mtk_dsi_cphy_regs *w)
++{
++	u32 ui, cycle, lpx_ta, bpp = e->bpp_byte, n = e->lanes;
++	u32 hsa, hbp, hfp, base;
++
++	if (!e->rate_mhz || !n || !bpp || e->rate_mhz > 7000)
++		return -EINVAL;
++
++	ui = 1000 / e->rate_mhz ? 1000 / e->rate_mhz : 1;
++	/* A word of 16 bits takes 7 symbols. */
++	cycle = 7000 / e->rate_mhz;
++
++	lpx_ta = DIV_ROUND_UP(75, cycle);
++	w->hs_prep = DIV_ROUND_UP(64, cycle);
++	w->hs_zero = DIV_ROUND_UP(336 * ui, cycle);
++	w->hs_trail = e->hs_trail ? e->hs_trail : DIV_ROUND_UP(203 * ui, cycle);
++	w->da_hs_exit = DIV_ROUND_UP(125, cycle);
++	w->ta_get = 5 * lpx_ta;
++	w->ta_sure = 3 * lpx_ta / 2;
++	w->ta_go = 4 * lpx_ta;
++
++	w->lpx = round_up_even(lpx_ta);
++	w->hs_prep = max(round_up_even(w->hs_prep), 6U);
++	w->da_hs_exit = round_up_odd(w->da_hs_exit);
++	w->data_phy_cycle = w->hs_prep + w->hs_zero + w->da_hs_exit + w->lpx + 5;
++
++	w->timcon0 = w->lpx | w->hs_prep << 8 | w->hs_zero << 16 |
++		     w->hs_trail << 24;
++	w->timcon1 = w->ta_go | w->ta_sure << 8 | w->ta_get << 16 |
++		     w->da_hs_exit << 24;
++	w->cphy_con0 = MTK_DSI_CPHY_CON0;
++
++	hsa = e->hsa * bpp;
++	hbp = e->hbp * bpp;
++	hfp = e->hfp * bpp;
++
++	if (hsa < 10 * n + 26 + 5)
++		w->hsa_byte = 4;
++	else
++		w->hsa_byte = ALIGN(hsa - 10 * n - 26, 2);
++
++	if (hbp < 12 * n + 26 + 5)
++		w->hbp_byte = 4;
++	else
++		w->hbp_byte = ALIGN(hbp - 12 * n - 26, 2);
++
++	base = 8 * n + 28 + 2 * w->data_phy_cycle * n;
++	if (hfp < base + 9)
++		w->hfp_byte = 8;
++	else if (hfp < base + 2 * 33 * n - 6 * n - 12)
++		w->hfp_byte = 2 * 33 * n - 6 * n - 12;
++	else
++		w->hfp_byte = hfp - base;
++
++	w->vsa = e->vsa;
++	w->vbp = e->vbp;
++	w->vfp = e->vfp;
++	w->vact = e->vactive;
++	w->ps_wc = e->hactive * bpp;
++	w->size_con = e->vactive << 16 | e->hactive;
++
++	return 0;
++}
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi_cphy.h b/drivers/gpu/drm/mediatek/mtk_dsi_cphy.h
+new file mode 100644
+index 000000000..4139e6c2d
+--- /dev/null
++++ b/drivers/gpu/drm/mediatek/mtk_dsi_cphy.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Register values for MediaTek DSI with C-PHY. Only calculates and does not
++ * touch the hardware, so that a KUnit test can check it.
++ */
++#ifndef _MTK_DSI_CPHY_H
++#define _MTK_DSI_CPHY_H
++
++#include <linux/types.h>
++
++struct mtk_dsi_cphy_params {
++	u32 rate_mhz;		/* symbol rate of each trio */
++	u32 lanes;		/* number of trios */
++	u32 bpp_byte;		/* bytes per pixel, 3 for RGB888 */
++	u32 hactive, hsa, hbp, hfp;
++	u32 vactive, vsa, vbp, vfp;
++	u32 hs_trail;		/* 0: use the formula */
++};
++
++struct mtk_dsi_cphy_regs {
++	u32 lpx, hs_prep, hs_zero, hs_trail;
++	u32 ta_go, ta_sure, ta_get, da_hs_exit;
++	u32 data_phy_cycle;
++	u32 timcon0, timcon1, cphy_con0;
++	u32 hsa_byte, hbp_byte, hfp_byte;
++	u32 vsa, vbp, vfp, vact;
++	u32 size_con, ps_wc;
++};
++
++int mtk_dsi_cphy_calc(const struct mtk_dsi_cphy_params *e,
++		      struct mtk_dsi_cphy_regs *w);
++
++#endif

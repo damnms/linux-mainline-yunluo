@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:44 +0100
+Subject: [PATCH 087/196] dt-bindings: rng: mtk-rng: Add MT6789
+
+The random number generator of MT6789 belongs to the secure world. Linux
+asks the firmware for the numbers with an SMC call, so the node has neither
+registers nor a clock.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ Documentation/devicetree/bindings/rng/mtk-rng.yaml | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/rng/mtk-rng.yaml b/Documentation/devicetree/bindings/rng/mtk-rng.yaml
+index 38e67861b..4cf41b5eb 100644
+--- a/Documentation/devicetree/bindings/rng/mtk-rng.yaml
++++ b/Documentation/devicetree/bindings/rng/mtk-rng.yaml
+@@ -16,6 +16,7 @@ properties:
+   compatible:
+     oneOf:
+       - enum:
++          - mediatek,mt6789-rng
+           - mediatek,mt7623-rng
+           - mediatek,mt7981-rng
+       - items:
+@@ -50,7 +51,9 @@ allOf:
+       properties:
+         compatible:
+           contains:
+-            const: mediatek,mt7981-rng
++            enum:
++              - mediatek,mt6789-rng
++              - mediatek,mt7981-rng
+     then:
+       properties:
+         reg: false

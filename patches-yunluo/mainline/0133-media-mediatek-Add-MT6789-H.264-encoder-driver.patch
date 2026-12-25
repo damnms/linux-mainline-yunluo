@@ -1,0 +1,2272 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:20:35 +0100
+Subject: [PATCH 133/196] media: mediatek: Add MT6789 H.264 encoder driver
+
+Add a V4L2 stateful encoder driver for the H.264 encoder of the MediaTek
+MT6789 (Helio G99, MT8781). The mtk-vcodec-enc driver cannot be used: it
+leaves the registers to firmware on an SCP or VPU, which this SoC does not
+have for its encoder.
+
+The driver programs the encoder directly. The hardware writes slice headers
+and slice data, the driver adds SPS and PPS. The rate control processor
+inside the encoder needs firmware too, so it stays off. Instead, every
+picture gets one quantizer and the driver picks it from the size of the
+previous pictures. Constant bitrate is the only mode.
+
+It encodes NV12 with one reference picture, I and P pictures, CAVLC or
+CABAC and up to 9600 macroblocks. HEVC, B pictures and interlaced video are
+not supported.
+
+There is no public documentation of the registers. Their meaning was
+found by watching the register writes of the vendor's user space encoder
+for streams that differ in one parameter, and by looking at how that
+library computes some of them. No vendor code is used.
+
+An earlier version was tested on a Xiaomi Redmi Pad from 320x240 to
+1920x1080 in both orientations, also with two streams and with suspend
+in between. This version was tested there with 320x180, 640x360 and
+1920x1080 and with a suspend in between. A 1080p picture takes 27.7 ms
+at 249.6 MHz, whatever it shows.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../media/platform/mediatek/vcodec/Makefile   |    1 +
+ .../platform/mediatek/vcodec/mt6789/Kconfig   |   17 +
+ .../platform/mediatek/vcodec/mt6789/Makefile  |    2 +
+ .../vcodec/mt6789/mtk-venc-mt6789-drv.c       | 1459 +++++++++++++++++
+ .../vcodec/mt6789/mtk-venc-mt6789-h264.c      |  476 ++++++
+ .../vcodec/mt6789/mtk-venc-mt6789-regs.h      |  114 ++
+ .../mediatek/vcodec/mt6789/mtk-venc-mt6789.h  |  109 ++
+ 7 files changed, 2178 insertions(+)
+ create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-h264.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-regs.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789.h
+
+diff --git a/drivers/media/platform/mediatek/vcodec/Makefile b/drivers/media/platform/mediatek/vcodec/Makefile
+index f81a99921..69e51b15f 100644
+--- a/drivers/media/platform/mediatek/vcodec/Makefile
++++ b/drivers/media/platform/mediatek/vcodec/Makefile
+@@ -4,3 +4,4 @@ obj-y += common/
+ obj-y += encoder/
+ obj-y += decoder/
+ obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VDEC) += mt6789/
++obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VENC) += mt6789/
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig b/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
+index 7d885dc9a..a84f49e56 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
+@@ -21,3 +21,20 @@ config VIDEO_MEDIATEK_MT6789_VDEC
+ 
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called mtk-vdec-mt6789.
++
++config VIDEO_MEDIATEK_MT6789_VENC
++	tristate "MediaTek MT6789 H.264 encoder driver"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on VIDEO_DEV
++	depends on V4L_MEM2MEM_DRIVERS
++	depends on MTK_IOMMU || COMPILE_TEST
++	depends on MTK_SMI || (COMPILE_TEST && MTK_SMI=n)
++	select VIDEOBUF2_DMA_CONTIG
++	select V4L2_MEM2MEM_DEV
++	help
++	  V4L2 stateful M2M driver for the H.264 encoder of the MediaTek
++	  MT6789 (Helio G99). It programs the hardware directly and controls
++	  the bit rate itself, without firmware.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mtk-venc-mt6789.
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/Makefile b/drivers/media/platform/mediatek/vcodec/mt6789/Makefile
+index 997d9f2a2..588fe0402 100644
+--- a/drivers/media/platform/mediatek/vcodec/mt6789/Makefile
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/Makefile
+@@ -2,3 +2,5 @@
+ mtk-vdec-mt6789-y := mtk-vdec-mt6789-drv.o mtk-vdec-mt6789-hevc.o \
+ 		     mtk-vdec-mt6789-vp9.o
+ obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VDEC) += mtk-vdec-mt6789.o
++mtk-venc-mt6789-y := mtk-venc-mt6789-drv.o mtk-venc-mt6789-h264.o
++obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VENC) += mtk-venc-mt6789.o
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c
+new file mode 100644
+index 000000000..c461f6e6b
+--- /dev/null
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c
+@@ -0,0 +1,1459 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6789 stateful H.264 encoder.
++ *
++ * The hardware has a rate control processor that wants firmware. This driver
++ * leaves it off, gives every picture one quantizer and controls the rate
++ * itself.
++ */
++
++#include <linux/clk.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-ioctl.h>
++#include <media/v4l2-mem2mem.h>
++#include <media/videobuf2-dma-contig.h>
++
++#include "mtk-venc-mt6789.h"
++#include "mtk-venc-mt6789-regs.h"
++
++#define MTK_VENC_NAME		"mtk-venc-mt6789"
++#define MTK_VENC_TIMEOUT_MS	500
++#define MTK_VENC_MAX_FPS	120
++
++struct mtk_venc_buf {
++	void *va;
++	dma_addr_t dma;
++	size_t size;
++};
++
++struct mtk_venc_dev {
++	struct device *dev;
++	void __iomem *base;
++	struct clk *clk;
++	int irq;
++
++	struct v4l2_device v4l2_dev;
++	struct video_device vdev;
++	struct v4l2_m2m_dev *m2m_dev;
++	struct mutex lock;		/* video device and queues */
++
++	struct delayed_work watchdog;
++	/* Set while a picture is being encoded, whoever clears it finishes it */
++	atomic_t busy;
++};
++
++struct mtk_venc_ctx {
++	struct v4l2_fh fh;
++	struct mtk_venc_dev *venc;
++	struct v4l2_ctrl_handler ctrls;
++
++	struct v4l2_pix_format_mplane src;
++	struct v4l2_pix_format_mplane dst;
++	struct v4l2_rect crop;
++	struct v4l2_fract interval;	/* time per picture */
++
++	/* controls */
++	u32 bitrate;
++	u32 gop;
++	int profile;
++	int level;
++	int entropy;
++	bool t8x8;
++	bool rc_enable;
++	bool repeat_headers;
++	u8 qp_i;
++	u8 qp_p;
++	u8 qp_min;
++	u8 qp_max;
++	atomic_t force_idr;
++
++	/* stream */
++	struct mtk_venc_params params;
++	struct mtk_venc_rc rc;
++	struct mtk_venc_buf rec_y[2];
++	struct mtk_venc_buf rec_c[2];
++	struct mtk_venc_buf mv[2];
++	struct mtk_venc_buf dummy;
++	u8 headers[MTK_VENC_HDR_MAX];
++	unsigned int headers_len;
++	bool headers_sent;
++	bool need_idr;
++	bool idr_pic_id;
++	unsigned int cur;		/* reconstruction buffer to write */
++	u32 num;			/* pictures since the last IDR */
++	u32 sequence;
++
++	/* picture in the hardware */
++	bool idr;
++	unsigned int bs_offset;
++};
++
++static inline struct mtk_venc_ctx *file_to_ctx(struct file *file)
++{
++	return container_of(file_to_v4l2_fh(file), struct mtk_venc_ctx, fh);
++}
++
++static inline struct mtk_venc_ctx *ctrl_to_ctx(struct v4l2_ctrl *ctrl)
++{
++	return container_of(ctrl->handler, struct mtk_venc_ctx, ctrls);
++}
++
++/* ---------------- Memory ---------------- */
++
++static int mtk_venc_buf_alloc(struct mtk_venc_dev *venc,
++			      struct mtk_venc_buf *buf, size_t size,
++			      unsigned long attrs)
++{
++	buf->va = dma_alloc_attrs(venc->dev, size, &buf->dma, GFP_KERNEL,
++				  attrs);
++	if (!buf->va)
++		return -ENOMEM;
++	buf->size = size;
++	return 0;
++}
++
++static void mtk_venc_buf_free(struct mtk_venc_dev *venc,
++			      struct mtk_venc_buf *buf, unsigned long attrs)
++{
++	if (buf->va)
++		dma_free_attrs(venc->dev, buf->size, buf->va, buf->dma, attrs);
++	memset(buf, 0, sizeof(*buf));
++}
++
++static void mtk_venc_free_work(struct mtk_venc_ctx *ctx)
++{
++	unsigned int i;
++
++	for (i = 0; i < 2; i++) {
++		mtk_venc_buf_free(ctx->venc, &ctx->rec_y[i],
++				  DMA_ATTR_NO_KERNEL_MAPPING);
++		mtk_venc_buf_free(ctx->venc, &ctx->rec_c[i],
++				  DMA_ATTR_NO_KERNEL_MAPPING);
++		mtk_venc_buf_free(ctx->venc, &ctx->mv[i],
++				  DMA_ATTR_NO_KERNEL_MAPPING);
++	}
++	mtk_venc_buf_free(ctx->venc, &ctx->dummy, 0);
++}
++
++static int mtk_venc_alloc_work(struct mtk_venc_ctx *ctx)
++{
++	struct mtk_venc_dev *venc = ctx->venc;
++	struct mtk_venc_work_sizes sizes;
++	unsigned int i;
++	int ret;
++
++	mtk_venc_h264_work_sizes(&ctx->params, &sizes);
++
++	for (i = 0; i < 2; i++) {
++		ret = mtk_venc_buf_alloc(venc, &ctx->rec_y[i], sizes.rec_y,
++					 DMA_ATTR_NO_KERNEL_MAPPING);
++		if (ret)
++			goto err;
++		ret = mtk_venc_buf_alloc(venc, &ctx->rec_c[i], sizes.rec_c,
++					 DMA_ATTR_NO_KERNEL_MAPPING);
++		if (ret)
++			goto err;
++		ret = mtk_venc_buf_alloc(venc, &ctx->mv[i], sizes.mv,
++					 DMA_ATTR_NO_KERNEL_MAPPING);
++		if (ret)
++			goto err;
++	}
++
++	/*
++	 * The rate control processor is off and should not fetch anything. Give
++	 * it zeros instead of address 0 in case it does.
++	 */
++	ret = mtk_venc_buf_alloc(venc, &ctx->dummy, MTK_VENC_DUMMY_SIZE, 0);
++	if (ret)
++		goto err;
++
++	return 0;
++
++err:
++	mtk_venc_free_work(ctx);
++	return ret;
++}
++
++static const struct v4l2_event mtk_venc_eos_event = {
++	.type = V4L2_EVENT_EOS,
++};
++
++/*
++ * The CPU writes the parameter sets. Buffers of this driver are coherent, those
++ * of others may be cached.
++ */
++static int mtk_venc_cpu_begin(struct vb2_buffer *vb)
++{
++	if (vb->memory != VB2_MEMORY_DMABUF)
++		return 0;
++	return dma_buf_begin_cpu_access(vb->planes[0].dbuf, DMA_BIDIRECTIONAL);
++}
++
++static void mtk_venc_cpu_end(struct vb2_buffer *vb)
++{
++	if (vb->memory == VB2_MEMORY_DMABUF)
++		dma_buf_end_cpu_access(vb->planes[0].dbuf, DMA_BIDIRECTIONAL);
++}
++
++/* ---------------- Hardware ---------------- */
++
++static void mtk_venc_reset(struct mtk_venc_dev *venc)
++{
++	writel(0, venc->base + VENC_RESET_N);
++	readl(venc->base + VENC_RESET_N);
++	writel(1, venc->base + VENC_RESET_N);
++	readl(venc->base + VENC_RESET_N);
++}
++
++static void mtk_venc_finish(struct mtk_venc_ctx *ctx,
++			    enum vb2_buffer_state state)
++{
++	struct mtk_venc_dev *venc = ctx->venc;
++	struct vb2_v4l2_buffer *src, *dst;
++
++	src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
++	dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
++
++	v4l2_m2m_buf_copy_metadata(src, dst);
++	dst->flags &= ~(V4L2_BUF_FLAG_KEYFRAME | V4L2_BUF_FLAG_PFRAME |
++			V4L2_BUF_FLAG_BFRAME | V4L2_BUF_FLAG_LAST);
++	dst->flags |= ctx->idr ? V4L2_BUF_FLAG_KEYFRAME : V4L2_BUF_FLAG_PFRAME;
++	src->sequence = ctx->sequence;
++	dst->sequence = ctx->sequence++;
++
++	if (state == VB2_BUF_STATE_ERROR) {
++		/* The reference is lost, start again with an IDR picture */
++		vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
++		ctx->need_idr = true;
++	}
++
++	if (v4l2_m2m_is_last_draining_src_buf(ctx->fh.m2m_ctx, src)) {
++		dst->flags |= V4L2_BUF_FLAG_LAST;
++		v4l2_m2m_mark_stopped(ctx->fh.m2m_ctx);
++		v4l2_event_queue_fh(&ctx->fh, &mtk_venc_eos_event);
++	}
++
++	pm_runtime_mark_last_busy(venc->dev);
++	pm_runtime_put_autosuspend(venc->dev);
++
++	v4l2_m2m_buf_done_and_job_finish(venc->m2m_dev, ctx->fh.m2m_ctx, state);
++}
++
++/*
++ * The hardware wants its output aligned. Move an IDR picture to the end of the
++ * parameter sets.
++ */
++static int mtk_venc_insert_headers(struct mtk_venc_ctx *ctx,
++				   struct vb2_buffer *vb, u32 bytes)
++{
++	u8 *va;
++	int ret;
++
++	ret = mtk_venc_cpu_begin(vb);
++	if (ret)
++		return ret;
++
++	va = vb2_plane_vaddr(vb, 0);
++	if (va) {
++		memmove(va + ctx->headers_len, va + ctx->bs_offset, bytes);
++		memcpy(va, ctx->headers, ctx->headers_len);
++	} else {
++		ret = -ENOMEM;
++	}
++
++	mtk_venc_cpu_end(vb);
++	return ret;
++}
++
++static irqreturn_t mtk_venc_irq_thread(int irq, void *data)
++{
++	struct mtk_venc_dev *venc = data;
++	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
++	struct vb2_v4l2_buffer *dst;
++	struct mtk_venc_ctx *ctx;
++	u32 status, bytes;
++
++	/* An error while the driver goes away */
++	if (pm_runtime_get_if_active(venc->dev) <= 0)
++		return IRQ_NONE;
++
++	status = readl(venc->base + VENC_IRQ_STATUS);
++	writel(status, venc->base + VENC_IRQ_ACK);
++
++	if (!(status & (VENC_IRQ_FRAME | VENC_IRQ_BS_FULL))) {
++		pm_runtime_put_autosuspend(venc->dev);
++		return status ? IRQ_HANDLED : IRQ_NONE;
++	}
++
++	if (!atomic_xchg(&venc->busy, 0))
++		goto out;
++	/* If it runs already it finds nothing to do */
++	cancel_delayed_work_sync(&venc->watchdog);
++
++	ctx = v4l2_m2m_get_curr_priv(venc->m2m_dev);
++	if (WARN_ON(!ctx))
++		goto out;
++
++	bytes = readl(venc->base + VENC_BS_BYTES);
++	writel(0, venc->base + VENC_ENABLE);
++
++	dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
++	dev_dbg(venc->dev, "irq %#x, %u bytes, idr %d\n", status, bytes,
++		ctx->idr);
++
++	if (status & VENC_IRQ_BS_FULL || !bytes ||
++	    bytes > vb2_plane_size(&dst->vb2_buf, 0) - ctx->bs_offset) {
++		dev_err_ratelimited(venc->dev,
++				    "picture lost, status %#x, %u bytes\n",
++				    status, bytes);
++		mtk_venc_reset(venc);
++		/* Coarser next time */
++		if (ctx->rc_enable)
++			mtk_venc_rc_update(&ctx->rc, ctx->idr,
++					   vb2_plane_size(&dst->vb2_buf, 0));
++		state = VB2_BUF_STATE_ERROR;
++	} else {
++		if (ctx->rc_enable)
++			mtk_venc_rc_update(&ctx->rc, ctx->idr, bytes);
++		if (ctx->bs_offset) {
++			if (mtk_venc_insert_headers(ctx, &dst->vb2_buf, bytes))
++				state = VB2_BUF_STATE_ERROR;
++			else
++				ctx->headers_sent = true;
++			bytes += ctx->headers_len;
++		}
++		vb2_set_plane_payload(&dst->vb2_buf, 0, bytes);
++		ctx->cur ^= 1;
++		ctx->num++;
++	}
++	mtk_venc_finish(ctx, state);
++out:
++	pm_runtime_put_autosuspend(venc->dev);
++	return IRQ_HANDLED;
++}
++
++static void mtk_venc_watchdog(struct work_struct *work)
++{
++	struct mtk_venc_dev *venc = container_of(to_delayed_work(work),
++						 struct mtk_venc_dev, watchdog);
++	struct mtk_venc_ctx *ctx;
++
++	if (!atomic_xchg(&venc->busy, 0))
++		return;
++
++	ctx = v4l2_m2m_get_curr_priv(venc->m2m_dev);
++	if (WARN_ON(!ctx))
++		return;
++
++	dev_err(venc->dev, "timeout, status %#x, %u bytes\n",
++		readl(venc->base + VENC_IRQ_STATUS),
++		readl(venc->base + VENC_BS_BYTES));
++	writel(0, venc->base + VENC_ENABLE);
++	mtk_venc_reset(venc);
++	mtk_venc_finish(ctx, VB2_BUF_STATE_ERROR);
++}
++
++/* Several planes may share one buffer of another device */
++static dma_addr_t mtk_venc_src_addr(struct vb2_buffer *vb, unsigned int plane)
++{
++	return vb2_dma_contig_plane_dma_addr(vb, plane) +
++	       vb->planes[plane].data_offset;
++}
++
++static u32 mtk_venc_addr(dma_addr_t addr)
++{
++	/* SMI LARB7 adds bit 32 to what the hardware puts out */
++	return lower_32_bits(addr);
++}
++
++static void mtk_venc_device_run(void *priv)
++{
++	struct mtk_venc_ctx *ctx = priv;
++	struct mtk_venc_dev *venc = ctx->venc;
++	struct mtk_venc_reg regs[MTK_VENC_MAX_REGS];
++	struct mtk_venc_frame f = {};
++	struct vb2_buffer *src, *dst;
++	unsigned int i, n;
++	dma_addr_t luma;
++	int ret;
++
++	src = &v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx)->vb2_buf;
++	dst = &v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx)->vb2_buf;
++
++	ret = pm_runtime_resume_and_get(venc->dev);
++	if (ret) {
++		dev_err(venc->dev, "cannot power on: %d\n", ret);
++		pm_runtime_get_noresume(venc->dev);
++		mtk_venc_finish(ctx, VB2_BUF_STATE_ERROR);
++		return;
++	}
++
++	ctx->idr = atomic_xchg(&ctx->force_idr, 0) || ctx->need_idr ||
++		   ctx->num >= (ctx->gop ?: MTK_VENC_MAX_GOP);
++	if (ctx->idr) {
++		ctx->need_idr = false;
++		ctx->num = 0;
++		ctx->idr_pic_id = !ctx->idr_pic_id;
++	}
++	ctx->bs_offset = 0;
++	if (ctx->idr && (ctx->repeat_headers || !ctx->headers_sent))
++		ctx->bs_offset = ALIGN(ctx->headers_len, MTK_VENC_BS_ALIGN);
++
++	if (ctx->rc_enable) {
++		mtk_venc_rc_set(&ctx->rc, READ_ONCE(ctx->bitrate),
++				ctx->interval.denominator,
++				ctx->interval.numerator);
++		f.qp = mtk_venc_rc_qp(&ctx->rc, ctx->idr);
++	} else {
++		f.qp = ctx->idr ? ctx->qp_i : ctx->qp_p;
++	}
++
++	f.idr = ctx->idr;
++	f.idr_pic_id = ctx->idr_pic_id;
++	f.mv_valid = ctx->num > 1;
++	f.num = ctx->num;
++
++	luma = mtk_venc_src_addr(src, 0);
++	f.src_y = mtk_venc_addr(luma);
++	if (ctx->src.num_planes == 2)
++		f.src_c = mtk_venc_addr(mtk_venc_src_addr(src, 1));
++	else
++		f.src_c = mtk_venc_addr(luma + ctx->params.stride *
++					       ctx->src.height);
++
++	f.bs = mtk_venc_addr(vb2_dma_contig_plane_dma_addr(dst, 0) +
++			     ctx->bs_offset);
++	f.bs_size = vb2_plane_size(dst, 0) - ctx->bs_offset;
++	f.rec_y = mtk_venc_addr(ctx->rec_y[ctx->cur].dma);
++	f.rec_c = mtk_venc_addr(ctx->rec_c[ctx->cur].dma);
++	f.ref_y = mtk_venc_addr(ctx->rec_y[!ctx->cur].dma);
++	f.ref_c = mtk_venc_addr(ctx->rec_c[!ctx->cur].dma);
++	f.mv_load = mtk_venc_addr(ctx->mv[ctx->cur].dma);
++	f.mv_store = mtk_venc_addr(ctx->mv[!ctx->cur].dma);
++	f.dummy = mtk_venc_addr(ctx->dummy.dma);
++
++	n = mtk_venc_h264_regs(&ctx->params, &f, regs);
++
++	mtk_venc_reset(venc);
++	atomic_set(&venc->busy, 1);
++	schedule_delayed_work(&venc->watchdog,
++			      msecs_to_jiffies(MTK_VENC_TIMEOUT_MS));
++
++	/* The last one starts the hardware */
++	for (i = 0; i < n - 1; i++)
++		writel_relaxed(regs[i].val, venc->base + regs[i].off);
++	writel(regs[i].val, venc->base + regs[i].off);
++}
++
++static const struct v4l2_m2m_ops mtk_venc_m2m_ops = {
++	.device_run = mtk_venc_device_run,
++};
++
++/* ---------------- Formats ---------------- */
++
++static const u32 mtk_venc_src_formats[] = {
++	V4L2_PIX_FMT_NV12M,
++	V4L2_PIX_FMT_NV12,
++};
++
++static void mtk_venc_try_src(struct v4l2_pix_format_mplane *pix)
++{
++	u32 stride = pix->plane_fmt[0].bytesperline;
++	u32 luma, i;
++
++	for (i = 0; i < ARRAY_SIZE(mtk_venc_src_formats); i++)
++		if (pix->pixelformat == mtk_venc_src_formats[i])
++			break;
++	if (i == ARRAY_SIZE(mtk_venc_src_formats))
++		pix->pixelformat = mtk_venc_src_formats[0];
++
++	pix->width = clamp(pix->width, MTK_VENC_MIN_SIZE, MTK_VENC_MAX_SIZE);
++	pix->width = ALIGN(pix->width, 2);
++	pix->height = clamp(pix->height, MTK_VENC_MIN_SIZE, MTK_VENC_MAX_SIZE);
++	pix->height = min(pix->height, rounddown(MTK_VENC_MAX_MBS /
++						 DIV_ROUND_UP(pix->width, 16) *
++						 16, 2));
++	pix->height = ALIGN(pix->height, 2);
++	pix->field = V4L2_FIELD_NONE;
++
++	stride = clamp(ALIGN(stride, 16), ALIGN(pix->width, 16), 4096);
++	luma = stride * pix->height;
++
++	if (pix->pixelformat == V4L2_PIX_FMT_NV12M) {
++		pix->num_planes = 2;
++		pix->plane_fmt[0].bytesperline = stride;
++		pix->plane_fmt[0].sizeimage = luma;
++		pix->plane_fmt[1].bytesperline = stride;
++		pix->plane_fmt[1].sizeimage = luma / 2;
++	} else {
++		pix->num_planes = 1;
++		pix->plane_fmt[0].bytesperline = stride;
++		pix->plane_fmt[0].sizeimage = luma + luma / 2;
++	}
++}
++
++static void mtk_venc_try_dst(struct v4l2_pix_format_mplane *pix)
++{
++	u32 size;
++
++	pix->pixelformat = V4L2_PIX_FMT_H264;
++	pix->width = clamp(pix->width, MTK_VENC_MIN_SIZE, MTK_VENC_MAX_SIZE);
++	pix->height = clamp(pix->height, MTK_VENC_MIN_SIZE, MTK_VENC_MAX_SIZE);
++	pix->field = V4L2_FIELD_NONE;
++	pix->num_planes = 1;
++
++	/* Raw size of a picture is the most H.264 allows, half is plenty */
++	size = max(pix->width * pix->height * 3 / 4, SZ_256K);
++	pix->plane_fmt[0].bytesperline = 0;
++	pix->plane_fmt[0].sizeimage =
++		ALIGN(clamp(pix->plane_fmt[0].sizeimage, size, SZ_8M), SZ_4K);
++}
++
++static int mtk_venc_querycap(struct file *file, void *priv,
++			     struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, MTK_VENC_NAME, sizeof(cap->driver));
++	strscpy(cap->card, "MT6789 H.264 encoder", sizeof(cap->card));
++	return 0;
++}
++
++static int mtk_venc_enum_src(struct file *file, void *priv,
++			     struct v4l2_fmtdesc *f)
++{
++	if (f->index >= ARRAY_SIZE(mtk_venc_src_formats))
++		return -EINVAL;
++	f->pixelformat = mtk_venc_src_formats[f->index];
++	return 0;
++}
++
++static int mtk_venc_enum_dst(struct file *file, void *priv,
++			     struct v4l2_fmtdesc *f)
++{
++	if (f->index)
++		return -EINVAL;
++	f->pixelformat = V4L2_PIX_FMT_H264;
++	return 0;
++}
++
++static struct v4l2_pix_format_mplane *
++mtk_venc_get_pix(struct mtk_venc_ctx *ctx, u32 type)
++{
++	return V4L2_TYPE_IS_OUTPUT(type) ? &ctx->src : &ctx->dst;
++}
++
++static int mtk_venc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
++{
++	f->fmt.pix_mp = *mtk_venc_get_pix(file_to_ctx(file), f->type);
++	return 0;
++}
++
++static int mtk_venc_try_fmt(struct file *file, void *priv,
++			    struct v4l2_format *f)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
++
++	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
++		mtk_venc_try_src(pix);
++		return 0;
++	}
++
++	mtk_venc_try_dst(pix);
++	pix->colorspace = ctx->src.colorspace;
++	pix->ycbcr_enc = ctx->src.ycbcr_enc;
++	pix->quantization = ctx->src.quantization;
++	pix->xfer_func = ctx->src.xfer_func;
++	return 0;
++}
++
++static int mtk_venc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
++	struct vb2_queue *vq, *dst_vq;
++	u32 width = pix->width, height = pix->height;
++
++	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, f->type);
++	if (vb2_is_busy(vq))
++		return -EBUSY;
++
++	mtk_venc_try_fmt(file, priv, f);
++	*mtk_venc_get_pix(ctx, f->type) = *pix;
++
++	if (V4L2_TYPE_IS_CAPTURE(f->type))
++		return 0;
++
++	ctx->crop.left = 0;
++	ctx->crop.top = 0;
++	ctx->crop.width = min(ALIGN(width, 2), pix->width);
++	ctx->crop.height = min(ALIGN(height, 2), pix->height);
++	if (ctx->crop.width < MTK_VENC_MIN_SIZE)
++		ctx->crop.width = pix->width;
++	if (ctx->crop.height < MTK_VENC_MIN_SIZE)
++		ctx->crop.height = pix->height;
++
++	/* The size of the stream follows the source */
++	dst_vq = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
++	ctx->dst.width = ctx->crop.width;
++	ctx->dst.height = ctx->crop.height;
++	ctx->dst.colorspace = pix->colorspace;
++	ctx->dst.ycbcr_enc = pix->ycbcr_enc;
++	ctx->dst.quantization = pix->quantization;
++	ctx->dst.xfer_func = pix->xfer_func;
++	if (!vb2_is_busy(dst_vq))
++		mtk_venc_try_dst(&ctx->dst);
++	return 0;
++}
++
++static int mtk_venc_g_selection(struct file *file, void *priv,
++				struct v4l2_selection *s)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++
++	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
++		return -EINVAL;
++
++	switch (s->target) {
++	case V4L2_SEL_TGT_CROP:
++		s->r = ctx->crop;
++		return 0;
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		s->r = (struct v4l2_rect){ .width = ctx->src.width,
++					   .height = ctx->src.height };
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mtk_venc_s_selection(struct file *file, void *priv,
++				struct v4l2_selection *s)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++
++	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT ||
++	    s->target != V4L2_SEL_TGT_CROP)
++		return -EINVAL;
++	if (vb2_is_streaming(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)))
++		return -EBUSY;
++
++	s->r.left = 0;
++	s->r.top = 0;
++	s->r.width = clamp(ALIGN(s->r.width, 2), MTK_VENC_MIN_SIZE,
++			   ctx->src.width);
++	s->r.height = clamp(ALIGN(s->r.height, 2), MTK_VENC_MIN_SIZE,
++			    ctx->src.height);
++	ctx->crop = s->r;
++	ctx->dst.width = s->r.width;
++	ctx->dst.height = s->r.height;
++	return 0;
++}
++
++static int mtk_venc_g_parm(struct file *file, void *priv,
++			   struct v4l2_streamparm *a)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++
++	if (!V4L2_TYPE_IS_OUTPUT(a->type))
++		return -EINVAL;
++	a->parm.output.capability = V4L2_CAP_TIMEPERFRAME;
++	a->parm.output.timeperframe = ctx->interval;
++	return 0;
++}
++
++static int mtk_venc_s_parm(struct file *file, void *priv,
++			   struct v4l2_streamparm *a)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++	struct v4l2_fract *t = &a->parm.output.timeperframe;
++
++	if (!V4L2_TYPE_IS_OUTPUT(a->type))
++		return -EINVAL;
++	if (!t->numerator || !t->denominator) {
++		t->numerator = 1;
++		t->denominator = 30;
++	}
++	if (t->denominator / t->numerator > MTK_VENC_MAX_FPS) {
++		t->numerator = 1;
++		t->denominator = MTK_VENC_MAX_FPS;
++	} else if (t->denominator < t->numerator) {
++		t->numerator = 1;
++		t->denominator = 1;
++	}
++	ctx->interval = *t;
++	return mtk_venc_g_parm(file, priv, a);
++}
++
++static bool mtk_venc_known_format(u32 fourcc)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(mtk_venc_src_formats); i++)
++		if (fourcc == mtk_venc_src_formats[i])
++			return true;
++	return fourcc == V4L2_PIX_FMT_H264;
++}
++
++static int mtk_venc_enum_framesizes(struct file *file, void *priv,
++				    struct v4l2_frmsizeenum *f)
++{
++	if (f->index || !mtk_venc_known_format(f->pixel_format))
++		return -EINVAL;
++
++	f->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	f->stepwise.min_width = MTK_VENC_MIN_SIZE;
++	f->stepwise.max_width = MTK_VENC_MAX_SIZE;
++	f->stepwise.step_width = 2;
++	f->stepwise.min_height = MTK_VENC_MIN_SIZE;
++	f->stepwise.max_height = MTK_VENC_MAX_SIZE;
++	f->stepwise.step_height = 2;
++	return 0;
++}
++
++static int mtk_venc_enum_frameintervals(struct file *file, void *priv,
++					struct v4l2_frmivalenum *f)
++{
++	if (f->index || !mtk_venc_known_format(f->pixel_format) ||
++	    f->width < MTK_VENC_MIN_SIZE || f->width > MTK_VENC_MAX_SIZE ||
++	    f->height < MTK_VENC_MIN_SIZE || f->height > MTK_VENC_MAX_SIZE ||
++	    f->width % 2 || f->height % 2)
++		return -EINVAL;
++	f->type = V4L2_FRMIVAL_TYPE_CONTINUOUS;
++	f->stepwise.min = (struct v4l2_fract){ 1, MTK_VENC_MAX_FPS };
++	f->stepwise.max = (struct v4l2_fract){ 1, 1 };
++	f->stepwise.step = (struct v4l2_fract){ 1, 1 };
++	return 0;
++}
++
++static int mtk_venc_encoder_cmd(struct file *file, void *priv,
++				struct v4l2_encoder_cmd *ec)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++	int ret;
++
++	ret = v4l2_m2m_ioctl_try_encoder_cmd(file, priv, ec);
++	if (ret)
++		return ret;
++
++	if (!vb2_is_streaming(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)) ||
++	    !vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
++		return 0;
++
++	ret = v4l2_m2m_ioctl_encoder_cmd(file, priv, ec);
++	if (ret)
++		return ret;
++
++	if (ec->cmd == V4L2_ENC_CMD_STOP &&
++	    v4l2_m2m_has_stopped(ctx->fh.m2m_ctx))
++		v4l2_event_queue_fh(&ctx->fh, &mtk_venc_eos_event);
++	else if (ec->cmd == V4L2_ENC_CMD_START)
++		vb2_clear_last_buffer_dequeued(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx));
++	return 0;
++}
++
++static int mtk_venc_subscribe_event(struct v4l2_fh *fh,
++				    const struct v4l2_event_subscription *sub)
++{
++	if (sub->type == V4L2_EVENT_EOS)
++		return v4l2_event_subscribe(fh, sub, 0, NULL);
++	return v4l2_ctrl_subscribe_event(fh, sub);
++}
++
++static const struct v4l2_ioctl_ops mtk_venc_ioctl_ops = {
++	.vidioc_querycap = mtk_venc_querycap,
++	.vidioc_enum_fmt_vid_out = mtk_venc_enum_src,
++	.vidioc_enum_fmt_vid_cap = mtk_venc_enum_dst,
++	.vidioc_g_fmt_vid_out_mplane = mtk_venc_g_fmt,
++	.vidioc_g_fmt_vid_cap_mplane = mtk_venc_g_fmt,
++	.vidioc_try_fmt_vid_out_mplane = mtk_venc_try_fmt,
++	.vidioc_try_fmt_vid_cap_mplane = mtk_venc_try_fmt,
++	.vidioc_s_fmt_vid_out_mplane = mtk_venc_s_fmt,
++	.vidioc_s_fmt_vid_cap_mplane = mtk_venc_s_fmt,
++	.vidioc_g_selection = mtk_venc_g_selection,
++	.vidioc_s_selection = mtk_venc_s_selection,
++	.vidioc_g_parm = mtk_venc_g_parm,
++	.vidioc_s_parm = mtk_venc_s_parm,
++	.vidioc_enum_framesizes = mtk_venc_enum_framesizes,
++	.vidioc_enum_frameintervals = mtk_venc_enum_frameintervals,
++
++	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
++	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
++	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
++	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
++	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
++	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
++	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
++	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
++	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
++
++	.vidioc_encoder_cmd = mtk_venc_encoder_cmd,
++	.vidioc_try_encoder_cmd = v4l2_m2m_ioctl_try_encoder_cmd,
++
++	.vidioc_subscribe_event = mtk_venc_subscribe_event,
++	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
++};
++
++/* ---------------- Stream ---------------- */
++
++static u8 mtk_venc_level_idc(int level)
++{
++	switch (level) {
++	case V4L2_MPEG_VIDEO_H264_LEVEL_1_0: return 10;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_1B:
++	case V4L2_MPEG_VIDEO_H264_LEVEL_1_1: return 11;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_1_2: return 12;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_1_3: return 13;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_2_0: return 20;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_2_1: return 21;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_2_2: return 22;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_3_0: return 30;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_3_1: return 31;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_3_2: return 32;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_4_0: return 40;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_4_1: return 41;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_4_2: return 42;
++	case V4L2_MPEG_VIDEO_H264_LEVEL_5_0: return 50;
++	default: return 51;
++	}
++}
++
++static void mtk_venc_set_colour(struct mtk_venc_params *p,
++				const struct v4l2_pix_format_mplane *pix)
++{
++	p->full_range = pix->quantization == V4L2_QUANTIZATION_FULL_RANGE;
++
++	switch (pix->colorspace) {
++	case V4L2_COLORSPACE_REC709:
++		p->primaries = 1;
++		p->transfer = 1;
++		p->matrix = 1;
++		break;
++	case V4L2_COLORSPACE_SMPTE170M:
++		p->primaries = 6;
++		p->transfer = 6;
++		p->matrix = 6;
++		break;
++	case V4L2_COLORSPACE_470_SYSTEM_BG:
++		p->primaries = 5;
++		p->transfer = 6;
++		p->matrix = 5;
++		break;
++	default:
++		return;
++	}
++	if (pix->ycbcr_enc == V4L2_YCBCR_ENC_709)
++		p->matrix = 1;
++	else if (pix->ycbcr_enc == V4L2_YCBCR_ENC_601)
++		p->matrix = 6;
++}
++
++static void mtk_venc_set_params(struct mtk_venc_ctx *ctx)
++{
++	struct mtk_venc_params *p = &ctx->params;
++
++	memset(p, 0, sizeof(*p));
++	p->width = ctx->crop.width;
++	p->height = ctx->crop.height;
++	p->stride = ctx->src.plane_fmt[0].bytesperline;
++	p->fps_num = ctx->interval.denominator;
++	p->fps_den = ctx->interval.numerator;
++	p->gop = ctx->gop ?: MTK_VENC_MAX_GOP;
++
++	switch (ctx->profile) {
++	case V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE:
++		p->profile = MTK_VENC_BASELINE;
++		break;
++	case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE:
++		p->profile = MTK_VENC_CONSTRAINED_BASELINE;
++		break;
++	case V4L2_MPEG_VIDEO_H264_PROFILE_MAIN:
++		p->profile = MTK_VENC_MAIN;
++		break;
++	default:
++		p->profile = MTK_VENC_HIGH;
++		break;
++	}
++	p->cabac = p->profile >= MTK_VENC_MAIN &&
++		   ctx->entropy == V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC;
++	p->t8x8 = p->profile == MTK_VENC_HIGH && ctx->t8x8;
++	p->level_idc = max(mtk_venc_level_idc(ctx->level),
++			   mtk_venc_h264_min_level(p));
++	mtk_venc_set_colour(p, &ctx->src);
++}
++
++static int mtk_venc_queue_setup(struct vb2_queue *vq, unsigned int *nbufs,
++				unsigned int *nplanes, unsigned int sizes[],
++				struct device *alloc_devs[])
++{
++	struct mtk_venc_ctx *ctx = vb2_get_drv_priv(vq);
++	struct v4l2_pix_format_mplane *pix = mtk_venc_get_pix(ctx, vq->type);
++	unsigned int i;
++
++	if (*nplanes) {
++		if (*nplanes != pix->num_planes)
++			return -EINVAL;
++		for (i = 0; i < *nplanes; i++)
++			if (sizes[i] < pix->plane_fmt[i].sizeimage)
++				return -EINVAL;
++		return 0;
++	}
++
++	*nplanes = pix->num_planes;
++	for (i = 0; i < *nplanes; i++)
++		sizes[i] = pix->plane_fmt[i].sizeimage;
++	return 0;
++}
++
++static int mtk_venc_buf_out_validate(struct vb2_buffer *vb)
++{
++	to_vb2_v4l2_buffer(vb)->field = V4L2_FIELD_NONE;
++	return 0;
++}
++
++static int mtk_venc_buf_prepare(struct vb2_buffer *vb)
++{
++	struct mtk_venc_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	struct v4l2_pix_format_mplane *pix =
++		mtk_venc_get_pix(ctx, vb->vb2_queue->type);
++	unsigned int i;
++
++	if (V4L2_TYPE_IS_CAPTURE(vb->type)) {
++		if (vb2_plane_size(vb, 0) < pix->plane_fmt[0].sizeimage ||
++		    !IS_ALIGNED(vb2_dma_contig_plane_dma_addr(vb, 0),
++				MTK_VENC_BS_ALIGN))
++			return -EINVAL;
++		return 0;
++	}
++
++	for (i = 0; i < pix->num_planes; i++) {
++		if (vb2_plane_size(vb, i) < (u64)vb->planes[i].data_offset +
++					    pix->plane_fmt[i].sizeimage ||
++		    !IS_ALIGNED(mtk_venc_src_addr(vb, i), 16))
++			return -EINVAL;
++	}
++	return 0;
++}
++
++static void mtk_venc_buf_queue(struct vb2_buffer *vb)
++{
++	struct mtk_venc_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
++
++	if (V4L2_TYPE_IS_CAPTURE(vb->type) &&
++	    vb2_is_streaming(vb->vb2_queue) &&
++	    v4l2_m2m_dst_buf_is_last(ctx->fh.m2m_ctx)) {
++		vb2_set_plane_payload(vb, 0, 0);
++		vbuf->sequence = ctx->sequence++;
++		v4l2_m2m_last_buffer_done(ctx->fh.m2m_ctx, vbuf);
++		v4l2_event_queue_fh(&ctx->fh, &mtk_venc_eos_event);
++		return;
++	}
++	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, vbuf);
++}
++
++static void mtk_venc_return_bufs(struct vb2_queue *vq,
++				 enum vb2_buffer_state state)
++{
++	struct mtk_venc_ctx *ctx = vb2_get_drv_priv(vq);
++	struct vb2_v4l2_buffer *vbuf;
++
++	for (;;) {
++		if (V4L2_TYPE_IS_OUTPUT(vq->type))
++			vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
++		else
++			vbuf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
++		if (!vbuf)
++			return;
++		v4l2_m2m_buf_done(vbuf, state);
++	}
++}
++
++/* These are read when the stream starts and are in its headers or registers */
++static void mtk_venc_grab_ctrls(struct mtk_venc_ctx *ctx, bool grab)
++{
++	static const u32 ids[] = {
++		V4L2_CID_MPEG_VIDEO_GOP_SIZE,
++		V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE,
++		V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM,
++		V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE,
++		V4L2_CID_MPEG_VIDEO_H264_LEVEL,
++		V4L2_CID_MPEG_VIDEO_H264_PROFILE,
++		V4L2_CID_MPEG_VIDEO_H264_MIN_QP,
++		V4L2_CID_MPEG_VIDEO_H264_MAX_QP,
++	};
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ids); i++)
++		v4l2_ctrl_grab(v4l2_ctrl_find(&ctx->ctrls, ids[i]), grab);
++}
++
++static int mtk_venc_start_streaming(struct vb2_queue *vq, unsigned int count)
++{
++	struct mtk_venc_ctx *ctx = vb2_get_drv_priv(vq);
++	int ret;
++
++	v4l2_m2m_update_start_streaming_state(ctx->fh.m2m_ctx, vq);
++
++	/* Either queue may start first, the source has the parameters */
++	if (V4L2_TYPE_IS_CAPTURE(vq->type)) {
++		ctx->headers_sent = false;
++		ctx->need_idr = true;
++		return 0;
++	}
++
++	mtk_venc_grab_ctrls(ctx, true);
++	mtk_venc_set_params(ctx);
++	ret = mtk_venc_alloc_work(ctx);
++	if (ret) {
++		mtk_venc_grab_ctrls(ctx, false);
++		mtk_venc_return_bufs(vq, VB2_BUF_STATE_QUEUED);
++		return ret;
++	}
++
++	ctx->headers_len = mtk_venc_h264_headers(&ctx->params, ctx->headers);
++	ctx->headers_sent = false;
++	ctx->need_idr = true;
++	ctx->cur = 0;
++	ctx->num = 0;
++	ctx->sequence = 0;
++
++	ctx->rc.min_qp = ctx->qp_min;
++	ctx->rc.max_qp = max(ctx->qp_min, ctx->qp_max);
++	mtk_venc_rc_set(&ctx->rc, ctx->bitrate, ctx->interval.denominator,
++			ctx->interval.numerator);
++	mtk_venc_rc_init(&ctx->rc, ctx->params.width * ctx->params.height);
++	return 0;
++}
++
++static void mtk_venc_stop_streaming(struct vb2_queue *vq)
++{
++	struct mtk_venc_ctx *ctx = vb2_get_drv_priv(vq);
++
++	v4l2_m2m_update_stop_streaming_state(ctx->fh.m2m_ctx, vq);
++	mtk_venc_return_bufs(vq, VB2_BUF_STATE_ERROR);
++
++	if (V4L2_TYPE_IS_CAPTURE(vq->type))
++		return;
++
++	if (v4l2_m2m_has_stopped(ctx->fh.m2m_ctx))
++		v4l2_event_queue_fh(&ctx->fh, &mtk_venc_eos_event);
++	mtk_venc_free_work(ctx);
++	mtk_venc_grab_ctrls(ctx, false);
++}
++
++static const struct vb2_ops mtk_venc_vb2_ops = {
++	.queue_setup = mtk_venc_queue_setup,
++	.buf_out_validate = mtk_venc_buf_out_validate,
++	.buf_prepare = mtk_venc_buf_prepare,
++	.buf_queue = mtk_venc_buf_queue,
++	.start_streaming = mtk_venc_start_streaming,
++	.stop_streaming = mtk_venc_stop_streaming,
++};
++
++static int mtk_venc_queue_init(void *priv, struct vb2_queue *src_vq,
++			       struct vb2_queue *dst_vq)
++{
++	struct mtk_venc_ctx *ctx = priv;
++	int ret;
++
++	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	src_vq->drv_priv = ctx;
++	src_vq->ops = &mtk_venc_vb2_ops;
++	src_vq->mem_ops = &vb2_dma_contig_memops;
++	/* User space may fill the pictures with the CPU */
++	src_vq->allow_cache_hints = true;
++	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	src_vq->lock = &ctx->venc->lock;
++	src_vq->dev = ctx->venc->dev;
++
++	ret = vb2_queue_init(src_vq);
++	if (ret)
++		return ret;
++
++	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	dst_vq->drv_priv = ctx;
++	dst_vq->ops = &mtk_venc_vb2_ops;
++	dst_vq->mem_ops = &vb2_dma_contig_memops;
++	/* The CPU moves the pictures behind the parameter sets */
++	dst_vq->bidirectional = 1;
++	dst_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	dst_vq->lock = &ctx->venc->lock;
++	dst_vq->dev = ctx->venc->dev;
++
++	return vb2_queue_init(dst_vq);
++}
++
++/* ---------------- Controls ---------------- */
++
++static int mtk_venc_s_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct mtk_venc_ctx *ctx = ctrl_to_ctx(ctrl);
++
++	switch (ctrl->id) {
++	case V4L2_CID_MPEG_VIDEO_BITRATE:
++		WRITE_ONCE(ctx->bitrate, ctrl->val);
++		break;
++	case V4L2_CID_MPEG_VIDEO_GOP_SIZE:
++	case V4L2_CID_MPEG_VIDEO_H264_I_PERIOD:
++		ctx->gop = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
++		atomic_set(&ctx->force_idr, 1);
++		break;
++	case V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE:
++		ctx->rc_enable = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_PROFILE:
++		ctx->profile = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
++		ctx->level = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE:
++		ctx->entropy = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM:
++		ctx->t8x8 = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR:
++		ctx->repeat_headers = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP:
++		ctx->qp_i = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP:
++		ctx->qp_p = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_MIN_QP:
++		ctx->qp_min = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_H264_MAX_QP:
++		ctx->qp_max = ctrl->val;
++		break;
++	case V4L2_CID_MPEG_VIDEO_BITRATE_MODE:
++	case V4L2_CID_MPEG_VIDEO_HEADER_MODE:
++	case V4L2_CID_MPEG_VIDEO_B_FRAMES:
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static const struct v4l2_ctrl_ops mtk_venc_ctrl_ops = {
++	.s_ctrl = mtk_venc_s_ctrl,
++};
++
++static int mtk_venc_init_ctrls(struct mtk_venc_ctx *ctx)
++{
++	const struct v4l2_ctrl_ops *ops = &mtk_venc_ctrl_ops;
++	struct v4l2_ctrl_handler *h = &ctx->ctrls;
++
++	v4l2_ctrl_handler_init(h, 18);
++	v4l2_ctrl_new_std(h, NULL, V4L2_CID_MIN_BUFFERS_FOR_OUTPUT, 1, 1, 1, 1);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_BITRATE, 10000,
++			  100000000, 1, 10000000);
++	/* 0 for no periodic key frames, that is as few as possible */
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0,
++			  MTK_VENC_MAX_GOP, 1, 30);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_B_FRAMES, 0, 0, 1, 0);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0,
++			  0);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 0, 1, 1,
++			  1);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 0,
++			  1, 1, 1);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM, 0, 1,
++			  1, 1);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP, 0, 51, 1,
++			  26);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP, 0, 51, 1,
++			  28);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_H264_MIN_QP, 0, 51, 1,
++			  10);
++	v4l2_ctrl_new_std(h, ops, V4L2_CID_MPEG_VIDEO_H264_MAX_QP, 0, 51, 1,
++			  51);
++	/* The rate control pays back within a second what a picture overspends */
++	v4l2_ctrl_new_std_menu(h, ops, V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
++			       V4L2_MPEG_VIDEO_BITRATE_MODE_CBR,
++			       BIT(V4L2_MPEG_VIDEO_BITRATE_MODE_VBR),
++			       V4L2_MPEG_VIDEO_BITRATE_MODE_CBR);
++	v4l2_ctrl_new_std_menu(h, ops, V4L2_CID_MPEG_VIDEO_HEADER_MODE,
++			       V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME,
++			       BIT(V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE),
++			       V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
++	v4l2_ctrl_new_std_menu(h, ops, V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE,
++			       V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC, 0,
++			       V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC);
++	v4l2_ctrl_new_std_menu(h, ops, V4L2_CID_MPEG_VIDEO_H264_LEVEL,
++			       V4L2_MPEG_VIDEO_H264_LEVEL_5_1, 0,
++			       V4L2_MPEG_VIDEO_H264_LEVEL_4_0);
++	v4l2_ctrl_new_std_menu(h, ops, V4L2_CID_MPEG_VIDEO_H264_PROFILE,
++			       V4L2_MPEG_VIDEO_H264_PROFILE_HIGH,
++			       BIT(V4L2_MPEG_VIDEO_H264_PROFILE_EXTENDED),
++			       V4L2_MPEG_VIDEO_H264_PROFILE_HIGH);
++	if (h->error)
++		return h->error;
++
++	ctx->fh.ctrl_handler = h;
++	return v4l2_ctrl_handler_setup(h);
++}
++
++/* ---------------- File ---------------- */
++
++static int mtk_venc_open(struct file *file)
++{
++	struct mtk_venc_dev *venc = video_drvdata(file);
++	struct mtk_venc_ctx *ctx;
++	int ret;
++
++	ctx = kzalloc_obj(*ctx);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->venc = venc;
++	v4l2_fh_init(&ctx->fh, &venc->vdev);
++
++	ctx->src.width = 1920;
++	ctx->src.height = 1080;
++	ctx->src.pixelformat = V4L2_PIX_FMT_NV12M;
++	ctx->src.colorspace = V4L2_COLORSPACE_REC709;
++	mtk_venc_try_src(&ctx->src);
++	ctx->dst = (struct v4l2_pix_format_mplane){
++		.width = 1920, .height = 1080,
++		.colorspace = V4L2_COLORSPACE_REC709,
++	};
++	mtk_venc_try_dst(&ctx->dst);
++	ctx->crop.width = ctx->src.width;
++	ctx->crop.height = ctx->src.height;
++	ctx->interval = (struct v4l2_fract){ 1, 30 };
++
++	ret = mtk_venc_init_ctrls(ctx);
++	if (ret)
++		goto err_ctrls;
++	/* Setting up the controls has pressed the button */
++	atomic_set(&ctx->force_idr, 0);
++
++	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(venc->m2m_dev, ctx,
++					    mtk_venc_queue_init);
++	if (IS_ERR(ctx->fh.m2m_ctx)) {
++		ret = PTR_ERR(ctx->fh.m2m_ctx);
++		goto err_ctrls;
++	}
++
++	v4l2_fh_add(&ctx->fh, file);
++	return 0;
++
++err_ctrls:
++	v4l2_ctrl_handler_free(&ctx->ctrls);
++	v4l2_fh_exit(&ctx->fh);
++	kfree(ctx);
++	return ret;
++}
++
++static int mtk_venc_release(struct file *file)
++{
++	struct mtk_venc_ctx *ctx = file_to_ctx(file);
++	struct mtk_venc_dev *venc = ctx->venc;
++
++	v4l2_fh_del(&ctx->fh, file);
++	mutex_lock(&venc->lock);
++	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
++	mutex_unlock(&venc->lock);
++	v4l2_ctrl_handler_free(&ctx->ctrls);
++	v4l2_fh_exit(&ctx->fh);
++	kfree(ctx);
++	return 0;
++}
++
++static const struct v4l2_file_operations mtk_venc_fops = {
++	.owner = THIS_MODULE,
++	.open = mtk_venc_open,
++	.release = mtk_venc_release,
++	.poll = v4l2_m2m_fop_poll,
++	.unlocked_ioctl = video_ioctl2,
++	.mmap = v4l2_m2m_fop_mmap,
++};
++
++/* ---------------- Platform ---------------- */
++
++static int mtk_venc_runtime_resume(struct device *dev)
++{
++	struct mtk_venc_dev *venc = dev_get_drvdata(dev);
++
++	return clk_prepare_enable(venc->clk);
++}
++
++static int mtk_venc_runtime_suspend(struct device *dev)
++{
++	struct mtk_venc_dev *venc = dev_get_drvdata(dev);
++
++	clk_disable_unprepare(venc->clk);
++	return 0;
++}
++
++/* Runs after runtime PM is disabled, which leaves an active device on */
++static void mtk_venc_power_off(void *data)
++{
++	struct device *dev = data;
++
++	if (!pm_runtime_status_suspended(dev)) {
++		mtk_venc_runtime_suspend(dev);
++		pm_runtime_set_suspended(dev);
++	}
++}
++
++static int mtk_venc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mtk_venc_dev *venc;
++	int ret;
++
++	venc = devm_kzalloc_obj(dev, *venc);
++	if (!venc)
++		return -ENOMEM;
++
++	venc->dev = dev;
++	platform_set_drvdata(pdev, venc);
++	mutex_init(&venc->lock);
++	INIT_DELAYED_WORK(&venc->watchdog, mtk_venc_watchdog);
++
++	venc->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(venc->base))
++		return PTR_ERR(venc->base);
++
++	venc->clk = devm_clk_get(dev, NULL);
++	if (IS_ERR(venc->clk))
++		return dev_err_probe(dev, PTR_ERR(venc->clk), "no clock\n");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
++	if (ret)
++		return dev_err_probe(dev, ret, "no DMA mask\n");
++	vb2_dma_contig_set_max_seg_size(dev, DMA_BIT_MASK(32));
++
++	venc->irq = platform_get_irq(pdev, 0);
++	if (venc->irq < 0)
++		return venc->irq;
++	ret = devm_request_threaded_irq(dev, venc->irq, NULL,
++					mtk_venc_irq_thread, IRQF_ONESHOT,
++					dev_name(dev), venc);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, mtk_venc_power_off, dev);
++	if (ret)
++		return ret;
++	pm_runtime_set_autosuspend_delay(dev, 100);
++	pm_runtime_use_autosuspend(dev);
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	ret = v4l2_device_register(dev, &venc->v4l2_dev);
++	if (ret)
++		return ret;
++
++	venc->m2m_dev = v4l2_m2m_init(&mtk_venc_m2m_ops);
++	if (IS_ERR(venc->m2m_dev)) {
++		ret = PTR_ERR(venc->m2m_dev);
++		goto err_v4l2;
++	}
++
++	venc->vdev.lock = &venc->lock;
++	venc->vdev.v4l2_dev = &venc->v4l2_dev;
++	venc->vdev.fops = &mtk_venc_fops;
++	venc->vdev.ioctl_ops = &mtk_venc_ioctl_ops;
++	venc->vdev.release = video_device_release_empty;
++	venc->vdev.vfl_dir = VFL_DIR_M2M;
++	venc->vdev.device_caps = V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_M2M_MPLANE;
++	strscpy(venc->vdev.name, MTK_VENC_NAME, sizeof(venc->vdev.name));
++	video_set_drvdata(&venc->vdev, venc);
++
++	ret = video_register_device(&venc->vdev, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		goto err_m2m;
++
++	return 0;
++
++err_m2m:
++	v4l2_m2m_release(venc->m2m_dev);
++err_v4l2:
++	v4l2_device_unregister(&venc->v4l2_dev);
++	return ret;
++}
++
++static void mtk_venc_remove(struct platform_device *pdev)
++{
++	struct mtk_venc_dev *venc = platform_get_drvdata(pdev);
++
++	video_unregister_device(&venc->vdev);
++	cancel_delayed_work_sync(&venc->watchdog);
++	v4l2_m2m_release(venc->m2m_dev);
++	v4l2_device_unregister(&venc->v4l2_dev);
++}
++
++static int mtk_venc_suspend(struct device *dev)
++{
++	struct mtk_venc_dev *venc = dev_get_drvdata(dev);
++
++	/* Waits for the picture in the hardware */
++	v4l2_m2m_suspend(venc->m2m_dev);
++	return pm_runtime_force_suspend(dev);
++}
++
++static int mtk_venc_resume(struct device *dev)
++{
++	struct mtk_venc_dev *venc = dev_get_drvdata(dev);
++	int ret;
++
++	ret = pm_runtime_force_resume(dev);
++	if (ret)
++		return ret;
++	v4l2_m2m_resume(venc->m2m_dev);
++	return 0;
++}
++
++static const struct dev_pm_ops mtk_venc_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(mtk_venc_suspend, mtk_venc_resume)
++	RUNTIME_PM_OPS(mtk_venc_runtime_suspend, mtk_venc_runtime_resume, NULL)
++};
++
++static const struct of_device_id mtk_venc_of_match[] = {
++	{ .compatible = "mediatek,mt6789-vcodec-enc" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, mtk_venc_of_match);
++
++static struct platform_driver mtk_venc_driver = {
++	.probe = mtk_venc_probe,
++	.remove = mtk_venc_remove,
++	.driver = {
++		.name = MTK_VENC_NAME,
++		.of_match_table = mtk_venc_of_match,
++		.pm = pm_ptr(&mtk_venc_pm_ops),
++	},
++};
++module_platform_driver(mtk_venc_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6789 stateful H.264 encoder driver");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-h264.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-h264.c
+new file mode 100644
+index 000000000..49f0aafa3
+--- /dev/null
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-h264.c
+@@ -0,0 +1,476 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6789 video encoder: H.264 registers, parameter sets and rate
++ * control.
++ */
++
++#include <linux/align.h>
++#include <linux/bitfield.h>
++#include <linux/bitops.h>
++#include <linux/math.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++
++#include "mtk-venc-mt6789.h"
++#include "mtk-venc-mt6789-regs.h"
++
++/* ---------------- Sizes ---------------- */
++
++/*
++ * The hardware keeps its reference pictures compressed. These two are the size
++ * of one part of a compressed line, in units of 8 bytes, per 1024 macroblocks.
++ */
++#define REF_PART_LOW	2331
++#define REF_PART_HIGH	777
++
++static u32 ref_part(u32 mb_width, u32 per_1024)
++{
++	return DIV_ROUND_UP(mb_width * per_1024, 1024);
++}
++
++void mtk_venc_h264_work_sizes(const struct mtk_venc_params *p,
++			      struct mtk_venc_work_sizes *sizes)
++{
++	u32 mbw = DIV_ROUND_UP(p->width, 16);
++	u32 h32 = ALIGN(p->height, 32);
++	u32 line = 8 * (ref_part(mbw, REF_PART_LOW) +
++			ref_part(mbw, REF_PART_HIGH));
++
++	sizes->rec_y = ALIGN(line * h32 + 0x280, SZ_4K);
++	sizes->rec_c = ALIGN(mbw * 16 * h32 / 2 + 0x80, SZ_4K);
++	sizes->mv = ALIGN(ALIGN(p->width, 128) / 4 * (h32 / 16) * 2 + 0x80,
++			  SZ_4K);
++}
++
++/* ---------------- Registers ---------------- */
++
++/* How thorough the motion search is, by pixel rate */
++struct search_level {
++	u64 max_rate;
++	u32 search;
++	u32 search_high;	/* with 8x8 transform */
++	u32 pic_speed;
++	bool fast;
++};
++
++static const struct search_level search_levels[] = {
++	{ 1280 * 720 * 30,  0x102f8000, 0x912f8000, 3, false },
++	{ 1920 * 1080 * 30, 0x104f8000, 0x924f8000, 1, false },
++	{ U64_MAX,	    0x0c478000, 0x6e0f8000, 5, true },
++};
++
++static const struct search_level *find_level(const struct mtk_venc_params *p)
++{
++	u64 rate = div_u64((u64)p->width * p->height * p->fps_num,
++			   max(p->fps_den, 1U));
++	const struct search_level *l = search_levels;
++
++	while (rate > l->max_rate)
++		l++;
++	return l;
++}
++
++static u32 stream_profile(enum mtk_venc_profile profile)
++{
++	switch (profile) {
++	case MTK_VENC_HIGH:
++		return VENC_STREAM_PROFILE_HIGH;
++	case MTK_VENC_MAIN:
++		return VENC_STREAM_PROFILE_MAIN;
++	default:
++		return VENC_STREAM_PROFILE_BASELINE;
++	}
++}
++
++unsigned int mtk_venc_h264_regs(const struct mtk_venc_params *p,
++				const struct mtk_venc_frame *f,
++				struct mtk_venc_reg *regs)
++{
++	const struct search_level *level = find_level(p);
++	u32 mbw = DIV_ROUND_UP(p->width, 16);
++	u32 mbh = DIV_ROUND_UP(p->height, 16);
++	u32 low = ref_part(mbw, REF_PART_LOW);
++	u32 high = ref_part(mbw, REF_PART_HIGH);
++	unsigned int n = 0;
++	u32 val;
++
++#define W(_off, _val)	(regs[n++] = (struct mtk_venc_reg){ (_off), (_val) })
++#define W_ADDR(_off, _addr)	W(_off, (_addr) >> 4)
++
++	val = FIELD_PREP(VENC_GOP_QP_I, f->qp);
++	if (p->gop < 1024)
++		val |= FIELD_PREP(VENC_GOP_IDR_DIST, p->gop);
++	if (p->gop < 32)
++		val |= FIELD_PREP(VENC_GOP_I_DIST, p->gop);
++	W(VENC_GOP, val);
++
++	val = VENC_QP_DEFAULT | FIELD_PREP(VENC_QP_P, f->qp);
++	if (level->fast)
++		val &= ~VENC_QP_FAST;
++	W(VENC_QP, val);
++	W(VENC_SEARCH, p->t8x8 ? level->search_high : level->search);
++
++	W(VENC_SIZE_MB, FIELD_PREP(VENC_SIZE_MB_WIDTH, mbw) |
++			FIELD_PREP(VENC_SIZE_HEIGHT16, mbh));
++	W(VENC_SRC, FIELD_PREP(VENC_SRC_PAD_BOTTOM, mbh * 16 - p->height) |
++		    FIELD_PREP(VENC_SRC_PAD_RIGHT, mbw * 16 - p->width) |
++		    FIELD_PREP(VENC_SRC_STRIDE_Y, p->stride / 16) |
++		    FIELD_PREP(VENC_SRC_STRIDE_C, p->stride / 16));
++	W(VENC_NUM_MB, mbw * mbh);
++	W(VENC_STREAM, FIELD_PREP(VENC_STREAM_LEVEL, p->level_idc) |
++		       FIELD_PREP(VENC_STREAM_PROFILE,
++				  stream_profile(p->profile)) |
++		       (p->t8x8 ? VENC_STREAM_T8X8 : 0) |
++		       (p->cabac ? VENC_STREAM_CABAC : 0));
++
++	/* The rate control processor needs firmware, it stays off */
++	W(VENC_RC_BITRATE, 0);
++	W(VENC_RC_FPS, VENC_RC_FPS_DEFAULT);
++	W(VENC_RC_LIMITS, VENC_RC_LIMITS_DEFAULT);
++	W(VENC_CFG_11C8, VENC_CFG_11C8_DEFAULT);
++	W(VENC_CFG_54, VENC_CFG_54_DEFAULT);
++	W(VENC_CFG_12C, VENC_CFG_12C_DEFAULT);
++	W(VENC_REF_COMPRESS, VENC_REF_COMPRESS_ON);
++	W(VENC_REF_STRIDE, FIELD_PREP(VENC_REF_STRIDE_LOW, low) |
++			   FIELD_PREP(VENC_REF_STRIDE_ALL, low + high));
++	W(VENC_CFG_1204, 0);
++	W(VENC_CFG_1268, 0);
++
++	val = VENC_PIC_DEFAULT | FIELD_PREP(VENC_PIC_SPEED, level->pic_speed);
++	if (f->idr) {
++		val |= FIELD_PREP(VENC_PIC_TYPE, VENC_PIC_TYPE_I) |
++		       VENC_PIC_IDR | VENC_PIC_INTRA_DEFAULT;
++		if (f->idr_pic_id)
++			val |= VENC_PIC_IDR_PIC_ID;
++	} else if (f->mv_valid) {
++		val |= VENC_PIC_REF_MV;
++	}
++	W(VENC_PIC, val);
++	W(VENC_CFG_16C, 0);
++	W(VENC_DISP_NUM, f->num);
++	W(VENC_CODE_NUM, f->num);
++	W(VENC_LAST_I_NUM, 0);
++	W(VENC_LTR, VENC_LTR_NONE);
++	W(VENC_CFG_124, 0);
++	W(VENC_CFG_128, 0);
++
++	W_ADDR(VENC_RCPU_CODE_ADDR, f->dummy);
++	W_ADDR(VENC_RCPU_INFO_ADDR, f->dummy);
++	W(VENC_BS_SIZE, f->bs_size / MTK_VENC_BS_ALIGN);
++	W_ADDR(VENC_BS_ADDR, f->bs);
++	W_ADDR(VENC_SRC_Y_ADDR, f->src_y);
++	W_ADDR(VENC_SRC_C_ADDR, f->src_c);
++	W(VENC_SRC_V_ADDR, 0);
++	W_ADDR(VENC_REF_Y_ADDR, f->ref_y);
++	W_ADDR(VENC_REF_C_ADDR, f->ref_c);
++	W_ADDR(VENC_REC_Y_ADDR, f->rec_y);
++	W_ADDR(VENC_REC_C_ADDR, f->rec_c);
++	W_ADDR(VENC_MV_LOAD_ADDR, f->mv_load);
++	W_ADDR(VENC_MV_STORE_ADDR, f->mv_store);
++
++	W(VENC_CFG_1030, 0);
++	W(VENC_CFG_130, VENC_CFG_130_DEFAULT);
++	W(VENC_IRQ_ENABLE, VENC_IRQ_FRAME | VENC_IRQ_BS_FULL);
++	W(VENC_MODE, VENC_MODE_DEFAULT);
++	W(VENC_ENABLE, 1);
++	W(VENC_START, VENC_IRQ_FRAME);
++
++#undef W_ADDR
++#undef W
++	return n;
++}
++
++/* ---------------- Parameter sets ---------------- */
++
++struct bit_writer {
++	u8 *buf;
++	unsigned int len;
++	unsigned int zeros;
++	u8 byte;
++	u8 bits;
++};
++
++static void put_byte(struct bit_writer *w, u8 byte)
++{
++	if (w->zeros >= 2 && byte <= 3) {
++		w->buf[w->len++] = 3;
++		w->zeros = 0;
++	}
++	w->buf[w->len++] = byte;
++	w->zeros = byte ? 0 : w->zeros + 1;
++}
++
++static void put_bits(struct bit_writer *w, u32 val, unsigned int n)
++{
++	while (n--) {
++		w->byte = w->byte << 1 | ((val >> n) & 1);
++		if (++w->bits == 8) {
++			put_byte(w, w->byte);
++			w->bits = 0;
++		}
++	}
++}
++
++static void put_ue(struct bit_writer *w, u32 val)
++{
++	unsigned int len = fls(val + 1);
++
++	put_bits(w, 0, len - 1);
++	put_bits(w, val + 1, len);
++}
++
++static void start_nal(struct bit_writer *w, u8 header)
++{
++	static const u8 start_code[] = { 0, 0, 0, 1 };
++
++	memcpy(w->buf + w->len, start_code, sizeof(start_code));
++	w->len += sizeof(start_code);
++	w->zeros = 0;
++	w->bits = 0;
++	put_byte(w, header);
++}
++
++static void end_nal(struct bit_writer *w)
++{
++	put_bits(w, 1, 1);
++	while (w->bits)
++		put_bits(w, 0, 1);
++}
++
++static void write_vui(struct bit_writer *w, const struct mtk_venc_params *p)
++{
++	bool colour = p->primaries && p->transfer && p->matrix;
++
++	put_bits(w, 0, 1);		/* aspect_ratio_info_present_flag */
++	put_bits(w, 0, 1);		/* overscan_info_present_flag */
++	put_bits(w, 1, 1);		/* video_signal_type_present_flag */
++	put_bits(w, 5, 3);		/* video_format: unspecified */
++	put_bits(w, p->full_range, 1);
++	put_bits(w, colour, 1);		/* colour_description_present_flag */
++	if (colour) {
++		put_bits(w, p->primaries, 8);
++		put_bits(w, p->transfer, 8);
++		put_bits(w, p->matrix, 8);
++	}
++	put_bits(w, 0, 1);		/* chroma_loc_info_present_flag */
++	put_bits(w, 0, 1);		/* timing_info_present_flag */
++	put_bits(w, 0, 1);		/* nal_hrd_parameters_present_flag */
++	put_bits(w, 0, 1);		/* vcl_hrd_parameters_present_flag */
++	put_bits(w, 0, 1);		/* pic_struct_present_flag */
++	put_bits(w, 1, 1);		/* bitstream_restriction_flag */
++	put_bits(w, 1, 1);		/* motion_vectors_over_pic_boundaries */
++	put_ue(w, 0);			/* max_bytes_per_pic_denom */
++	put_ue(w, 0);			/* max_bits_per_mb_denom */
++	put_ue(w, 16);			/* log2_max_mv_length_horizontal */
++	put_ue(w, 16);			/* log2_max_mv_length_vertical */
++	put_ue(w, 0);			/* max_num_reorder_frames */
++	put_ue(w, 1);			/* max_dec_frame_buffering */
++}
++
++/*
++ * The hardware writes the slice headers. The fields marked with (*) have to
++ * match what it assumes.
++ */
++unsigned int mtk_venc_h264_headers(const struct mtk_venc_params *p, u8 *buf)
++{
++	u32 mbw = DIV_ROUND_UP(p->width, 16);
++	u32 mbh = DIV_ROUND_UP(p->height, 16);
++	u32 crop_right = (mbw * 16 - p->width) / 2;
++	u32 crop_bottom = (mbh * 16 - p->height) / 2;
++	bool crop = crop_right || crop_bottom;
++	bool high = p->profile == MTK_VENC_HIGH;
++	struct bit_writer w = { .buf = buf };
++
++	start_nal(&w, 0x67);
++	put_bits(&w, high ? 100 : p->profile == MTK_VENC_MAIN ? 77 : 66, 8);
++	put_bits(&w, p->profile == MTK_VENC_CONSTRAINED_BASELINE ? 0x40 : 0, 8);
++	put_bits(&w, p->level_idc, 8);
++	put_ue(&w, 0);			/* seq_parameter_set_id */
++	if (high) {
++		put_ue(&w, 1);		/* chroma_format_idc: 4:2:0 */
++		put_ue(&w, 0);		/* bit_depth_luma_minus8 */
++		put_ue(&w, 0);		/* bit_depth_chroma_minus8 */
++		put_bits(&w, 0, 1);	/* qpprime_y_zero_transform_bypass */
++		put_bits(&w, 0, 1);	/* seq_scaling_matrix_present_flag */
++	}
++	put_ue(&w, 12);			/* log2_max_frame_num_minus4 (*) */
++	put_ue(&w, 0);			/* pic_order_cnt_type (*) */
++	put_ue(&w, 12);			/* log2_max_pic_order_cnt_lsb_m4 (*) */
++	put_ue(&w, 1);			/* max_num_ref_frames */
++	put_bits(&w, 0, 1);		/* gaps_in_frame_num_allowed_flag */
++	put_ue(&w, mbw - 1);
++	put_ue(&w, mbh - 1);
++	put_bits(&w, 1, 1);		/* frame_mbs_only_flag (*) */
++	put_bits(&w, 1, 1);		/* direct_8x8_inference_flag */
++	put_bits(&w, crop, 1);
++	if (crop) {
++		put_ue(&w, 0);
++		put_ue(&w, crop_right);
++		put_ue(&w, 0);
++		put_ue(&w, crop_bottom);
++	}
++	put_bits(&w, 1, 1);		/* vui_parameters_present_flag */
++	write_vui(&w, p);
++	end_nal(&w);
++
++	start_nal(&w, 0x68);
++	put_ue(&w, 0);			/* pic_parameter_set_id (*) */
++	put_ue(&w, 0);			/* seq_parameter_set_id */
++	put_bits(&w, p->cabac, 1);	/* entropy_coding_mode_flag */
++	put_bits(&w, 0, 1);		/* bottom_field_pic_order_in_frame (*) */
++	put_ue(&w, 0);			/* num_slice_groups_minus1 */
++	put_ue(&w, 1);			/* num_ref_idx_l0_default_minus1 (*) */
++	put_ue(&w, 1);			/* num_ref_idx_l1_default_minus1 */
++	put_bits(&w, 0, 1);		/* weighted_pred_flag (*) */
++	put_bits(&w, 0, 2);		/* weighted_bipred_idc */
++	put_ue(&w, 0);			/* pic_init_qp_minus26 (*) */
++	put_ue(&w, 0);			/* pic_init_qs_minus26 */
++	put_ue(&w, 0);			/* chroma_qp_index_offset */
++	put_bits(&w, 1, 1);		/* deblocking_filter_control (*) */
++	put_bits(&w, 0, 1);		/* constrained_intra_pred_flag */
++	put_bits(&w, 0, 1);		/* redundant_pic_cnt_present_flag (*) */
++	if (p->t8x8) {
++		put_bits(&w, 1, 1);	/* transform_8x8_mode_flag */
++		put_bits(&w, 0, 1);	/* pic_scaling_matrix_present_flag */
++		put_ue(&w, 0);		/* second_chroma_qp_index_offset */
++	}
++	end_nal(&w);
++
++	return w.len;
++}
++
++/* Lowest level (Rec. ITU-T H.264, table A-1) for the size and rate */
++u8 mtk_venc_h264_min_level(const struct mtk_venc_params *p)
++{
++	static const struct {
++		u8 level;
++		u32 frame;
++		u32 rate;
++	} levels[] = {
++		{ 10, 99, 1485 },	{ 11, 396, 3000 },
++		{ 12, 396, 6000 },	{ 13, 396, 11880 },
++		{ 21, 792, 19800 },	{ 22, 1620, 20250 },
++		{ 30, 1620, 40500 },	{ 31, 3600, 108000 },
++		{ 32, 5120, 216000 },	{ 40, 8192, 245760 },
++		{ 42, 8704, 522240 },	{ 50, 22080, 589824 },
++	};
++	u32 mbw = DIV_ROUND_UP(p->width, 16);
++	u32 mbh = DIV_ROUND_UP(p->height, 16);
++	u64 rate = div_u64((u64)mbw * mbh * p->fps_num, max(p->fps_den, 1U));
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(levels); i++)
++		if (mbw * mbh <= levels[i].frame && rate <= levels[i].rate &&
++		    max(mbw, mbh) * max(mbw, mbh) <= 8 * levels[i].frame)
++			return levels[i].level;
++	return 51;
++}
++
++/* ---------------- Rate control ---------------- */
++
++/*
++ * One quantizer per picture. The size of a picture is taken to change by a
++ * factor of 2 every 6 steps, 57/64 is one step. What a picture spends above
++ * the average budget is paid back over the following second.
++ */
++static u32 step_up(u32 bits)
++{
++	return max_t(u32, mul_u64_u32_div(bits, 57, 64), 1);
++}
++
++static u32 step_down(u32 bits)
++{
++	return min_t(u64, mul_u64_u32_div(bits, 64, 57) + 1, U32_MAX / 2);
++}
++
++static u8 fit_qp(const struct mtk_venc_rc *rc, u8 qp, u32 *bits, u32 budget,
++		 unsigned int max_up, unsigned int max_down)
++{
++	while (*bits > budget + budget / 16 && qp < rc->max_qp && max_up--) {
++		*bits = step_up(*bits);
++		qp++;
++	}
++	while (*bits < budget - budget / 8 && qp > rc->min_qp && max_down--) {
++		*bits = step_down(*bits);
++		qp--;
++	}
++	return clamp(qp, rc->min_qp, rc->max_qp);
++}
++
++void mtk_venc_rc_set(struct mtk_venc_rc *rc, u32 bitrate, u32 fps_num,
++		     u32 fps_den)
++{
++	rc->bitrate = bitrate;
++	rc->fps_num = max(fps_num, 1U);
++	rc->fps_den = max(fps_den, 1U);
++	rc->frame_bits = clamp_t(u64, mul_u64_u32_div(bitrate, rc->fps_den,
++						      rc->fps_num),
++				 1000, U32_MAX / 16);
++}
++
++/* Call after mtk_venc_rc_set() and with the QP limits filled in */
++void mtk_venc_rc_init(struct mtk_venc_rc *rc, u32 pixels)
++{
++	/* Typical camera pictures need about 0.16 bits per pixel at QP 26 */
++	rc->bits_p = max(pixels / 100 * 16, 1U);
++	rc->qp_p = fit_qp(rc, clamp_t(u8, 26, rc->min_qp, rc->max_qp),
++			  &rc->bits_p, rc->frame_bits, 51, 51);
++	rc->qp_i = rc->qp_p;
++	rc->bits_i = min_t(u64, (u64)rc->bits_p * 5, U32_MAX / 2);
++	rc->debt = 0;
++	rc->started = false;
++}
++
++u8 mtk_venc_rc_qp(struct mtk_venc_rc *rc, bool idr)
++{
++	u32 fps = max(rc->fps_num / rc->fps_den, 1U);
++	s64 budget;
++	int diff;
++
++	if (idr) {
++		/* Slightly better than the P pictures that build on it */
++		int target = clamp_t(int, rc->qp_p - 2, rc->min_qp, rc->max_qp);
++
++		diff = target - rc->qp_i;
++		for (; diff > 0; diff--)
++			rc->bits_i = step_up(rc->bits_i);
++		for (; diff < 0; diff++)
++			rc->bits_i = step_down(rc->bits_i);
++		rc->qp_i = fit_qp(rc, target, &rc->bits_i,
++				  rc->frame_bits * 8, 51, 0);
++		return rc->qp_i;
++	}
++
++	budget = rc->frame_bits - div_s64(rc->debt, fps);
++	budget = clamp_t(s64, budget, rc->frame_bits / 3,
++			 rc->frame_bits + rc->frame_bits / 2);
++	rc->qp_p = fit_qp(rc, rc->qp_p, &rc->bits_p, budget, 6, 1);
++	return rc->qp_p;
++}
++
++void mtk_venc_rc_update(struct mtk_venc_rc *rc, bool idr, u32 bytes)
++{
++	u32 bits = min(bytes, U32_MAX / 32) * 8;
++	s64 limit = rc->bitrate;
++
++	if (idr) {
++		rc->bits_i = max(bits, 1U);
++		if (!rc->started) {
++			/* No P picture yet, guess from this one */
++			rc->bits_p = max(bits / 5, 1U);
++			rc->qp_p = rc->qp_i;
++			rc->started = true;
++		}
++	} else {
++		/* Follow a jump at once, but do not chase single pictures */
++		if (bits > rc->bits_p * 2ULL)
++			rc->bits_p = bits;
++		else
++			rc->bits_p = max(div_u64((u64)rc->bits_p * 3 + bits, 4), 1U);
++	}
++	/* Unused bits do not add up for long, a still scene would hoard them */
++	rc->debt = clamp_t(s64, rc->debt + bits - rc->frame_bits, -limit / 4,
++			   limit * 2);
++}
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-regs.h b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-regs.h
+new file mode 100644
+index 000000000..51edfc043
+--- /dev/null
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-regs.h
+@@ -0,0 +1,114 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * MediaTek MT6789 video encoder registers.
++ *
++ * There is no public documentation. IRQ, byte count and the bitstream
++ * alignment agree with the encoders of the mtk-vcodec-enc driver. The rest was
++ * found by varying one stream parameter at a time and watching the register
++ * writes of the vendor's user space encoder, and by looking at how that library
++ * computes them. Fields without a known meaning keep the values seen for the
++ * same kind of stream and are named *_DEFAULT.
++ */
++
++#ifndef _MTK_VENC_MT6789_REGS_H_
++#define _MTK_VENC_MT6789_REGS_H_
++
++#include <linux/bits.h>
++
++#define VENC_MODE			0x0000
++#define  VENC_MODE_RCPU			BIT(4)	/* rate control processor */
++#define  VENC_MODE_DEFAULT		0x0200bf60
++#define VENC_GOP			0x0004
++#define  VENC_GOP_IDR_DIST		GENMASK(9, 0)	/* 0: 1024 and more */
++#define  VENC_GOP_I_DIST		GENMASK(18, 14)	/* 0: 32 and more */
++#define  VENC_GOP_QP_I			GENMASK(31, 26)
++#define VENC_QP				0x0008
++#define  VENC_QP_FAST			BIT(0)	/* cleared for high rates */
++#define  VENC_QP_P			GENMASK(15, 10)
++#define  VENC_QP_DEFAULT		0x626e03af
++#define VENC_SEARCH			0x000c
++#define VENC_PIC			0x0010
++#define  VENC_PIC_TYPE			GENMASK(1, 0)
++#define   VENC_PIC_TYPE_P		0
++#define   VENC_PIC_TYPE_I		2
++#define  VENC_PIC_IDR			BIT(2)
++#define  VENC_PIC_IDR_PIC_ID		BIT(3)
++#define  VENC_PIC_REF_MV		BIT(8)
++#define  VENC_PIC_INTRA_DEFAULT		GENMASK(13, 12)
++#define  VENC_PIC_SPEED			GENMASK(23, 20)
++#define  VENC_PIC_DEFAULT		0x03028400
++#define VENC_DISP_NUM			0x0014
++#define VENC_CODE_NUM			0x0018
++#define VENC_LAST_I_NUM			0x001c
++#define VENC_LTR			0x0020
++#define  VENC_LTR_NONE			0xff
++#define VENC_SIZE_MB			0x0024
++#define  VENC_SIZE_MB_WIDTH		GENMASK(11, 0)
++#define  VENC_SIZE_HEIGHT16		GENMASK(31, 16)	/* rows of blocks */
++#define VENC_SRC			0x0028
++#define  VENC_SRC_PAD_BOTTOM		GENMASK(4, 0)
++#define  VENC_SRC_PAD_RIGHT		GENMASK(9, 5)
++#define  VENC_SRC_STRIDE_Y		GENMASK(19, 11)	/* 16 bytes */
++#define  VENC_SRC_STRIDE_C		GENMASK(28, 20)	/* 16 bytes */
++#define  VENC_SRC_FORMAT		GENMASK(31, 29)	/* 0: NV12 */
++#define VENC_NUM_MB			0x002c
++#define VENC_STREAM			0x0030
++#define  VENC_STREAM_T8X8		BIT(21)
++#define  VENC_STREAM_LEVEL		GENMASK(27, 22)
++#define  VENC_STREAM_PROFILE		GENMASK(30, 29)
++#define   VENC_STREAM_PROFILE_BASELINE	0
++#define   VENC_STREAM_PROFILE_MAIN	1
++#define   VENC_STREAM_PROFILE_HIGH	2
++#define  VENC_STREAM_CABAC		BIT(31)
++#define VENC_RC_BITRATE			0x0048
++#define VENC_RC_FPS			0x004c
++#define  VENC_RC_FPS_DEFAULT		(30 << 16)
++#define VENC_RC_LIMITS			0x0050
++#define  VENC_RC_LIMITS_DEFAULT		0x03003300
++#define VENC_CFG_54			0x0054
++#define  VENC_CFG_54_DEFAULT		0x808
++#define VENC_START			0x0058
++#define VENC_IRQ_STATUS			0x005c
++#define VENC_IRQ_ACK			0x0060
++#define  VENC_IRQ_SPS			BIT(0)
++#define  VENC_IRQ_PPS			BIT(1)
++#define  VENC_IRQ_FRAME			BIT(2)
++#define  VENC_IRQ_BS_FULL		BIT(3)
++#define  VENC_IRQ_PAUSE			BIT(4)
++#define  VENC_IRQ_SWITCH		BIT(5)
++#define VENC_BS_ADDR			0x0064	/* all addresses: >> 4 */
++#define VENC_BS_SIZE			0x0068	/* >> 7 */
++#define VENC_SRC_Y_ADDR			0x006c
++#define VENC_SRC_C_ADDR			0x0070
++#define VENC_REF_Y_ADDR			0x0074
++#define VENC_REF_C_ADDR			0x0078
++#define VENC_REC_Y_ADDR			0x007c
++#define VENC_REC_C_ADDR			0x0080
++#define VENC_MV_LOAD_ADDR		0x0084
++#define VENC_MV_STORE_ADDR		0x0088
++#define VENC_RCPU_CODE_ADDR		0x008c
++#define VENC_RCPU_INFO_ADDR		0x0090
++#define VENC_SRC_V_ADDR			0x0094
++#define VENC_BS_BYTES			0x0098
++#define VENC_IRQ_ENABLE			0x00a4	/* bits as in the status */
++#define VENC_RESET_N			0x00a8
++#define VENC_ENABLE			0x00ec
++#define VENC_CFG_124			0x0124
++#define VENC_CFG_128			0x0128
++#define VENC_CFG_12C			0x012c
++#define  VENC_CFG_12C_DEFAULT		0x200
++#define VENC_CFG_130			0x0130
++#define  VENC_CFG_130_DEFAULT		0xf
++#define VENC_CFG_16C			0x016c
++#define VENC_REF_COMPRESS		0x01c0
++#define  VENC_REF_COMPRESS_ON		0x11
++#define VENC_REF_STRIDE			0x01c4
++#define  VENC_REF_STRIDE_LOW		GENMASK(15, 0)
++#define  VENC_REF_STRIDE_ALL		GENMASK(31, 16)
++#define VENC_CFG_1030			0x1030
++#define VENC_CFG_11C8			0x11c8
++#define  VENC_CFG_11C8_DEFAULT		6
++#define VENC_CFG_1204			0x1204
++#define VENC_CFG_1268			0x1268
++
++#endif
+diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789.h b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789.h
+new file mode 100644
+index 000000000..162b0d80e
+--- /dev/null
++++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * MediaTek MT6789 video encoder, H.264 register programming.
++ *
++ * Nothing in here touches the hardware or V4L2: the functions turn stream and
++ * frame parameters into a list of register writes.
++ */
++
++#ifndef _MTK_VENC_MT6789_H_
++#define _MTK_VENC_MT6789_H_
++
++#include <linux/types.h>
++
++#define MTK_VENC_MIN_SIZE		128
++#define MTK_VENC_MAX_SIZE		2560
++#define MTK_VENC_MAX_MBS		9600	/* 1920x1280, 2000x1200 */
++#define MTK_VENC_BS_ALIGN		128
++#define MTK_VENC_HDR_MAX		128
++#define MTK_VENC_MAX_GOP		1000	/* the hardware takes 1023 */
++#define MTK_VENC_MAX_REGS		64
++#define MTK_VENC_DUMMY_SIZE		0xa000
++
++struct mtk_venc_reg {
++	u16 off;
++	u32 val;
++};
++
++enum mtk_venc_profile {
++	MTK_VENC_BASELINE,
++	MTK_VENC_CONSTRAINED_BASELINE,
++	MTK_VENC_MAIN,
++	MTK_VENC_HIGH,
++};
++
++struct mtk_venc_params {
++	u32 width;		/* visible size */
++	u32 height;
++	u32 stride;		/* of the source, a multiple of 16 */
++	enum mtk_venc_profile profile;
++	u8 level_idc;
++	bool cabac;
++	bool t8x8;
++	u32 fps_num;
++	u32 fps_den;
++	u32 gop;		/* distance of IDR pictures */
++	/* ISO/IEC 23091-4 code points, 0 leaves them out */
++	u8 primaries;
++	u8 transfer;
++	u8 matrix;
++	bool full_range;
++};
++
++struct mtk_venc_work_sizes {
++	size_t rec_y;
++	size_t rec_c;
++	size_t mv;
++};
++
++/* 32-bit bus addresses, SMI LARB7 adds bit 32 */
++struct mtk_venc_frame {
++	bool idr;
++	bool idr_pic_id;	/* differs between consecutive IDR pictures */
++	bool mv_valid;		/* the reference is a P picture */
++	u32 num;		/* pictures since the last IDR */
++	u8 qp;
++	u32 src_y;
++	u32 src_c;
++	u32 bs;
++	u32 bs_size;
++	u32 ref_y;
++	u32 ref_c;
++	u32 rec_y;
++	u32 rec_c;
++	u32 mv_load;
++	u32 mv_store;
++	u32 dummy;
++};
++
++struct mtk_venc_rc {
++	u32 bitrate;
++	u32 fps_num;
++	u32 fps_den;
++	u8 min_qp;
++	u8 max_qp;
++	/* state */
++	bool started;
++	u32 frame_bits;		/* average budget of a picture */
++	s64 debt;		/* bits spent above the budget */
++	u8 qp_p;
++	u8 qp_i;
++	u32 bits_p;		/* smoothed size of P pictures at qp_p */
++	u32 bits_i;		/* size of the last IDR picture at qp_i */
++};
++
++void mtk_venc_h264_work_sizes(const struct mtk_venc_params *p,
++			      struct mtk_venc_work_sizes *sizes);
++unsigned int mtk_venc_h264_regs(const struct mtk_venc_params *p,
++				const struct mtk_venc_frame *f,
++				struct mtk_venc_reg *regs);
++unsigned int mtk_venc_h264_headers(const struct mtk_venc_params *p, u8 *buf);
++u8 mtk_venc_h264_min_level(const struct mtk_venc_params *p);
++
++void mtk_venc_rc_init(struct mtk_venc_rc *rc, u32 pixels);
++void mtk_venc_rc_set(struct mtk_venc_rc *rc, u32 bitrate, u32 fps_num,
++		     u32 fps_den);
++u8 mtk_venc_rc_qp(struct mtk_venc_rc *rc, bool idr);
++void mtk_venc_rc_update(struct mtk_venc_rc *rc, bool idr, u32 bytes);
++
++#endif

@@ -13,10 +13,10 @@ Claude Code (Anthropic) wrote the code and this text.
  1 file changed, 4 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index f057eda8e..adaf65998 100644
+index f8c516d17..45c64ffb4 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -1582,3 +1582,7 @@ consys@18002000 {
+@@ -1782,3 +1782,7 @@ consys@18002000 {
  		emi-size = <0x500000>;
  	};
  };

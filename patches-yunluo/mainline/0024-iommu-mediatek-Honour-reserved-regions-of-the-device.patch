@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:32 +0100
-Subject: [PATCH 024/193] iommu/mediatek: Honour reserved regions of the
+Subject: [PATCH 024/196] iommu/mediatek: Honour reserved regions of the
  devicetree
 
 A bootloader can leave the display controller scanning out a framebuffer.

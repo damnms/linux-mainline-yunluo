@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 16:44:31 +0100
-Subject: [PATCH 026/193] drm/mediatek: Do not finish a page flip that came too
+Subject: [PATCH 026/196] drm/mediatek: Do not finish a page flip that came too
  late
 
 Without shadow registers and CMDQ, the interrupt at the end of a frame

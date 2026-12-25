@@ -18,10 +18,10 @@ Claude Code (Anthropic) wrote the code and this text.
  3 files changed, 344 insertions(+), 4 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index 4807e6a3e..4a631fb8a 100644
+index d2acf681e..2f63795fe 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -1469,3 +1469,21 @@ reboot-mode {
+@@ -1669,3 +1669,21 @@ reboot-mode {
  		mode-bootloader = <3>;
  	};
  };
@@ -191,7 +191,7 @@ index 13be4e3a2..e862ca8b5 100644
  
  static const struct of_device_id l83_of_match[] = {
 diff --git a/drivers/video/backlight/ktz8866.c b/drivers/video/backlight/ktz8866.c
-index e18994cfc..86027c9d1 100644
+index 7422abc1a..cb96b6613 100644
 --- a/drivers/video/backlight/ktz8866.c
 +++ b/drivers/video/backlight/ktz8866.c
 @@ -10,9 +10,12 @@
@@ -204,12 +204,12 @@ index e18994cfc..86027c9d1 100644
  #include <linux/regmap.h>
 +#include <linux/regulator/driver.h>
 +#include <linux/regulator/of_regulator.h>
+ #include <linux/thermal.h>
  
  #define DEFAULT_BRIGHTNESS 1500
- #define MAX_BRIGHTNESS 2047
-@@ -44,21 +47,64 @@
- #define LCD_BIAS_EN 0x9F
- #define PWM_HYST 0x5
+@@ -48,23 +51,66 @@
+ /* The cooling state is the share of the brightness taken away, in percent */
+ #define MAX_COOLING_STATE 90
  
 +/* LCD_BIAS_CFG1, bias switched by register, not by the ENP and ENN pins */
 +#define BIAS_OFF	0x18
@@ -245,6 +245,8 @@ index e18994cfc..86027c9d1 100644
 +	struct backlight_device *backlight;
  	bool led_on;
  	struct gpio_desc *enable_gpio;
+ 	u32 *levels;			/* chip value for each brightness */
+ 	unsigned long cooling_state;
 +	struct gpio_descs *bias_gpios;	/* ENP, ENN */
 +	struct mutex lock;		/* chip power against register access */
 +	bool hwen_low;
@@ -273,7 +275,7 @@ index e18994cfc..86027c9d1 100644
  	case BL_CFG2:
  	case BL_BRT_LSB:
  	case BL_BRT_MSB:
-@@ -95,6 +141,17 @@ static int ktz8866_backlight_update_status(struct backlight_device *backlight_de
+@@ -101,6 +147,17 @@ static int ktz8866_backlight_update_status(struct backlight_device *backlight_de
  	struct ktz8866 *ktz = bl_get_data(backlight_dev);
  	unsigned int brightness = backlight_get_brightness(backlight_dev);
  
@@ -291,9 +293,9 @@ index e18994cfc..86027c9d1 100644
  	if (!ktz->led_on && brightness > 0) {
  		ktz8866_update_bits(ktz, BL_EN, BL_EN_BIT, BL_EN_BIT);
  		ktz->led_on = true;
-@@ -115,6 +172,177 @@ static const struct backlight_ops ktz8866_backlight_ops = {
- 	.update_status = ktz8866_backlight_update_status,
- };
+@@ -172,6 +229,177 @@ static int ktz8866_cooling_register(struct backlight_device *backlight_dev, stru
+ 	return PTR_ERR_OR_ZERO(cdev);
+ }
  
 +/* Never switch the outputs on with other voltages than the ones for this panel. */
 +static int ktz8866_bias_check(struct ktz8866 *ktz)
@@ -469,7 +471,7 @@ index e18994cfc..86027c9d1 100644
  static void ktz8866_init(struct ktz8866 *ktz)
  {
  	unsigned int val = 0, en = 0;
-@@ -164,6 +392,10 @@ static int ktz8866_probe(struct i2c_client *client)
+@@ -253,6 +481,10 @@ static int ktz8866_probe(struct i2c_client *client)
  		return -ENOMEM;
  
  	ktz->client = client;
@@ -480,13 +482,17 @@ index e18994cfc..86027c9d1 100644
  	ktz->regmap = devm_regmap_init_i2c(client, &ktz8866_regmap_config);
  	if (IS_ERR(ktz->regmap))
  		return dev_err_probe(&client->dev, PTR_ERR(ktz->regmap), "failed to init regmap\n");
-@@ -201,15 +433,17 @@ static int ktz8866_probe(struct i2c_client *client)
+@@ -295,19 +527,21 @@ static int ktz8866_probe(struct i2c_client *client)
  
  	ktz8866_init(ktz);
  
 -	i2c_set_clientdata(client, backlight_dev);
 +	ktz->backlight = backlight_dev;
  	backlight_update_status(backlight_dev);
+ 
+ 	ret = ktz8866_cooling_register(backlight_dev, &client->dev);
+ 	if (ret)
+ 		return dev_err_probe(&client->dev, ret, "failed to register cooling device\n");
  
 -	return 0;
 +	return ktz8866_bias_register(ktz);

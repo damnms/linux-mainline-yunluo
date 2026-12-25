@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:41:06 +0100
+Subject: [PATCH 126/196] drm/panel: Let a follower keep the panel powered
+
+Some touch controllers sit in the display driver chip and lose their power
+together with the panel. If such a controller shall wake the system by
+touch, the panel driver must leave the supplies on and the reset released
+while the picture is off. The panel driver cannot know that, only the
+driver of the touch controller does.
+
+Add a flag to the panel follower for it. The follower sets it before the
+panel is unprepared, the panel driver looks at its followers in unprepare,
+where the core holds the lock of the list.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
+Redmi Pad (MT8781) together with the next patch.
+---
+ include/drm/drm_panel.h | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
+index 58113ea7d..ac3139371 100644
+--- a/include/drm/drm_panel.h
++++ b/include/drm/drm_panel.h
+@@ -201,6 +201,16 @@ struct drm_panel_follower {
+ 	 * The panel we're dependent on; set by drm_panel_add_follower().
+ 	 */
+ 	struct drm_panel *panel;
++
++	/**
++	 * @keep_power
++	 *
++	 * The follower still works while the panel is off, for example to wake
++	 * the system by touch. The panel driver must then leave the supplies on
++	 * and the reset released in its unprepare callback. Set by the follower
++	 * in panel_disabling or panel_unpreparing.
++	 */
++	bool keep_power;
+ };
+ 
+ /**

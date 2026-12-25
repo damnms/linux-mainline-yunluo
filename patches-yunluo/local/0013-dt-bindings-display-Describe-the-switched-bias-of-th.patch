@@ -29,10 +29,10 @@ index 7f9b5741c..4bb81e57d 100644
    port: true
  
 diff --git a/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml b/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml
-index c914e1276..77c420b65 100644
+index 59365505a..af9d43a6f 100644
 --- a/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml
 +++ b/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml
-@@ -55,6 +55,15 @@ properties:
+@@ -61,6 +61,15 @@ properties:
      description: Set if we want to output bias power supply for LCD.
      type: boolean
  

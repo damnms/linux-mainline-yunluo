@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:30 +0100
-Subject: [PATCH 015/193] drm/panfrost: Resume at the rate devfreq chose last
+Subject: [PATCH 015/196] drm/panfrost: Resume at the rate devfreq chose last
 
 The system resume sets the fastest operating point, whatever devfreq had
 chosen before. That ignores the limits of devfreq, thermal ones included,

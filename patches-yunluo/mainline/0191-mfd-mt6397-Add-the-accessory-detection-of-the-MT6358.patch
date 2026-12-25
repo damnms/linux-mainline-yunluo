@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:34:15 +0100
+Subject: [PATCH 191/196] mfd: mt6397: Add the accessory detection of the
+ MT6358
+
+Create the device for the accessory detection, with its interrupt. It
+comes before the codec, because the sound card, which waits for the
+codec, looks for both.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad.
+---
+ drivers/mfd/mt6397-core.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/mfd/mt6397-core.c b/drivers/mfd/mt6397-core.c
+index 16dbcc783..61bf1a009 100644
+--- a/drivers/mfd/mt6397-core.c
++++ b/drivers/mfd/mt6397-core.c
+@@ -77,6 +77,10 @@ static const struct resource mt6358_keys_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(MT6358_IRQ_HOMEKEY_R, "homekey_r"),
+ };
+ 
++static const struct resource mt6358_accdet_resources[] = {
++	DEFINE_RES_IRQ(MT6358_IRQ_ACCDET),
++};
++
+ static const struct resource mt6359_keys_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_PWRKEY, "powerkey"),
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_HOMEKEY, "homekey"),
+@@ -221,6 +225,12 @@ static const struct mfd_cell mt6358_devs[] = {
+ 		.num_resources = ARRAY_SIZE(mt6358_rtc_resources),
+ 		.resources = mt6358_rtc_resources,
+ 		.of_compatible = "mediatek,mt6358-rtc",
++	}, {
++		/* The sound card looks for it, so it comes before the codec */
++		.name = "mt6358-accdet",
++		.num_resources = ARRAY_SIZE(mt6358_accdet_resources),
++		.resources = mt6358_accdet_resources,
++		.of_compatible = "mediatek,mt6358-accdet",
+ 	}, {
+ 		.name = "mt6358-sound",
+ 		.of_compatible = "mediatek,mt6358-sound"

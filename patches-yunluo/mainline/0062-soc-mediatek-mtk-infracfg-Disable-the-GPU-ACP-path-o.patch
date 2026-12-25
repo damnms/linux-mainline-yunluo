@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:39 +0100
+Subject: [PATCH 062/196] soc: mediatek: mtk-infracfg: Disable the GPU ACP path
+ on MT6789
+
+MT6789 has the control bit of MT8192 that routes GPU accesses through the
+ACP port of the CPU cluster. Clear that route as on MT8192; the vendor
+kernel does it as well.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781) with panfrost.
+---
+ drivers/soc/mediatek/mtk-infracfg.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/soc/mediatek/mtk-infracfg.c b/drivers/soc/mediatek/mtk-infracfg.c
+index 2acf19676..e096c60f9 100644
+--- a/drivers/soc/mediatek/mtk-infracfg.c
++++ b/drivers/soc/mediatek/mtk-infracfg.c
+@@ -88,6 +88,13 @@ static int __init mtk_infracfg_init(void)
+ 	if (!IS_ERR(infracfg))
+ 		regmap_set_bits(infracfg, MT8192_INFRA_CTRL,
+ 				MT8192_INFRA_CTRL_DISABLE_MFG2ACP);
++
++	/* MT6789 has the same control bit; the vendor kernel sets it too. */
++	infracfg = syscon_regmap_lookup_by_compatible("mediatek,mt6789-infracfg_ao");
++	if (!IS_ERR(infracfg))
++		regmap_set_bits(infracfg, MT8192_INFRA_CTRL,
++				MT8192_INFRA_CTRL_DISABLE_MFG2ACP);
++
+ 	return 0;
+ }
+ postcore_initcall(mtk_infracfg_init);

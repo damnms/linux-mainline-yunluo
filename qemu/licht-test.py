@@ -3,7 +3,7 @@
 """licht-test.py: faehrt `licht` in QEMU mit simuliertem ktz8866 (bau/pruefung/i2c-ktz8866-test.c).
 Der simulierte Chip startet mit den Android-Werten und Licht an (Helligkeit 1724) und protokolliert
 jeden Schreibzugriff. Erfolg: Stufe 1 schreibt nichts, der Treiber schreibt nur 0x08, 0x04 und 0x05,
-das Licht geht beim Laden nicht aus, 1901 wird abgelehnt, Bias und Vollstrom bleiben unberuehrt."""
+das Licht geht beim Laden nicht aus, Xiaomis Tabelle gilt, 2048 wird abgelehnt, Bias und Vollstrom bleiben unberuehrt."""
 import os, re, subprocess, sys, time
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 log_datei = '../logs/qemu-licht.log'
@@ -14,8 +14,8 @@ BL = '/sys/class/backlight/ktz8866-backlight'
 schritte = [
     ['60', 'export TESTLAUF=1', 'dmesg -n 1', 'licht 1', 'echo "SCHREIBZUGRIFFE_STUFE1 $(dmesg | grep -c ktz-test:)"'],
     ['60', 'licht'],
-    ['30', 'licht setze 1900'],
-    ['30', 'licht setze 1901', f'echo 1901 > {BL}/brightness; echo "DIREKT1901 rc=$? wert=$(cat {BL}/brightness)"'],
+    ['30', 'licht setze 100', 'licht setze 2047'],
+    ['30', 'licht setze 2048', f'echo 2048 > {BL}/brightness; echo "DIREKT2048 rc=$? wert=$(cat {BL}/brightness)"'],
     ['30', 'licht aus', 'licht setze 1100', 'rmmod ktz8866', 'licht zeige'],
     ['30', 'dmesg | grep -E "ktz-test|ktz8866|licht:|i2c|regulator"'],
 ]
@@ -36,13 +36,14 @@ pruef = {
     'Stufe 1 schreibt nichts': 'SCHREIBZUGRIFFE_STUFE1 0' in log,
     'nur 0x08, 0x04, 0x05 geschrieben': bool(schreib) and {r for r, w in schreib} <= {'04', '05', '08'},
     'Licht bleibt beim Laden an (erstes 0x08 = 0x4f)': erste08 == '4f',
-    'Startwert 1100 (0x04=0x04, 0x05=0x89)': ('04', '04') in schreib and ('05', '89') in schreib,
-    '1900 gesetzt (0x05=0xed)': ('05', 'ed') in schreib,
-    '1901 von licht abgelehnt': 'ABBRUCH: hoechstens 1900' in log,
-    '1901 vom Treiber abgelehnt': re.search(r'DIREKT1901 rc=[1-9]\d* wert=1900', log) is not None,
+    'Startwert 1023 (0x04=0x01, 0x05=0xe1)': ('04', '01') in schreib and ('05', 'e1') in schreib,
+    '100 gesetzt (0x04=0x00, 0x05=0x85)': ('04', '00') in schreib and ('05', '85') in schreib,
+    '2047 gesetzt (0x04=0x07, 0x05=0xff)': ('04', '07') in schreib and ('05', 'ff') in schreib,
+    '2048 von licht abgelehnt': 'ABBRUCH: hoechstens 2047' in log,
+    '2048 vom Treiber abgelehnt': re.search(r'DIREKT2048 rc=[1-9]\d* wert=2047', log) is not None,
     'aus loescht Bit 6 (0x08=0x0f)': ('08', '0f') in schreib,
     'Bias und Vollstrom unveraendert': re.search(r'0x0c=0x26 0x0d=0x20 0x0e=0x20.*0x15=0xac', log.split('licht zeige')[-1]) is not None,
-    'Treiber geladen': 'licht: Treiber geladen: Helligkeit 1100 von 1900' in log,
+    'Treiber geladen': 'licht: Treiber geladen: Helligkeit 1023 von 2047' in log,
 }
 for k, v in pruef.items(): print(('ok    ' if v else 'FEHLT ') + k)
 gut &= all(pruef.values())

@@ -4,7 +4,7 @@
 #   1 I2C-Bus laden, Register 0x01-0x15 nur lesen (Zustand vom Bootloader)
 #   2 dazu MIPI-TX und DSI nur lesen (/dev/mem), Vorlage fuer den DSI-Treiber
 #   3 Treiber laden (Vorgabe): schreibt nur 0x08, 0x04, 0x05
-# licht setze N: Helligkeit 0-1900 (die DTS begrenzt den Treiber auf 1900)
+# licht setze N: Helligkeit 0-2047, der Treiber rechnet sie mit Xiaomis Tabelle um
 # licht aus:     Helligkeit 0, Licht aus, Panel laeuft weiter
 # licht dauer S: Licht geht nach S Sekunden von selbst aus (Vorgabe 300, 0 nie)
 # licht start:   vom Startskript: Stufe 1 und 3

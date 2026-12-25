@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:49 +0100
+Subject: [PATCH 120/196] drm/mediatek: ovl: Reset OVL after stopping the
+ bootloader scanout
+
+The probe stops the scanout of the bootloader at a random point of the
+frame and then gates the clock. With memory requests still in flight their
+answers get lost, OVL hangs in its own reset and never finishes a frame
+again. The screen stayed black in some boots.
+
+Wait until the requests are done, and reset the block while its clock still
+runs.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781) with 60 reboots.
+---
+ drivers/gpu/drm/mediatek/mtk_disp_ovl.c | 28 +++++++++++++++++++++++--
+ 1 file changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index 2b3711e79..751193b4b 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -9,10 +9,12 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/component.h>
++#include <linux/iopoll.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/reset.h>
+ #include <linux/soc/mediatek/mtk-cmdq.h>
+ 
+ #include "mtk_crtc.h"
+@@ -52,6 +54,8 @@
+ #define OVL_RDMA_FIFO_CTRL_MT6789		0x01200000
+ #define DISP_REG_OVL_RDMA_BURST_CON1		0x01f4
+ #define OVL_RDMA_BURST16_EN				BIT(28)
++#define DISP_REG_OVL_GREQ_LAYER_CNT		0x0234
++#define DISP_REG_OVL_FLOW_CTRL_DBG		0x0240
+ #define DISP_REG_OVL_GDRDY_PRD			0x0208
+ #define DISP_REG_OVL_ADDR_MT2701		0x0040
+ #define DISP_REG_OVL_CLRFMT_EXT			0x02d0
+@@ -662,8 +666,10 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct mtk_disp_ovl *priv;
++	struct reset_control *rst;
+ 	int irq;
+ 	int ret;
++	u32 val;
+ 
+ 	priv = devm_kzalloc_obj(dev, *priv);
+ 	if (!priv)
+@@ -682,6 +688,11 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
+ 	if (IS_ERR(priv->regs))
+ 		return dev_err_probe(dev, PTR_ERR(priv->regs),
+ 				     "failed to ioremap ovl\n");
++
++	rst = devm_reset_control_get_optional_exclusive(dev, NULL);
++	if (IS_ERR(rst))
++		return dev_err_probe(dev, PTR_ERR(rst), "failed to get ovl reset\n");
++
+ #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+ 	ret = cmdq_dev_get_client_reg(dev, &priv->cmdq_reg, 0);
+ 	if (ret)
+@@ -695,14 +706,27 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
+ 	 * Halt active bootloader splash scanout as soon as OVL probes
+ 	 * so physical-address reads do not keep faulting in disp_iommu
+ 	 * while waiting for mediatek-drm component bind and DSI VDO stop.
++	 *
++	 * This hits the frame at a random point. Gating the clock with memory
++	 * requests still in flight loses the answers: OVL then hangs in its
++	 * own reset and never finishes a frame again. Wait for the requests
++	 * and reset the block while the clock still runs.
+ 	 */
+ 	if (priv->data->bypass_shadow && !clk_prepare_enable(priv->clk)) {
+ 		if (readl_relaxed(priv->regs + DISP_REG_OVL_EN) & 0x1) {
+ 			writel_relaxed(0x0, priv->regs + DISP_REG_OVL_SRC_CON);
+ 			writel_relaxed(0x0, priv->regs + DISP_REG_OVL_INTEN);
+ 			writel_relaxed(0x0, priv->regs + DISP_REG_OVL_INTSTA);
+-			writel_relaxed(DISP_OVL_BYPASS_SHADOW,
+-				       priv->regs + DISP_REG_OVL_EN);
++			writel(DISP_OVL_BYPASS_SHADOW, priv->regs + DISP_REG_OVL_EN);
++
++			ret = readl_poll_timeout(priv->regs + DISP_REG_OVL_GREQ_LAYER_CNT,
++						 val, !val, 10, 20000);
++			if (ret)
++				dev_warn(dev, "requests of the bootloader pending: greq=0x%x flow=0x%08x\n",
++					 val, readl(priv->regs + DISP_REG_OVL_FLOW_CTRL_DBG));
++			ret = reset_control_reset(rst);
++			if (ret)
++				dev_warn(dev, "failed to reset ovl: %d\n", ret);
+ 		}
+ 		clk_disable_unprepare(priv->clk);
+ 	}

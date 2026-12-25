@@ -1,0 +1,676 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:57 +0100
+Subject: [PATCH 155/196] iio: accel: Add driver for Bosch BMA4xx
+
+Add a driver for the BMA422 and a variant with the chip ID 0x10 on SPI: raw
+values, output data rate, range, and a buffer triggered by the data ready
+interrupt. The feature engine needs a configuration blob and stays off.
+
+There is no public datasheet for the variant. It has the register map of
+the BMA422 and returns 16 bit samples.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781), which has the variant. The BMA422 itself is
+untested.
+---
+ drivers/iio/accel/Kconfig  |  13 +
+ drivers/iio/accel/Makefile |   1 +
+ drivers/iio/accel/bma4xx.c | 612 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 626 insertions(+)
+ create mode 100644 drivers/iio/accel/bma4xx.c
+
+diff --git a/drivers/iio/accel/Kconfig b/drivers/iio/accel/Kconfig
+index c6fce69ac..92233c510 100644
+--- a/drivers/iio/accel/Kconfig
++++ b/drivers/iio/accel/Kconfig
+@@ -276,6 +276,19 @@ config BMA400_SPI
+ 	select REGMAP_SPI
+ 	depends on BMA400
+ 
++config BMA4XX
++	tristate "Bosch BMA4xx 3-Axis Accelerometer Driver"
++	depends on SPI
++	select REGMAP
++	select IIO_BUFFER
++	select IIO_TRIGGERED_BUFFER
++	help
++	  Say Y here if you want to build a driver for the Bosch BMA422
++	  triaxial acceleration sensor and its variants on an SPI bus.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called bma4xx.
++
+ config BMC150_ACCEL
+ 	tristate "Bosch BMC150 Accelerometer Driver"
+ 	select IIO_BUFFER
+diff --git a/drivers/iio/accel/Makefile b/drivers/iio/accel/Makefile
+index fa440a859..fbbcb3f91 100644
+--- a/drivers/iio/accel/Makefile
++++ b/drivers/iio/accel/Makefile
+@@ -31,6 +31,7 @@ obj-$(CONFIG_BMA220_SPI) += bma220_spi.o
+ obj-$(CONFIG_BMA400) += bma400_core.o
+ obj-$(CONFIG_BMA400_I2C) += bma400_i2c.o
+ obj-$(CONFIG_BMA400_SPI) += bma400_spi.o
++obj-$(CONFIG_BMA4XX) += bma4xx.o
+ obj-$(CONFIG_BMC150_ACCEL) += bmc150-accel-core.o
+ obj-$(CONFIG_BMC150_ACCEL_I2C) += bmc150-accel-i2c.o
+ obj-$(CONFIG_BMC150_ACCEL_SPI) += bmc150-accel-spi.o
+diff --git a/drivers/iio/accel/bma4xx.c b/drivers/iio/accel/bma4xx.c
+new file mode 100644
+index 000000000..0786cb228
+--- /dev/null
++++ b/drivers/iio/accel/bma4xx.c
+@@ -0,0 +1,612 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Bosch BMA4xx 3-axis accelerometer, SPI interface
++ *
++ * Covers the plain accelerometer: raw values, output data rate, range and a
++ * buffer triggered by the data-ready interrupt on INT1. The feature engine
++ * (any motion, step counter, ...) needs a configuration blob and stays off.
++ *
++ * There is no public datasheet for the variant with chip ID 0x10. It has the
++ * register map of the BMA422 and returns 16-bit samples.
++ */
++
++#include <linux/array_size.h>
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/spi/spi.h>
++#include <linux/units.h>
++
++#include <linux/iio/buffer.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/trigger.h>
++#include <linux/iio/trigger_consumer.h>
++#include <linux/iio/triggered_buffer.h>
++
++#define BMA4XX_REG_CHIP_ID		0x00
++#define BMA4XX_REG_DATA_X		0x12
++#define BMA4XX_REG_TEMPERATURE		0x22
++#define BMA4XX_REG_ACC_CONF		0x40
++#define   BMA4XX_ACC_CONF_ODR		GENMASK(3, 0)
++#define   BMA4XX_ACC_CONF_BWP		GENMASK(6, 4)
++#define     BMA4XX_BWP_NORM_AVG4	2
++#define   BMA4XX_ACC_CONF_PERF_MODE	BIT(7)
++#define BMA4XX_REG_ACC_RANGE		0x41
++#define BMA4XX_REG_INT1_IO_CTRL		0x53
++#define   BMA4XX_INT_LVL_HIGH		BIT(1)
++#define   BMA4XX_INT_OUTPUT_EN		BIT(3)
++#define BMA4XX_REG_INT_MAP_DATA		0x58
++#define   BMA4XX_INT1_DRDY		BIT(2)
++#define BMA4XX_REG_PWR_CONF		0x7c
++#define   BMA4XX_ADV_POWER_SAVE		BIT(0)
++#define BMA4XX_REG_PWR_CTRL		0x7d
++#define   BMA4XX_ACC_EN			BIT(2)
++#define BMA4XX_REG_CMD			0x7e
++#define   BMA4XX_CMD_SOFTRESET		0xb6
++
++/* Bit 1 tells the two variants apart, the vendor firmware takes both */
++#define BMA4XX_CHIP_ID			0x10
++#define BMA4XX_CHIP_ID_BMA422		0x12
++
++/* Registers may only be written 450 us after advanced power save ended */
++#define BMA4XX_WAKE_US			450
++#define BMA4XX_AUTOSUSPEND_MS		1000
++
++enum bma4xx_scan {
++	BMA4XX_SCAN_X,
++	BMA4XX_SCAN_Y,
++	BMA4XX_SCAN_Z,
++	BMA4XX_SCAN_TS,
++};
++
++struct bma4xx_data {
++	struct regmap *regmap;
++	struct iio_trigger *trig;
++	struct iio_mount_matrix orientation;
++	/* Serialises changes of rate and range */
++	struct mutex lock;
++	unsigned int odr;
++	unsigned int range;
++	IIO_DECLARE_DMA_BUFFER_WITH_TS(__le16, scan, 3);
++};
++
++/* Index + 5 is the register value. Below 12.5 Hz there is no filter. */
++#define BMA4XX_ODR_BASE			5
++static const int bma4xx_odr[][2] = {
++	{ 12, 500000 }, { 25, 0 }, { 50, 0 }, { 100, 0 }, { 200, 0 },
++	{ 400, 0 }, { 800, 0 }, { 1600, 0 },
++};
++
++/* Standard gravity * 2 g ... 16 g / 2^15, the index is the register value */
++static const int bma4xx_scale[][2] = {
++	{ 0, 598550 }, { 0, 1197101 }, { 0, 2394202 }, { 0, 4788403 },
++};
++
++static int bma4xx_spi_write(void *context, const void *data, size_t count)
++{
++	return spi_write(context, data, count);
++}
++
++static int bma4xx_spi_read(void *context, const void *reg, size_t reg_size,
++			   void *val, size_t val_size)
++{
++	/* A dummy byte follows the address */
++	u8 addr[2] = { *(const u8 *)reg | BIT(7), 0 };
++
++	return spi_write_then_read(context, addr, sizeof(addr), val, val_size);
++}
++
++static const struct regmap_bus bma4xx_regmap_bus = {
++	.write = bma4xx_spi_write,
++	.read = bma4xx_spi_read,
++};
++
++static const struct regmap_config bma4xx_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = BMA4XX_REG_CMD,
++};
++
++static const struct iio_mount_matrix *
++bma4xx_get_mount_matrix(const struct iio_dev *indio_dev,
++			const struct iio_chan_spec *chan)
++{
++	struct bma4xx_data *data = iio_priv(indio_dev);
++
++	return &data->orientation;
++}
++
++static const struct iio_chan_spec_ext_info bma4xx_ext_info[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_DIR, bma4xx_get_mount_matrix),
++	{ }
++};
++
++#define BMA4XX_ACCEL(_axis) {						\
++	.type = IIO_ACCEL,						\
++	.modified = 1,							\
++	.channel2 = IIO_MOD_##_axis,					\
++	.address = BMA4XX_REG_DATA_X + 2 * BMA4XX_SCAN_##_axis,		\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),			\
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |		\
++				    BIT(IIO_CHAN_INFO_SAMP_FREQ),	\
++	.info_mask_shared_by_type_available =				\
++				    BIT(IIO_CHAN_INFO_SCALE) |		\
++				    BIT(IIO_CHAN_INFO_SAMP_FREQ),	\
++	.scan_index = BMA4XX_SCAN_##_axis,				\
++	.scan_type = {							\
++		.sign = 's',						\
++		.realbits = 16,						\
++		.storagebits = 16,					\
++		.endianness = IIO_LE,					\
++	},								\
++	.ext_info = bma4xx_ext_info,					\
++}
++
++static const struct iio_chan_spec bma4xx_channels[] = {
++	BMA4XX_ACCEL(X),
++	BMA4XX_ACCEL(Y),
++	BMA4XX_ACCEL(Z),
++	{
++		.type = IIO_TEMP,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_SCALE) |
++				      BIT(IIO_CHAN_INFO_OFFSET),
++		.scan_index = -1,
++	},
++	IIO_CHAN_SOFT_TIMESTAMP(BMA4XX_SCAN_TS),
++};
++
++static const unsigned long bma4xx_scan_masks[] = {
++	BIT(BMA4XX_SCAN_X) | BIT(BMA4XX_SCAN_Y) | BIT(BMA4XX_SCAN_Z),
++	0
++};
++
++static int bma4xx_read_raw_value(struct bma4xx_data *data,
++				 const struct iio_chan_spec *chan, int *val)
++{
++	struct device *dev = regmap_get_device(data->regmap);
++	unsigned int reg;
++	__le16 raw;
++	int ret;
++
++	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev, pm);
++	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
++	if (ret)
++		return ret;
++
++	if (chan->type == IIO_TEMP) {
++		ret = regmap_read(data->regmap, BMA4XX_REG_TEMPERATURE, &reg);
++		if (ret)
++			return ret;
++		*val = (s8)reg;
++		return IIO_VAL_INT;
++	}
++
++	ret = regmap_bulk_read(data->regmap, chan->address, &raw, sizeof(raw));
++	if (ret)
++		return ret;
++	*val = (s16)le16_to_cpu(raw);
++	return IIO_VAL_INT;
++}
++
++static int bma4xx_read_raw(struct iio_dev *indio_dev,
++			   struct iio_chan_spec const *chan,
++			   int *val, int *val2, long mask)
++{
++	struct bma4xx_data *data = iio_priv(indio_dev);
++	int ret;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		if (!iio_device_claim_direct(indio_dev))
++			return -EBUSY;
++		ret = bma4xx_read_raw_value(data, chan, val);
++		iio_device_release_direct(indio_dev);
++		return ret;
++	case IIO_CHAN_INFO_SCALE:
++		if (chan->type == IIO_TEMP) {
++			*val = MILLIDEGREE_PER_DEGREE;
++			return IIO_VAL_INT;
++		}
++		scoped_guard(mutex, &data->lock) {
++			*val = bma4xx_scale[data->range][0];
++			*val2 = bma4xx_scale[data->range][1];
++		}
++		return IIO_VAL_INT_PLUS_NANO;
++	case IIO_CHAN_INFO_OFFSET:
++		/* 0 stands for 23 degrees Celsius */
++		*val = 23;
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		scoped_guard(mutex, &data->lock) {
++			*val = bma4xx_odr[data->odr][0];
++			*val2 = bma4xx_odr[data->odr][1];
++		}
++		return IIO_VAL_INT_PLUS_MICRO;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int bma4xx_read_avail(struct iio_dev *indio_dev,
++			     struct iio_chan_spec const *chan,
++			     const int **vals, int *type, int *length,
++			     long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SCALE:
++		*vals = (const int *)bma4xx_scale;
++		*length = ARRAY_SIZE(bma4xx_scale) * 2;
++		*type = IIO_VAL_INT_PLUS_NANO;
++		return IIO_AVAIL_LIST;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		*vals = (const int *)bma4xx_odr;
++		*length = ARRAY_SIZE(bma4xx_odr) * 2;
++		*type = IIO_VAL_INT_PLUS_MICRO;
++		return IIO_AVAIL_LIST;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int bma4xx_write_raw_get_fmt(struct iio_dev *indio_dev,
++				    struct iio_chan_spec const *chan, long mask)
++{
++	return mask == IIO_CHAN_INFO_SCALE ? IIO_VAL_INT_PLUS_NANO :
++					     IIO_VAL_INT_PLUS_MICRO;
++}
++
++/* The chip must be awake, see bma4xx_runtime_resume() */
++static int bma4xx_set_odr(struct bma4xx_data *data, unsigned int odr)
++{
++	int ret;
++
++	ret = regmap_write(data->regmap, BMA4XX_REG_ACC_CONF,
++			   BMA4XX_ACC_CONF_PERF_MODE |
++			   FIELD_PREP(BMA4XX_ACC_CONF_BWP, BMA4XX_BWP_NORM_AVG4) |
++			   FIELD_PREP(BMA4XX_ACC_CONF_ODR, BMA4XX_ODR_BASE + odr));
++	if (!ret)
++		data->odr = odr;
++	return ret;
++}
++
++static int bma4xx_set_range(struct bma4xx_data *data, unsigned int range)
++{
++	int ret;
++
++	ret = regmap_write(data->regmap, BMA4XX_REG_ACC_RANGE, range);
++	if (!ret)
++		data->range = range;
++	return ret;
++}
++
++static int bma4xx_write_raw(struct iio_dev *indio_dev,
++			    struct iio_chan_spec const *chan,
++			    int val, int val2, long mask)
++{
++	struct bma4xx_data *data = iio_priv(indio_dev);
++	struct device *dev = regmap_get_device(data->regmap);
++	const int (*table)[2];
++	unsigned int i, n;
++	int ret;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_SCALE:
++		table = bma4xx_scale;
++		n = ARRAY_SIZE(bma4xx_scale);
++		break;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		table = bma4xx_odr;
++		n = ARRAY_SIZE(bma4xx_odr);
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	for (i = 0; i < n; i++)
++		if (table[i][0] == val && table[i][1] == val2)
++			break;
++	if (i == n)
++		return -EINVAL;
++
++	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev, pm);
++	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
++	if (ret)
++		return ret;
++
++	guard(mutex)(&data->lock);
++
++	return mask == IIO_CHAN_INFO_SCALE ? bma4xx_set_range(data, i) :
++					     bma4xx_set_odr(data, i);
++}
++
++static const struct iio_info bma4xx_info = {
++	.read_raw = bma4xx_read_raw,
++	.read_avail = bma4xx_read_avail,
++	.write_raw = bma4xx_write_raw,
++	.write_raw_get_fmt = bma4xx_write_raw_get_fmt,
++};
++
++static int bma4xx_buffer_preenable(struct iio_dev *indio_dev)
++{
++	struct bma4xx_data *data = iio_priv(indio_dev);
++
++	return pm_runtime_resume_and_get(regmap_get_device(data->regmap));
++}
++
++static int bma4xx_buffer_postdisable(struct iio_dev *indio_dev)
++{
++	struct bma4xx_data *data = iio_priv(indio_dev);
++
++	pm_runtime_put_autosuspend(regmap_get_device(data->regmap));
++	return 0;
++}
++
++static const struct iio_buffer_setup_ops bma4xx_buffer_ops = {
++	.preenable = bma4xx_buffer_preenable,
++	.postdisable = bma4xx_buffer_postdisable,
++};
++
++static irqreturn_t bma4xx_trigger_handler(int irq, void *p)
++{
++	struct iio_poll_func *pf = p;
++	struct iio_dev *indio_dev = pf->indio_dev;
++	struct bma4xx_data *data = iio_priv(indio_dev);
++	int ret;
++
++	ret = regmap_bulk_read(data->regmap, BMA4XX_REG_DATA_X, data->scan,
++			       3 * sizeof(data->scan[0]));
++	if (!ret)
++		iio_push_to_buffers_with_ts(indio_dev, data->scan,
++					    sizeof(data->scan), pf->timestamp);
++
++	iio_trigger_notify_done(indio_dev->trig);
++
++	return IRQ_HANDLED;
++}
++
++static int bma4xx_set_trigger_state(struct iio_trigger *trig, bool state)
++{
++	struct bma4xx_data *data = iio_trigger_get_drvdata(trig);
++	struct device *dev = regmap_get_device(data->regmap);
++	int ret;
++
++	/* The buffer is torn down after its trigger, so the chip is awake */
++	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev, pm);
++	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
++	if (ret)
++		return ret;
++
++	return regmap_write(data->regmap, BMA4XX_REG_INT_MAP_DATA,
++			    state ? BMA4XX_INT1_DRDY : 0);
++}
++
++static const struct iio_trigger_ops bma4xx_trigger_ops = {
++	.set_trigger_state = bma4xx_set_trigger_state,
++	.validate_device = iio_trigger_validate_own_device,
++};
++
++static int bma4xx_runtime_suspend(struct device *dev)
++{
++	struct iio_dev *indio_dev = dev_get_drvdata(dev);
++	struct bma4xx_data *data = iio_priv(indio_dev);
++	int ret;
++
++	ret = regmap_write(data->regmap, BMA4XX_REG_PWR_CTRL, 0);
++	if (ret)
++		return ret;
++
++	return regmap_write(data->regmap, BMA4XX_REG_PWR_CONF,
++			    BMA4XX_ADV_POWER_SAVE);
++}
++
++static int bma4xx_runtime_resume(struct device *dev)
++{
++	struct iio_dev *indio_dev = dev_get_drvdata(dev);
++	struct bma4xx_data *data = iio_priv(indio_dev);
++	int ret;
++
++	ret = regmap_write(data->regmap, BMA4XX_REG_PWR_CONF, 0);
++	if (ret)
++		return ret;
++	fsleep(BMA4XX_WAKE_US);
++
++	ret = regmap_write(data->regmap, BMA4XX_REG_PWR_CTRL, BMA4XX_ACC_EN);
++	if (ret)
++		return ret;
++
++	/* Two samples until the filter has settled */
++	fsleep(2 * USEC_PER_SEC / bma4xx_odr[data->odr][0]);
++	return 0;
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(bma4xx_pm_ops, bma4xx_runtime_suspend,
++				 bma4xx_runtime_resume, NULL);
++
++static int bma4xx_chip_init(struct bma4xx_data *data)
++{
++	struct device *dev = regmap_get_device(data->regmap);
++	unsigned int id;
++	int ret;
++
++	/* The rising edge of the first chip select switches I2C off */
++	ret = regmap_read(data->regmap, BMA4XX_REG_CHIP_ID, &id);
++	if (ret)
++		return ret;
++
++	/* The interface needs no reply to this one: the chip restarts */
++	regmap_write(data->regmap, BMA4XX_REG_CMD, BMA4XX_CMD_SOFTRESET);
++	fsleep(2 * USEC_PER_MSEC);
++
++	ret = regmap_read(data->regmap, BMA4XX_REG_CHIP_ID, &id);
++	if (ret)
++		return ret;
++	ret = regmap_read(data->regmap, BMA4XX_REG_CHIP_ID, &id);
++	if (ret)
++		return ret;
++	if (id != BMA4XX_CHIP_ID && id != BMA4XX_CHIP_ID_BMA422)
++		return dev_err_probe(dev, -ENODEV, "unknown chip ID %#x\n", id);
++
++	ret = regmap_write(data->regmap, BMA4XX_REG_PWR_CONF, 0);
++	if (ret)
++		return ret;
++	fsleep(BMA4XX_WAKE_US);
++
++	/* 100 Hz, +-4 g */
++	ret = bma4xx_set_odr(data, 3);
++	if (ret)
++		return ret;
++	ret = bma4xx_set_range(data, 1);
++	if (ret)
++		return ret;
++
++	return regmap_write(data->regmap, BMA4XX_REG_PWR_CTRL, BMA4XX_ACC_EN);
++}
++
++static int bma4xx_setup_trigger(struct iio_dev *indio_dev, int irq)
++{
++	struct bma4xx_data *data = iio_priv(indio_dev);
++	struct device *dev = regmap_get_device(data->regmap);
++	unsigned int val = BMA4XX_INT_OUTPUT_EN;
++	int ret;
++
++	switch (irq_get_trigger_type(irq)) {
++	case IRQF_TRIGGER_RISING:
++	case IRQF_TRIGGER_HIGH:
++		val |= BMA4XX_INT_LVL_HIGH;
++		break;
++	case IRQF_TRIGGER_FALLING:
++	case IRQF_TRIGGER_LOW:
++		break;
++	default:
++		return dev_err_probe(dev, -EINVAL, "unsupported interrupt type\n");
++	}
++
++	/* Not latched: the line falls by itself, no edge is lost over suspend */
++	ret = regmap_write(data->regmap, BMA4XX_REG_INT1_IO_CTRL, val);
++	if (ret)
++		return ret;
++
++	data->trig = devm_iio_trigger_alloc(dev, "%s-dev%d", indio_dev->name,
++					    iio_device_id(indio_dev));
++	if (!data->trig)
++		return -ENOMEM;
++
++	data->trig->ops = &bma4xx_trigger_ops;
++	iio_trigger_set_drvdata(data->trig, data);
++
++	ret = devm_request_irq(dev, irq, iio_trigger_generic_data_rdy_poll,
++			       IRQF_NO_THREAD, indio_dev->name, data->trig);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_trigger_register(dev, data->trig);
++	if (ret)
++		return ret;
++
++	indio_dev->trig = iio_trigger_get(data->trig);
++	return 0;
++}
++
++static int bma4xx_probe(struct spi_device *spi)
++{
++	static const char * const supplies[] = { "vdd", "vddio" };
++	struct device *dev = &spi->dev;
++	struct iio_dev *indio_dev;
++	struct bma4xx_data *data;
++	int ret;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*data));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	data = iio_priv(indio_dev);
++	dev_set_drvdata(dev, indio_dev);
++
++	ret = devm_mutex_init(dev, &data->lock);
++	if (ret)
++		return ret;
++
++	data->regmap = devm_regmap_init(dev, &bma4xx_regmap_bus, spi,
++					&bma4xx_regmap_config);
++	if (IS_ERR(data->regmap))
++		return dev_err_probe(dev, PTR_ERR(data->regmap), "no regmap\n");
++
++	ret = iio_read_mount_matrix(dev, &data->orientation);
++	if (ret)
++		return ret;
++
++	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(supplies), supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot enable the supplies\n");
++	fsleep(1 * USEC_PER_MSEC);
++
++	ret = bma4xx_chip_init(data);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot set up the chip\n");
++
++	indio_dev->name = "bma4xx";
++	indio_dev->info = &bma4xx_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = bma4xx_channels;
++	indio_dev->num_channels = ARRAY_SIZE(bma4xx_channels);
++	indio_dev->available_scan_masks = bma4xx_scan_masks;
++
++	if (spi->irq) {
++		ret = bma4xx_setup_trigger(indio_dev, spi->irq);
++		if (ret)
++			return ret;
++	}
++
++	pm_runtime_set_active(dev);
++	pm_runtime_set_autosuspend_delay(dev, BMA4XX_AUTOSUSPEND_MS);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_mark_last_busy(dev);
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_triggered_buffer_setup(dev, indio_dev,
++					      iio_pollfunc_store_time,
++					      bma4xx_trigger_handler,
++					      &bma4xx_buffer_ops);
++	if (ret)
++		return ret;
++
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static const struct of_device_id bma4xx_of_match[] = {
++	{ .compatible = "bosch,bma422" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, bma4xx_of_match);
++
++static const struct spi_device_id bma4xx_spi_id[] = {
++	{ .name = "bma422" },
++	{ }
++};
++MODULE_DEVICE_TABLE(spi, bma4xx_spi_id);
++
++static struct spi_driver bma4xx_driver = {
++	.driver = {
++		.name = "bma4xx",
++		.of_match_table = bma4xx_of_match,
++		.pm = pm_ptr(&bma4xx_pm_ops),
++	},
++	.probe = bma4xx_probe,
++	.id_table = bma4xx_spi_id,
++};
++module_spi_driver(bma4xx_driver);
++
++MODULE_DESCRIPTION("Bosch BMA4xx accelerometer driver");
++MODULE_LICENSE("GPL");

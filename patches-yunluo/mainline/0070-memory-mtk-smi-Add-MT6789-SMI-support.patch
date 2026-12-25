@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysretq0 <sysretq0@proton.me>
+Date: Sun, 22 Nov 2026 04:29:37 +0000
+Subject: [PATCH 070/196] memory: mtk-smi: Add MT6789 SMI support
+
+Add MT6789 SMI Common and LARB platform data including GALS support,
+MMU bus selection mask, and per-port outstanding request depth table.
+
+The smi-common and its two sub-commons are in the display power domain and
+lose their registers during the system suspend. Without the settings for
+the arbiter and the FIFOs the display stalls after the resume. Write the
+values of the vendor kernel, also the full SMI_LARB_CMD_THRT_CON of the
+larbs.
+
+Signed-off-by: sysretq0 <sysretq0@proton.me>
+Signed-off-by: sysretq0 <324514544+sysretq0@users.noreply.github.com>
+[damnms: squashed two follow-ups by the same author, shortened their text]
+---
+ drivers/memory/mtk-smi.c | 77 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/memory/mtk-smi.c b/drivers/memory/mtk-smi.c
+index edf8584de..3aee0cfc6 100644
+--- a/drivers/memory/mtk-smi.c
++++ b/drivers/memory/mtk-smi.c
+@@ -33,6 +33,7 @@
+ #define SMI_M4U_TH			0x234
+ #define SMI_FIFO_TH1			0x238
+ #define SMI_FIFO_TH2			0x23c
++#define SMI_PREULTRA_MASK1		0x244
+ #define SMI_DCM				0x300
+ #define SMI_DUMMY			0x444
+ 
+@@ -134,6 +135,7 @@ struct mtk_smi_larb_gen {
+ 	int				(*config_port)(struct device *dev);
+ 	unsigned int			larb_direct_to_common_mask;
+ 	unsigned int			flags_general;
++	u32				cmd_thrt_con;
+ 	const u8			(*ostd)[SMI_LARB_PORT_NR_MAX];
+ };
+ 
+@@ -249,7 +251,10 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
+ 	if (BIT(larb->larbid) & larb->larb_gen->larb_direct_to_common_mask)
+ 		return 0;
+ 
+-	if (MTK_SMI_CAPS(flags_general, MTK_SMI_FLAG_THRT_UPDATE)) {
++	if (larb->larb_gen->cmd_thrt_con) {
++		writel_relaxed(larb->larb_gen->cmd_thrt_con,
++			       larb->base + SMI_LARB_CMD_THRT_CON);
++	} else if (MTK_SMI_CAPS(flags_general, MTK_SMI_FLAG_THRT_UPDATE)) {
+ 		reg = readl_relaxed(larb->base + SMI_LARB_CMD_THRT_CON);
+ 		reg &= ~SMI_LARB_THRT_RD_NU_LMT_MSK;
+ 		reg |= SMI_LARB_THRT_RD_NU_LMT;
+@@ -285,6 +290,35 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
+ 	return 0;
+ }
+ 
++static const u8 mtk_smi_larb_mt6789_ostd[][SMI_LARB_PORT_NR_MAX] = {
++	[0] = {0x2, 0x2, 0x28, 0x6,},
++	[1] = {0x2, 0x18, 0x6, 0x6, 0x6,},
++	[2] = {0x6, 0x6, 0x6, 0x6, 0x1,},
++	[3] = {},
++	[4] = {0x28, 0x1, 0xc, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x2, 0x18, 0x1,
++	       0x2, 0x2},
++	[5] = {},
++	[6] = {},
++	[7] = {0x1, 0x3, 0x1, 0x1, 0x1, 0x3, 0x2, 0xd, 0x7, 0x5, 0x3, 0x1, 0x5,},
++	[8] = {},
++	[9] = {0xa, 0x7, 0xf, 0x8, 0x1, 0x8, 0x9, 0x3, 0x3, 0x6, 0x7, 0x4,
++	       0xa, 0x3, 0x4, 0xe, 0x1, 0x7, 0x8, 0x7, 0x7, 0x1, 0x6, 0x2,
++	       0xf, 0x8, 0x1, 0x1, 0x1,},
++	[10] = {},
++	[11] = {},
++	[12] = {},
++	[13] = {0x2, 0xc, 0xc, 0x1, 0x1, 0x1, 0x6, 0x6, 0x6, 0x12, 0x6, 0x1,},
++	[14] = {0x1, 0x1, 0x1, 0x1, 0x12, 0x6,},
++	[15] = {},
++	[16] = {0x28, 0x14, 0x2, 0xc, 0x18, 0x4, 0x28, 0x14, 0x4, 0x4, 0x4, 0x2,
++		0x4, 0x2, 0x8, 0x4, 0x4,},
++	[17] = {0x28, 0x14, 0x2, 0xc, 0x18, 0x4, 0x28, 0x14, 0x4, 0x4, 0x4, 0x2,
++		0x4, 0x2, 0x8, 0x4, 0x4,},
++	[18] = {},
++	[19] = {0x2, 0x2, 0x4, 0x2,},
++	[20] = {0x9, 0x9, 0x5, 0x5, 0x1, 0x1,},
++};
++
+ static const u8 mtk_smi_larb_mt6893_ostd[][SMI_LARB_PORT_NR_MAX] = {
+ 	[0] = {0x2, 0x6, 0x2, 0x2, 0x2, 0x28, 0x18, 0x18, 0x1, 0x1, 0x1, 0x8,
+ 	       0x8, 0x1, 0x3f},
+@@ -524,6 +558,14 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt6779 = {
+ 		/* DUMMY | IPU0 | IPU1 | CCU | MDLA */
+ };
+ 
++static const struct mtk_smi_larb_gen mtk_smi_larb_mt6789 = {
++	.config_port                = mtk_smi_larb_config_port_gen2_general,
++	.flags_general	            = MTK_SMI_FLAG_THRT_UPDATE | MTK_SMI_FLAG_SW_FLAG |
++				      MTK_SMI_FLAG_SLEEP_CTL,
++	.cmd_thrt_con               = 0x370256,
++	.ostd		            = mtk_smi_larb_mt6789_ostd,
++};
++
+ static const struct mtk_smi_larb_gen mtk_smi_larb_mt6893 = {
+ 	.config_port                = mtk_smi_larb_config_port_gen2_general,
+ 	.flags_general	            = MTK_SMI_FLAG_THRT_UPDATE | MTK_SMI_FLAG_SW_FLAG,
+@@ -582,6 +624,7 @@ static const struct of_device_id mtk_smi_larb_of_ids[] = {
+ 	{.compatible = "mediatek,mt2701-smi-larb", .data = &mtk_smi_larb_mt2701},
+ 	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
+ 	{.compatible = "mediatek,mt6779-smi-larb", .data = &mtk_smi_larb_mt6779},
++	{.compatible = "mediatek,mt6789-smi-larb", .data = &mtk_smi_larb_mt6789},
+ 	{.compatible = "mediatek,mt6795-smi-larb", .data = &mtk_smi_larb_mt8173},
+ 	{.compatible = "mediatek,mt6893-smi-larb", .data = &mtk_smi_larb_mt6893},
+ 	{.compatible = "mediatek,mt8167-smi-larb", .data = &mtk_smi_larb_mt8167},
+@@ -773,6 +816,22 @@ static struct platform_driver mtk_smi_larb_driver = {
+ 	}
+ };
+ 
++static const struct mtk_smi_reg_pair mtk_smi_common_mt6789_init[SMI_COMMON_INIT_REGS_NR] = {
++	{SMI_L1LEN, 0xb},
++	{SMI_M4U_TH, 0xe100e10},
++	{SMI_FIFO_TH1, 0x90a090a},
++	{SMI_FIFO_TH2, 0x506090a},
++	{SMI_DCM, 0x4f1},
++	{SMI_DUMMY, 0x1},
++};
++
++static const struct mtk_smi_reg_pair mtk_smi_sub_common_mt6789_init[SMI_COMMON_INIT_REGS_NR] = {
++	{SMI_L1LEN, 0xa},
++	{SMI_PREULTRA_MASK1, 0x2105},
++	{SMI_DCM, 0x4f1},
++	{SMI_DUMMY, 0x1},
++};
++
+ static const struct mtk_smi_reg_pair mtk_smi_common_mt6795_init[SMI_COMMON_INIT_REGS_NR] = {
+ 	{SMI_L1_ARB, 0x1b},
+ 	{SMI_M4U_TH, 0xce810c85},
+@@ -810,6 +869,20 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt6795 = {
+ 	.init     = mtk_smi_common_mt6795_init,
+ };
+ 
++static const struct mtk_smi_common_plat mtk_smi_common_mt6789 = {
++	.type     = MTK_SMI_GEN2,
++	.has_gals = true,
++	.bus_sel  = F_MMU1_LARB(1) | F_MMU1_LARB(2) | F_MMU1_LARB(4) |
++		    F_MMU1_LARB(5) | F_MMU1_LARB(7),
++	.init     = mtk_smi_common_mt6789_init,
++};
++
++static const struct mtk_smi_common_plat mtk_smi_sub_common_mt6789 = {
++	.type     = MTK_SMI_GEN2_SUB_COMM,
++	.has_gals = true,
++	.init     = mtk_smi_sub_common_mt6789_init,
++};
++
+ static const struct mtk_smi_common_plat mtk_smi_common_mt6893 = {
+ 	.type     = MTK_SMI_GEN2,
+ 	.has_gals = true,
+@@ -889,6 +962,8 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
+ 	{.compatible = "mediatek,mt2701-smi-common", .data = &mtk_smi_common_gen1},
+ 	{.compatible = "mediatek,mt2712-smi-common", .data = &mtk_smi_common_gen2},
+ 	{.compatible = "mediatek,mt6779-smi-common", .data = &mtk_smi_common_mt6779},
++	{.compatible = "mediatek,mt6789-smi-common", .data = &mtk_smi_common_mt6789},
++	{.compatible = "mediatek,mt6789-smi-sub-common", .data = &mtk_smi_sub_common_mt6789},
+ 	{.compatible = "mediatek,mt6795-smi-common", .data = &mtk_smi_common_mt6795},
+ 	{.compatible = "mediatek,mt6893-smi-common", .data = &mtk_smi_common_mt6893},
+ 	{.compatible = "mediatek,mt8167-smi-common", .data = &mtk_smi_common_gen2},
