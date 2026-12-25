@@ -23,7 +23,7 @@ echo "== Eigenschaften"
 n=$(getprop ro.serialno); ja "Seriennummer vom Bootloader" [ ${#n} -ge 8 -a "$n" != yunluo-mainline ]
 soll "Start fertig, Slot" "$(getprop sys.boot_completed)$(getprop ro.boot.slot_suffix)" 1_b
 soll "Daten verschluesselt" "$(getprop ro.crypto.state) $(getprop ro.crypto.type)" "encrypted file"
-soll "Metadaten verschluesselt (/data auf dem Device Mapper)" "$(sed -n 's,^/dev/block/\(dm-\|mapper/userdata\)[^ ]* /data f2fs .*,ja,p' /proc/self/mounts | head -n1)" ja
+soll "Metadaten verschluesselt (/data auf dem Device Mapper)" "$(grep -qE '^/dev/block/(dm-[0-9]+|mapper/userdata) /data f2fs ' /proc/self/mounts && echo ja)" ja
 soll "Fehlstartzaehler zurueckgesetzt (yunluo-slotgut lief)" "$(getprop init.svc.yunluo-slotgut)" stopped
 echo "== Hardware"
 soll "Kameras" "$(dumpsys media.camera | sed -n 's/^Number of camera devices: //p')" 2
@@ -31,16 +31,17 @@ soll "Videodecoder c2.ffmpeg" "$(dumpsys media.player | grep -oE 'Decoder "c2.ff
 soll "Automatische Helligkeit" "$(dumpsys display 2>&1 | grep -o 'mAutoBrightnessAvailable= *[a-z]*' | sed 's/.*= *//' | sort -u)" true
 soll "Beschleunigung und Licht" "$(dumpsys sensorservice | grep -oE 'android.sensor.(accelerometer|light)\(' | sort -u | wc -l)" 2
 soll "Bild 1200x2000" "$(wm size | sed -n 's/^Physical size: //p')" 1200x2000
-ja "GPU mit Mesa" sh -c 'dumpsys SurfaceFlinger | grep -m1 GLES | grep -qi mali'
-ja "Tonkarte" grep -q '^ *0 \[' /proc/asound/cards
+ja "GPU mit Mesa" sh -c 'dumpsys SurfaceFlinger | grep -qE "^GLES: .*Mali"'
+ja "Tonkarte" ls /dev/snd/pcmC0D0p
 ja "Touch" sh -c 'dumpsys input | grep -qi nt36523'
 ja "WLAN eingeschaltet" sh -c 'cmd wifi status | grep -q "Wifi is enabled"'
 ja "WLAN mit Netz" sh -c 'cmd wifi status | grep -q "Wifi is connected"'
-ja "Bluetooth" sh -c 'dumpsys bluetooth_manager | grep -q "enabled: true"'
+ja "Bluetooth" sh -c 'dumpsys bluetooth_manager | grep -qE "^ *State: +ON"'
 soll "Akku vorhanden" "$(dumpsys battery | sed -n 's/^ *present: //p')" true
 dumpsys battery | grep -E 'level|status|temperature' | tr -s ' \n' ' '; echo
 echo "== Fehler seit dem Start"
-grep 'avc: *denied' $D/log | sed 's/.*avc: *//; s/pid=[0-9]* //; s/ino=[0-9]* //' | sort | uniq -c | sort -rn | head -n 15 >$D/avc
+# Verbote der adb-Shell selbst zaehlen nicht
+grep 'avc: *denied' $D/log | grep -v 'scontext=u:r:shell:s0' | sed 's/.*avc: *//; s/pid=[0-9]* //; s/ino=[0-9]* //' | sort | uniq -c | sort -rn | head -n 15 >$D/avc
 soll "SELinux-Verbote" "$(wc -l <$D/avc)" 0; cat $D/avc
 grep -E 'Fatal signal|FATAL EXCEPTION|ANR in ' $D/log | sort -u >$D/abst
 soll "Abstuerze" "$(wc -l <$D/abst)" 0; cut -c1-200 $D/abst | head -n 8

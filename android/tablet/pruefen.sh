@@ -6,7 +6,9 @@
 set -e; h=$(cd "$(dirname "$0")" && pwd)/auf-tablet; export TMPDIR="$h/../../../tmp"; mkdir -p "$TMPDIR"; a=$1; shift; [ -e "$h/$a.sh" ] || { sed -n 3,5p "$0"; exit 1; }
 if [ $a = ohne-root ]; then
 	case $(adb get-state 2>&1) in *unauthorized*) echo "adb am Bildschirm des Tablets erlauben"; exit 1 ;; device) ;; *) echo "kein adb: Entwickleroptionen, USB-Debugging"; exit 1 ;; esac
-	r=$(adb root 2>&1 || true); case $r in *"production builds"*) echo "gut    adb root abgelehnt" ;; *) echo "FEHLER adb root: $r" ;; esac
+	# Ist in den Daten "Root-Debugging" an, sagt adbd "restarting adbd as root" und bleibt doch die normale Shell: das Ergebnis zaehlt
+	timeout 5 adb root >/dev/null 2>&1 || true; timeout 20 adb wait-for-device; u=$(timeout 10 adb shell id -u | tr -d '\r')
+	[ "$u" = 2000 ] && echo "gut    adb root gibt kein root" || echo "FEHLER adb root: Benutzer ${u:-unbekannt}"
 	lsusb -d 1d6b:0104 >/dev/null && echo "FEHLER USB-Konsole der Vorstufe ist da" || echo "gut    keine USB-Konsole"
 	adb shell sh <"$h/$a.sh"; exit
 fi
