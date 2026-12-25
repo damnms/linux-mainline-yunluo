@@ -52,16 +52,16 @@ adb shell su -c 'sha256sum /dev/block/by-name/nvdata'; sha256sum nvdata.img
 
 ## Files from your own tablet
 
-None of these files is in this repository. Do not add them, they are closed or belong to one tablet.
+None of these files is in this repository. Do not add them: they are closed source, or unique to each tablet.
 
-| File | Where it goes | Where it comes from | Needed for |
-|---|---|---|---|
-| `novatek_nt36523_L83_fw01.bin` | `touch/firmware/` | `/vendor/firmware` | touchscreen |
-| `WIFI_RAM_CODE_soc2_2_1d_1.bin`, `soc2_2_ram_wifi_1d_1_hdr.bin`, `soc2_2_ram_mcu_1d_1_hdr.bin`, `soc2_2_ram_bt_1d_1_hdr.bin`, `WMT_SOC.cfg`, `txpowerctrl.cfg`, `wifi.cfg` | `wlan/firmware/` | `/vendor/firmware` | WiFi, Bluetooth, with both sets of drivers; the build scripts need them |
-| `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, only for a system on the microSD card. On the internal storage Android reads them from `nvdata` at every start |
-| Widevine and TEE | `../yunluo-tee/geschlossen/` | `android/geschlossen-holen.sh` with `QUELLE=` the unpacked `vendor` partition | only with `YUNLUO_WIDEVINE` and `YUNLUO_TEE` |
-| `fdt.dtb`, and `fdt.dts` made from it with `dtc` | `tablet/` | `/sys/firmware/fdt` under the original kernel | only `qemu/echte-dtb.py` and `qemu/stand-test.py` |
-| devicetree of `vendor_boot` | `original/vendor_boot-dtb.img` | `unpack_bootimg.py` on the saved `vendor_boot_b` | only a test image, not flashed |
+| File | Kind | Where it goes | Where it comes from | Needed for |
+|---|---|---|---|---|
+| `novatek_nt36523_L83_fw01.bin` | closed source | `touch/firmware/` | `/vendor/firmware` | touchscreen |
+| `WIFI_RAM_CODE_soc2_2_1d_1.bin`, `soc2_2_ram_wifi_1d_1_hdr.bin`, `soc2_2_ram_mcu_1d_1_hdr.bin`, `soc2_2_ram_bt_1d_1_hdr.bin`, `WMT_SOC.cfg`, `txpowerctrl.cfg`, `wifi.cfg` | closed source | `wlan/firmware/` | `/vendor/firmware` | WiFi, Bluetooth, with both sets of drivers; the build scripts need them |
+| `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | **unique to each tablet** | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, only for a system on the microSD card. On the internal storage Android reads them from `nvdata` at every start |
+| Widevine and TEE | closed source | `../yunluo-tee/geschlossen/` | `android/geschlossen-holen.sh` with `QUELLE=` the unpacked `vendor` partition | only with `YUNLUO_WIDEVINE` and `YUNLUO_TEE` |
+| `fdt.dtb`, and `fdt.dts` made from it with `dtc` | **unique to each tablet**, contains the serial number | `tablet/` | `/sys/firmware/fdt` under the original kernel | only `qemu/echte-dtb.py` and `qemu/stand-test.py` |
+| devicetree of `vendor_boot` | the same on every tablet, taken from an image of Xiaomi | `original/vendor_boot-dtb.img` | `unpack_bootimg.py` on the saved `vendor_boot_b` | only a test image, not flashed |
 
 The files were tested with these versions (start of the sha256):
 

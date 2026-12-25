@@ -26,12 +26,12 @@ This repository is for two groups:
 
 | Part | Why it is not here | Where it comes from | Without it |
 |---|---|---|---|
-| Touch firmware | **closed source**, belongs to Novatek and Xiaomi | your own tablet, `/vendor/firmware` | no touch |
-| Firmware of WiFi and Bluetooth | **closed source**, belongs to MediaTek | your own tablet, `/vendor/firmware` | no WiFi, no Bluetooth, and the build scripts stop |
+| Touch firmware, `novatek_nt36523_L83_fw01.bin` | **closed source**, belongs to Novatek and Xiaomi | your own tablet, `/vendor/firmware` | no touch |
+| Firmware of WiFi and Bluetooth, `WIFI_RAM_CODE_soc2_2_1d_1.bin` and `soc2_2_ram_*` | **closed source**, belongs to MediaTek | your own tablet, `/vendor/firmware` | no WiFi, no Bluetooth, and the build scripts stop |
 | Widevine | **closed source**, belongs to Google | your own tablet, `vendor` partition; optional | no protected video |
 | Programs of the TEE | **closed source**, belong to MICROTRUST and Xiaomi | your own tablet, `vendor` partition; optional | no key store in the TEE |
-| WiFi calibration | **unique to each tablet**, measured in the factory | your own tablet, partition `nvdata`; Android reads it there by itself | no WiFi |
-| Bluetooth address | **unique to each tablet** | your own tablet, partition `nvdata`; Android reads it there by itself | no Bluetooth |
+| WiFi calibration, file `WIFI` | **unique to each tablet**, measured in the factory | your own tablet, partition `nvdata`; Android reads it there by itself | no WiFi |
+| Bluetooth address, file `BT_Addr` | **unique to each tablet** | your own tablet, partition `nvdata`; Android reads it there by itself | no Bluetooth |
 | Linux 7.4, LineageOS 24, BusyBox | open source, but large and maintained elsewhere | public downloads | |
 | PanVK library (Vulkan) | open source, built separately | Mesa; optional | no Vulkan, it is off by default |
 
