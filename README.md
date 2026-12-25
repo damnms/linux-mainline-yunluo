@@ -52,7 +52,7 @@ The hardware can do this, the software here cannot:
 
 | What | Today |
 |---|---|
-| Fast charging | only with 5 V, not with 9 V |
+| Fast charging | 9 V only from a charger with Quick Charge 2.0; MediaTek's Pump Express is missing |
 | Camera ISP | both cameras work, but the CPU computes the picture; in very low light it is dark |
 | Step counter | the accelerometer works; its step counter needs a configuration file that is not loaded |
 | Memory clock scaling (DVFSRC) | the clock stays as the bootloader set it |

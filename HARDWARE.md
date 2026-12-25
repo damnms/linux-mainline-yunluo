@@ -50,8 +50,8 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
-| Charger Silergy SY6970 | `i2c@11017000/bq2589x@6A` | partly | driver `bq25890`; 1.5 A at a PC port that offers it, 0.5 A at others; 2 A from a 5 V charger not tested |
-| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | untested | Quick Charge 2.0 is built in and off by default, tested in QEMU only |
+| Charger Silergy SY6970 | `i2c@11017000/bq2589x@6A` | works | driver `bq25890`; 1.5 A at a PC port that offers it, 0.5 A at others, 2 A from a 5 V charger |
+| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | partly | Quick Charge 2.0 works: 1.5 A at 9 V, up to 2.3 A into the battery, tested with one charger. Pump Express is missing |
 | Coulomb counter | `mtk_gauge` in the MT6366 | works | level, current and learned capacity; the scale was not checked against the charger |
 | Protection by temperature | `/lk_charger` | works | with simulated temperatures; the real ones were 25 to 30 °C |
 | Battery ID | `bat_id_adc` | missing | one fixed table |
@@ -102,7 +102,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Audio front end, codec in the MT6366 | `mt6789-afe-pcm@11210000` | works | |
 | 4 amplifiers SIA8159 | `i2c@11015000/sipa_i2c@28` … | works | |
 | 2 microphones | `sound` | works | |
-| Analog headphones at USB-C | `i2c@1101a000/et7480@42` | missing | unknown whether the switch is fitted |
+| Analog headphones at USB-C | `i2c@1101a000/et7480@42` | missing | the switch is fitted, it answers on I2C. Mainline has the driver `fsa4480` for a similar chip |
 | Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | |
 
 ## Radio
@@ -142,6 +142,14 @@ The column "State" holds for both sets unless the notes say something else.
 
 ## Nodes without hardware
 
-For those who compare the devicetrees: Xiaomi's describes these parts, too, but the tablet does not have them.
+For those who compare the devicetrees: Xiaomi's describes these parts, too, but the tablet does not have them. A bound driver in the vendor kernel proves nothing, the one of `lm3643` never reads the chip.
 
-Flash LED `lm3643`, amplifier `rt5512`, regulator `rt5133`, USB-C chip `fusb303`, touch `gt9886` and `gt9896s`, fingerprint reader, infrared sender, vibration motor, pen.
+| Part | Checked how |
+|---|---|
+| Flash LED `lm3643` | no answer on I2C, also with its enable pin on; no LED at the camera |
+| Amplifier `rt5512`, regulator `rt5133`, USB-C chip `fusb303` | no answer on I2C; the vendor kernel binds no driver |
+| Touch `gt9886`, `gt9896s` | no answer on I2C from the `gt9886`; the touch controller is the NT36523 |
+| Fingerprint reader | a node without pins or bus |
+| Infrared sender | Xiaomi's system has no service for it |
+| Vibration motor | Xiaomi's system has no service for it; the regulator `vibr` supplies the focus motor |
+| Active pen | enabled only for the two Goodix controllers |
