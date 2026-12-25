@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:28 +0100
+Subject: [PATCH 004/179] media: i2c: hi846: Do not fail controls after a
+ successful power check
+
+pm_runtime_get_if_in_use() returns a positive value when the sensor is
+powered. hi846_set_ctrl() keeps that value in ret, and hi846_write_reg_16()
+skips the write when the error it is handed is not zero. So the exposure
+and the frame length never reach the sensor while it streams, and the
+caller gets the positive value back.
+
+Clear ret after the check.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): exposure and vertical blanking change the
+image while streaming.
+
+Fixes: 04fc06f6dc15 ("media: hi846: fix usage of pm_runtime_get_if_in_use()")
+---
+ drivers/media/i2c/hi846.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 7ca899c80..931dbbb18 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1357,6 +1357,9 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	if (!ret || ret == -EAGAIN)
+ 		return 0;
+ 
++	/* A positive value only means that the sensor is powered */
++	ret = 0;
++
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_ANALOGUE_GAIN:
+ 		ret = hi846_write_reg(hi846, HI846_REG_ANALOG_GAIN, ctrl->val);

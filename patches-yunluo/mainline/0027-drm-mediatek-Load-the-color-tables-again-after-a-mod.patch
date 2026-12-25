@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:02:04 +0100
+Subject: [PATCH 027/179] drm/mediatek: Load the color tables again after a
+ modeset
+
+mtk_crtc_ddp_hw_init() configures the gamma and color correction blocks
+each time the CRTC is enabled. On SoCs whose gamma block also dithers
+this writes DISP_GAMMA_CFG and with it turns off the gamma table. Blocks
+that were without power have lost the table anyway.
+
+atomic_flush() loads the tables only when user space changed them. After a
+screen was off and on again the image therefore lacks the gamma table and
+the color matrix that are still set in the CRTC state.
+
+Load them after a modeset as well.
+
+Found by reading the code, only built.
+Claude Code (Anthropic) wrote the code and this text.
+
+Fixes: 2f3f4dda747c ("drm/mediatek: Add gamma correction.")
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 7ddf6817b..24e31252a 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -900,7 +900,9 @@ static void mtk_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+ 	int i;
+ 
+-	if (crtc->state->color_mgmt_changed)
++	/* mtk_crtc_ddp_hw_init() turned the tables off. */
++	if (crtc->state->color_mgmt_changed ||
++	    drm_atomic_crtc_needs_modeset(crtc->state))
+ 		for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+ 			mtk_ddp_gamma_set(mtk_crtc->ddp_comp[i], crtc->state);
+ 			mtk_ddp_ctm_set(mtk_crtc->ddp_comp[i], crtc->state);

@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:31 +0100
+Subject: [PATCH 021/179] usb: musb: gadget: Keep the system awake while a host
+ is active
+
+A gadget cannot answer the host while the system sleeps: the host sees a
+disconnect in the middle of a transfer. Hold a wakeup source from the bus
+reset on until the host suspends the bus or goes away. Leave some time
+after a disconnect, an unbind and a resume, so that user space can bind
+another gadget and the host can find it.
+
+Claude Code (Anthropic) wrote the code and this text. An earlier version
+was tested on the Xiaomi Redmi Pad (MT8781) with Android, which suspends
+the system on its own. It could abort a suspend by itself after a
+disconnect; the correction of that is only built.
+---
+ drivers/usb/musb/musb_core.c   | 9 +++++++++
+ drivers/usb/musb/musb_gadget.c | 9 +++++++++
+ drivers/usb/musb/musb_gadget.h | 3 +++
+ 3 files changed, 21 insertions(+)
+
+diff --git a/drivers/usb/musb/musb_core.c b/drivers/usb/musb/musb_core.c
+index bbc8db541..58dfcbb1b 100644
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -975,6 +975,11 @@ static void musb_handle_intr_disconnect(struct musb *musb, u8 devctl)
+ 	case OTG_STATE_B_PERIPHERAL:
+ 	case OTG_STATE_B_IDLE:
+ 		musb_g_disconnect(musb);
++		/*
++		 * Not in musb_g_disconnect(): musb_suspend() calls it too, and
++		 * a wakeup event would abort that suspend.
++		 */
++		pm_wakeup_event(musb->controller, MUSB_GADGET_GRACE_MS);
+ 		break;
+ 	default:
+ 		WARNING("unhandled DISCONNECT transition (%s)\n",
+@@ -2906,6 +2911,10 @@ static int musb_resume(struct device *dev)
+ 	if (error)
+ 		dev_err(musb->controller, "resume work failed with %i\n",
+ 			error);
++	/* With VBUS there may be a host, give it time to find the gadget */
++	if (is_peripheral_active(musb) && musb->gadget_driver &&
++	    (devctl & MUSB_DEVCTL_VBUS) == MUSB_DEVCTL_VBUS)
++		pm_wakeup_event(dev, 2000);
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+ 	pm_runtime_put_autosuspend(dev);
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+index 70bf68293..0b093e03f 100644
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -17,6 +17,7 @@
+ #include <linux/string_choices.h>
+ #include <linux/delay.h>
+ #include <linux/dma-mapping.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/slab.h>
+ 
+ #include "musb_core.h"
+@@ -1952,6 +1953,7 @@ static int musb_gadget_stop(struct usb_gadget *g)
+ 	 * that currently misbehaves.
+ 	 */
+ 	usb_gadget_set_state(g, USB_STATE_NOTATTACHED);
++	pm_wakeup_event(musb->controller, MUSB_GADGET_GRACE_MS);
+ 
+ 	/* Force check of devctl register for PM runtime */
+ 	pm_runtime_put_autosuspend(musb->controller);
+@@ -1966,6 +1968,7 @@ static int musb_gadget_stop(struct usb_gadget *g)
+ void musb_g_resume(struct musb *musb)
+ {
+ 	musb->is_suspended = 0;
++	pm_stay_awake(musb->controller);
+ 	switch (musb_get_state(musb)) {
+ 	case OTG_STATE_B_IDLE:
+ 		break;
+@@ -1992,6 +1995,9 @@ void musb_g_suspend(struct musb *musb)
+ 	devctl = musb_readb(musb->mregs, MUSB_DEVCTL);
+ 	musb_dbg(musb, "musb_g_suspend: devctl %02x", devctl);
+ 
++	/* The host is asleep or gone, so the system may sleep as well */
++	pm_wakeup_event(musb->controller, MUSB_GADGET_GRACE_MS);
++
+ 	switch (musb_get_state(musb)) {
+ 	case OTG_STATE_B_IDLE:
+ 		if ((devctl & MUSB_DEVCTL_VBUS) == MUSB_DEVCTL_VBUS)
+@@ -2099,6 +2105,9 @@ __acquires(musb->lock)
+ 	musb->g.speed = (power & MUSB_POWER_HSMODE)
+ 			? USB_SPEED_HIGH : USB_SPEED_FULL;
+ 
++	/* The gadget cannot answer an active host while the system sleeps */
++	pm_stay_awake(musb->controller);
++
+ 	/* start in USB_STATE_DEFAULT */
+ 	musb->is_active = 1;
+ 	musb->is_suspended = 0;
+diff --git a/drivers/usb/musb/musb_gadget.h b/drivers/usb/musb/musb_gadget.h
+index f49f25b3b..308d20e8d 100644
+--- a/drivers/usb/musb/musb_gadget.h
++++ b/drivers/usb/musb/musb_gadget.h
+@@ -12,6 +12,9 @@
+ 
+ #include <linux/list.h>
+ 
++/* Time for user space to rebind the gadget or for the host to come back */
++#define MUSB_GADGET_GRACE_MS	5000
++
+ #if IS_ENABLED(CONFIG_USB_MUSB_GADGET) || IS_ENABLED(CONFIG_USB_MUSB_DUAL_ROLE)
+ extern irqreturn_t musb_g_ep0_irq(struct musb *);
+ extern void musb_g_tx(struct musb *, u8);

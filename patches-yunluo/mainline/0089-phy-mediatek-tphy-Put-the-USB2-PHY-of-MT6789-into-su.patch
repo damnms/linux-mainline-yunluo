@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:43:01 +0100
+Subject: [PATCH 089/179] phy: mediatek: tphy: Put the USB2 PHY of MT6789 into
+ suspend when off
+
+Powering off the PHY only turns off its VBUS comparators. The PLL and the
+high speed part keep running, also without a cable and while the system
+sleeps. Set the suspend signal of the PHY, like the vendor kernel. Powering
+on already ends this state, as the bootloader can leave the PHY in it.
+
+Claude Code (Anthropic) wrote the code and this text. Suspend and resume
+work with it on the Xiaomi Redmi Pad (MT8781).
+---
+ drivers/phy/mediatek/phy-mtk-tphy.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index 42a1383a9..2fe8be480 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -949,6 +949,21 @@ static void u2_phy_instance_power_off(struct mtk_tphy *tphy,
+ 		mtk_phy_clear_bits(com + U3D_U2PHYDCR0, P2C_RG_SIF_U2PLL_FORCE_ON);
+ 	}
+ 
++	if (tphy->pdata->force_otg_vbus) {
++		/*
++		 * Put the PHY into suspend, or its PLL and the high speed part
++		 * keep running. The delays are those of the vendor kernel.
++		 */
++		mtk_phy_set_bits(com + U3P_U2PHYDTM0,
++				 P2C_RG_SUSPENDM | P2C_FORCE_SUSPENDM);
++		usleep_range(2000, 2500);
++		mtk_phy_clear_bits(com + U3P_U2PHYDTM0, P2C_RG_DATAIN);
++		mtk_phy_update_field(com + U3P_U2PHYDTM0, P2C_RG_XCVRSEL, 1);
++		mtk_phy_set_bits(com + U3P_U2PHYDTM0, P2C_DTM0_PART_MASK);
++		usleep_range(800, 1000);
++		mtk_phy_clear_bits(com + U3P_U2PHYDTM0, P2C_RG_SUSPENDM);
++	}
++
+ 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, index);
+ }
+ 

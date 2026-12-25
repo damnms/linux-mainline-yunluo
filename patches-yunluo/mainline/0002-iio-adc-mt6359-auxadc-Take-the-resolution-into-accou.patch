@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:09:39 +0100
+Subject: [PATCH 002/179] iio: adc: mt6359-auxadc: Take the resolution into
+ account in the scale
+
+The scale is the reference voltage times the divider ratio. Raw value times
+scale has to give millivolts, but the result is too high by the factor
+2^15 or 2^12, depending on the channel. Divide the scale by the resolution.
+
+No devicetree in the kernel uses a channel of these PMICs yet. User space
+that divides the result by the resolution on its own has to stop that.
+
+Claude Code (Anthropic) wrote the code and this text. Only built.
+
+Fixes: 3587914bf61d ("iio: adc: Add support for MediaTek MT6357/8/9 Auxiliary ADC")
+---
+ drivers/iio/adc/mt6359-auxadc.c | 8 ++------
+ 1 file changed, 2 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/iio/adc/mt6359-auxadc.c b/drivers/iio/adc/mt6359-auxadc.c
+index 05f2d340e..456f45992 100644
+--- a/drivers/iio/adc/mt6359-auxadc.c
++++ b/drivers/iio/adc/mt6359-auxadc.c
+@@ -770,13 +770,9 @@ static int mt6359_auxadc_read_raw(struct iio_dev *indio_dev,
+ 
+ 	if (mask == IIO_CHAN_INFO_SCALE) {
+ 		*val = desc->r_ratio.numerator * cinfo->vref_mV;
++		*val2 = desc->r_ratio.denominator << chan->scan_type.realbits;
+ 
+-		if (desc->r_ratio.denominator > 1) {
+-			*val2 = desc->r_ratio.denominator;
+-			return IIO_VAL_FRACTIONAL;
+-		}
+-
+-		return IIO_VAL_INT;
++		return IIO_VAL_FRACTIONAL;
+ 	}
+ 
+ 	scoped_guard(mutex, &adc_dev->lock) {

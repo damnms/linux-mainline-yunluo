@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:58:37 +0100
+Subject: [PATCH 118/179] drm/mediatek: Change the refresh rate without a
+ modeset
+
+If two modes differ in the vertical front porch only, clock and line
+time stay the same, and the DSI host can go from one to the other while
+the panel is on. The vendor kernel does it like that on MT6789: it
+writes the new porch and nothing else.
+
+Clear mode_changed for such a switch, so it also works without
+DRM_MODE_ATOMIC_ALLOW_MODESET. Android asks for that before it changes
+the rate on its own. Write the register while the first component reads
+a frame. The porch comes after that, so its counter cannot be past the
+new end.
+
+Only MT6789 does this, the other SoCs keep the full modeset.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
+Redmi Pad (MT8781), 150 times between 60 and 90 Hz.
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c     | 59 +++++++++++++++++++++++++
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c |  2 +
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.h | 25 +++++++++++
+ drivers/gpu/drm/mediatek/mtk_disp_drv.h |  3 ++
+ drivers/gpu/drm/mediatek/mtk_dsi.c      | 26 +++++++++++
+ drivers/gpu/drm/mediatek/mtk_dsi_mode.h | 26 +++++++++++
+ 6 files changed, 141 insertions(+)
+ create mode 100644 drivers/gpu/drm/mediatek/mtk_dsi_mode.h
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 72487bd05..9353da7b7 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/mailbox_controller.h>
+ #include <linux/of.h>
+@@ -869,14 +870,70 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	mtk_crtc->enabled = false;
+ }
+ 
++/*
++ * A mode that the output takes on the fly needs no modeset. This also lets it
++ * through without DRM_MODE_ATOMIC_ALLOW_MODESET.
++ */
++static void mtk_crtc_check_live_switch(struct mtk_crtc *mtk_crtc,
++				       const struct drm_crtc_state *old,
++				       struct drm_crtc_state *new)
++{
++	struct mtk_ddp_comp *out = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
++
++	if (!new->mode_changed || new->active_changed || new->connectors_changed ||
++	    !old->active || !new->active)
++		return;
++
++	if (mtk_ddp_comp_can_switch_mode(out, &old->adjusted_mode, &new->adjusted_mode))
++		new->mode_changed = false;
++}
++
++/*
++ * The output counts the lines of the vertical front porch. If the porch gets
++ * shorter than what has been counted already, the counter runs past the end.
++ * So write it while the first component reads a frame: the front porch comes
++ * after that.
++ */
++static void mtk_crtc_live_switch(struct mtk_crtc *mtk_crtc,
++				 const struct drm_crtc_state *old,
++				 const struct drm_crtc_state *new)
++{
++	struct mtk_ddp_comp *out = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
++	unsigned long flags;
++	int i;
++
++	if (!mtk_crtc->enabled || !old->active || !new->active ||
++	    drm_atomic_crtc_needs_modeset(new) ||
++	    drm_mode_equal(&old->adjusted_mode, &new->adjusted_mode))
++		return;
++
++	/* The longest front porch takes less than 10 ms. */
++	for (i = 0; i < 500; i++) {
++		local_irq_save(flags);
++		if (mtk_ddp_comp_is_running(mtk_crtc->ddp_comp[0]))
++			break;
++		local_irq_restore(flags);
++		usleep_range(50, 100);
++	}
++	if (i == 500) {
++		drm_warn(mtk_crtc->base.dev, "no frame, mode switched anyway\n");
++		local_irq_save(flags);
++	}
++	mtk_ddp_comp_switch_mode(out, &new->adjusted_mode);
++	local_irq_restore(flags);
++}
++
+ static int mtk_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+ {
++	struct drm_crtc_state *old_state = drm_atomic_get_old_crtc_state(state, crtc);
+ 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+ 	struct drm_property_blob *gamma_lut = crtc_state->gamma_lut;
+ 
+ 	if (gamma_lut && drm_color_lut_size(gamma_lut) != crtc->gamma_size)
+ 		return -EINVAL;
+ 
++	mtk_crtc_check_live_switch(to_mtk_crtc(crtc), old_state, crtc_state);
++
+ 	return 0;
+ }
+ 
+@@ -919,6 +976,8 @@ static void mtk_crtc_atomic_flush(struct drm_crtc *crtc,
+ 			mtk_ddp_ctm_set(mtk_crtc->ddp_comp[i], crtc->state);
+ 		}
+ 	mtk_crtc_update_config(mtk_crtc, !!mtk_crtc->event);
++	mtk_crtc_live_switch(mtk_crtc, drm_atomic_get_old_crtc_state(state, crtc),
++			     drm_atomic_get_new_crtc_state(state, crtc));
+ }
+ 
+ static const struct drm_crtc_funcs mtk_crtc_funcs = {
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index 82f1dafb1..884904eb8 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -552,6 +552,8 @@ static const struct mtk_ddp_comp_funcs ddp_dsi = {
+ 	.start = mtk_dsi_ddp_start,
+ 	.stop = mtk_dsi_ddp_stop,
+ 	.encoder_index = mtk_dsi_encoder_index,
++	.can_switch_mode = mtk_dsi_can_switch_mode,
++	.switch_mode = mtk_dsi_switch_mode,
+ 	.get_dsc = mtk_dsi_get_dsc,
+ };
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+index cbfbb468c..d5b96a9cd 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+@@ -94,6 +94,11 @@ struct mtk_ddp_comp_funcs {
+ 	enum drm_mode_status (*mode_valid)(struct device *dev, const struct drm_display_mode *mode);
+ 	const struct drm_dsc_config *(*get_dsc)(struct device *dev);
+ 	void (*set_dsc)(struct device *dev, const struct drm_dsc_config *dsc);
++	bool (*can_switch_mode)(struct device *dev,
++				const struct drm_display_mode *old,
++				const struct drm_display_mode *new);
++	void (*switch_mode)(struct device *dev,
++			    const struct drm_display_mode *mode);
+ };
+ 
+ struct mtk_ddp_comp {
+@@ -192,6 +197,26 @@ static inline void mtk_ddp_comp_disable_vblank(struct mtk_ddp_comp *comp)
+ 		comp->funcs->disable_vblank(comp->dev);
+ }
+ 
++/* Whether the running output can go from one mode to the other on the fly */
++static inline bool
++mtk_ddp_comp_can_switch_mode(struct mtk_ddp_comp *comp,
++			     const struct drm_display_mode *old,
++			     const struct drm_display_mode *new)
++{
++	if (comp->funcs && comp->funcs->can_switch_mode)
++		return comp->funcs->can_switch_mode(comp->dev, old, new);
++
++	return false;
++}
++
++static inline void
++mtk_ddp_comp_switch_mode(struct mtk_ddp_comp *comp,
++			 const struct drm_display_mode *mode)
++{
++	if (comp->funcs && comp->funcs->switch_mode)
++		comp->funcs->switch_mode(comp->dev, mode);
++}
++
+ static inline bool mtk_ddp_comp_is_running(struct mtk_ddp_comp *comp)
+ {
+ 	if (comp->funcs && comp->funcs->is_running)
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_drv.h b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+index b3d90a52b..10e050dfd 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+@@ -51,6 +51,9 @@ unsigned int mtk_dpi_encoder_index(struct device *dev);
+ 
+ void mtk_dsi_ddp_start(struct device *dev);
+ void mtk_dsi_ddp_stop(struct device *dev);
++bool mtk_dsi_can_switch_mode(struct device *dev, const struct drm_display_mode *old,
++			     const struct drm_display_mode *new);
++void mtk_dsi_switch_mode(struct device *dev, const struct drm_display_mode *mode);
+ unsigned int mtk_dsi_encoder_index(struct device *dev);
+ const struct drm_dsc_config *mtk_dsi_get_dsc(struct device *dev);
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 999cdc8af..97708096c 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -34,6 +34,7 @@
+ 
+ #include "mtk_ddp_comp.h"
+ #include "mtk_dsi_cphy.h"
++#include "mtk_dsi_mode.h"
+ #include "mtk_disp_drv.h"
+ #include "mtk_drm_drv.h"
+ 
+@@ -233,6 +234,7 @@ struct mtk_dsi_driver_data {
+ 	bool need_sleepout_ulps;
+ 	bool mt6789_dphy_timing;
+ 	bool poll_for_idle;
++	bool live_vfp;
+ };
+ 
+ struct mtk_dsi {
+@@ -1315,6 +1317,29 @@ void mtk_dsi_ddp_stop(struct device *dev)
+ 	mtk_dsi_poweroff(dsi);
+ }
+ 
++/*
++ * In video mode the vertical front porch can change while the panel is on: the
++ * line time stays the same and the panel only waits longer for the next frame.
++ */
++bool mtk_dsi_can_switch_mode(struct device *dev, const struct drm_display_mode *old,
++			     const struct drm_display_mode *new)
++{
++	struct mtk_dsi *dsi = dev_get_drvdata(dev);
++
++	return dsi->driver_data->live_vfp && !dsi->dsc &&
++	       (dsi->mode_flags & MIPI_DSI_MODE_VIDEO) &&
++	       mtk_dsi_only_vfp_differs(old, new);
++}
++
++void mtk_dsi_switch_mode(struct device *dev, const struct drm_display_mode *mode)
++{
++	struct mtk_dsi *dsi = dev_get_drvdata(dev);
++
++	drm_display_mode_to_videomode(mode, &dsi->vm);
++	if (dsi->enabled)
++		writel(dsi->vm.vfront_porch, dsi->regs + DSI_VFP_NL);
++}
++
+ const struct drm_dsc_config *mtk_dsi_get_dsc(struct device *dev)
+ {
+ 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+@@ -1825,6 +1850,7 @@ static const struct mtk_dsi_driver_data mt6789_dsi_driver_data = {
+ 	.need_sleepout_ulps = true,
+ 	.mt6789_dphy_timing = true,
+ 	.poll_for_idle = true,
++	.live_vfp = true,
+ };
+ 
+ static const struct mtk_dsi_driver_data mt8186_dsi_driver_data = {
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi_mode.h b/drivers/gpu/drm/mediatek/mtk_dsi_mode.h
+new file mode 100644
+index 000000000..57670b41f
+--- /dev/null
++++ b/drivers/gpu/drm/mediatek/mtk_dsi_mode.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Compare display modes. No access to the hardware, so a KUnit test can check it. */
++#ifndef _MTK_DSI_MODE_H
++#define _MTK_DSI_MODE_H
++
++#include <drm/drm_modes.h>
++
++/* Same picture, same line time, only the vertical front porch differs */
++static inline bool mtk_dsi_only_vfp_differs(const struct drm_display_mode *old,
++					    const struct drm_display_mode *new)
++{
++	struct drm_display_mode m;
++	int diff = new->vsync_start - old->vsync_start;
++
++	drm_mode_init(&m, old);
++	m.vsync_start += diff;
++	m.vsync_end += diff;
++	m.vtotal += diff;
++
++	return diff && new->vsync_start > new->vdisplay &&
++	       drm_mode_match(&m, new, DRM_MODE_MATCH_TIMINGS |
++			      DRM_MODE_MATCH_CLOCK | DRM_MODE_MATCH_FLAGS |
++			      DRM_MODE_MATCH_3D_FLAGS);
++}
++
++#endif

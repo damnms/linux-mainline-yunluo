@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:58:22 +0100
+Subject: [PATCH 094/179] usb: musb: mediatek: Do not change the role through
+ the sysfs file
+
+mode_store() of the musb core holds a spinlock while it calls the glue
+layer. mtk_musb_set_mode() then powers the PHY on or off and changes its
+mode, and these functions take a mutex. The role change also bypasses the
+USB role switch, so the switch goes on reporting the old role.
+
+Refuse the change with -EOPNOTSUPP. The role switch has its own sysfs file
+for user space, if the driver allows it. During the probe the core asks for
+the mode the driver has chosen already, so there is nothing to do.
+
+This concerns all SoCs with this glue layer: MT2701, MT6789, MT7623 and
+MT8516.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in
+QEMU with a simulated controller, not on a board that uses the file.
+---
+ drivers/usb/musb/mediatek.c | 38 +++++--------------------------------
+ 1 file changed, 5 insertions(+), 33 deletions(-)
+
+diff --git a/drivers/usb/musb/mediatek.c b/drivers/usb/musb/mediatek.c
+index 45eea9aaa..cc087c02f 100644
+--- a/drivers/usb/musb/mediatek.c
++++ b/drivers/usb/musb/mediatek.c
+@@ -217,39 +217,11 @@ static u16 mtk_musb_clearw(void __iomem *addr, unsigned int offset)
+ 
+ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
+ {
+-	struct device *dev = musb->controller;
+-	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
+-	enum phy_mode new_mode;
+-	enum usb_role new_role;
+-
+-	switch (mode) {
+-	case MUSB_HOST:
+-		new_mode = PHY_MODE_USB_HOST;
+-		new_role = USB_ROLE_HOST;
+-		break;
+-	case MUSB_PERIPHERAL:
+-		new_mode = PHY_MODE_USB_DEVICE;
+-		new_role = USB_ROLE_DEVICE;
+-		break;
+-	case MUSB_OTG:
+-		new_mode = PHY_MODE_USB_OTG;
+-		new_role = USB_ROLE_NONE;
+-		break;
+-	default:
+-		dev_err(glue->dev, "Invalid mode request\n");
+-		return -EINVAL;
+-	}
+-
+-	if (glue->phy_mode == new_mode)
+-		return 0;
+-
+-	if (musb->port_mode != MUSB_OTG) {
+-		dev_err(glue->dev, "Does not support changing modes\n");
+-		return -EINVAL;
+-	}
+-
+-	mtk_otg_switch_set(glue, new_role);
+-	return 0;
++	/*
++	 * Only the role switch changes the role. The sysfs file "mode" ends up
++	 * here under a spinlock, but the PHY functions sleep.
++	 */
++	return musb->is_initialized ? -EOPNOTSUPP : 0;
+ }
+ 
+ static int mtk_musb_init(struct musb *musb)

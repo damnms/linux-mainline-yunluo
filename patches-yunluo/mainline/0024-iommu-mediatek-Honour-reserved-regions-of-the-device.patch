@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:32 +0100
+Subject: [PATCH 024/179] iommu/mediatek: Honour reserved regions of the
+ devicetree
+
+A bootloader can leave the display controller scanning out a framebuffer.
+The devicetree describes that buffer with iommu-addresses in a reserved
+memory node, but the driver returns only the regions of its own table, so
+the scanout faults as soon as the display attaches to the IOMMU.
+
+Add the regions of the devicetree. The core maps them before the first
+attach, when the page table does not exist yet. Refuse the mapping then;
+the core repeats it after the attach.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): the picture of the bootloader stays until the
+display driver takes over.
+---
+ drivers/iommu/mtk_iommu.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/iommu/mtk_iommu.c b/drivers/iommu/mtk_iommu.c
+index e3d471701..809784bf5 100644
+--- a/drivers/iommu/mtk_iommu.c
++++ b/drivers/iommu/mtk_iommu.c
+@@ -13,6 +13,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iommu.h>
++#include <linux/of_iommu.h>
+ #include <linux/iopoll.h>
+ #include <linux/io-pgtable.h>
+ #include <linux/list.h>
+@@ -814,6 +815,13 @@ static int mtk_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ {
+ 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+ 
++	/*
++	 * The page table exists only after the first attach. The IOMMU core
++	 * maps firmware regions (iommu-addresses) again after attaching.
++	 */
++	if (!dom->iop)
++		return -ENODEV;
++
+ 	/* The "4GB mode" M4U physically can not use the lower remap of Dram. */
+ 	if (dom->bank->parent_data->enable_4GB)
+ 		paddr |= BIT_ULL(32);
+@@ -864,6 +872,9 @@ static phys_addr_t mtk_iommu_iova_to_phys(struct iommu_domain *domain,
+ 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+ 	phys_addr_t pa;
+ 
++	if (!dom->iop)
++		return 0;
++
+ 	pa = dom->iop->iova_to_phys(dom->iop, iova);
+ 	if (IS_ENABLED(CONFIG_PHYS_ADDR_T_64BIT) &&
+ 	    dom->bank->parent_data->enable_4GB &&
+@@ -1033,6 +1044,9 @@ static void mtk_iommu_get_resv_regions(struct device *dev,
+ 	struct iommu_resv_region *region;
+ 	int prot = IOMMU_WRITE | IOMMU_READ;
+ 
++	/* Firmware mappings from the devicetree, e.g. a boot framebuffer */
++	of_iommu_get_resv_regions(dev, head);
++
+ 	if ((int)regionid < 0)
+ 		return;
+ 	curdom = data->plat_data->iova_region + regionid;

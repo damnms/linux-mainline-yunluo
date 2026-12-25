@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysretq0 <sysretq0@proton.me>
+Date: Mon, 23 Nov 2026 18:00:00 +0000
+Subject: [PATCH 087/179] dt-bindings: phy: mediatek,tphy: Add MT6789
+ compatible
+
+MT6789 has a USB2 T-PHY of version 2. It needs a compatible of its own,
+because the PHY does not see VBUS and the driver has to report it to the
+USB controller.
+
+Signed-off-by: sysretq0 <sysretq0@proton.me>
+[damnms: split by subsystem, this is one of three parts, new text]
+---
+ Documentation/devicetree/bindings/phy/mediatek,tphy.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/phy/mediatek,tphy.yaml b/Documentation/devicetree/bindings/phy/mediatek,tphy.yaml
+index 8b240cfd5..d2894b8e5 100644
+--- a/Documentation/devicetree/bindings/phy/mediatek,tphy.yaml
++++ b/Documentation/devicetree/bindings/phy/mediatek,tphy.yaml
+@@ -78,6 +78,7 @@ properties:
+       - items:
+           - enum:
+               - mediatek,mt2712-tphy
++              - mediatek,mt6789-tphy
+               - mediatek,mt6893-tphy
+               - mediatek,mt7629-tphy
+               - mediatek,mt7981-tphy

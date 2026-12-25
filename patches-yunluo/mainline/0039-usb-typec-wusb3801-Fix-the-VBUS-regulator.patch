@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:57:07 +0100
+Subject: [PATCH 039/179] usb: typec: wusb3801: Fix the VBUS regulator
+
+The binding has vbus-supply in the connector node, but the driver looked
+for it in the node of the chip. It got a dummy regulator then and never
+turned VBUS on. Take the one of the connector. Without a regulator nothing
+changes.
+
+Also do not count VBUS as on if turning it on failed. Turning it off later
+would underflow the use count of the regulator.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
+with simulated chips and registers in memory, not yet on the tablet.
+
+Fixes: d016cbe4d7ac ("usb: typec: Support the WUSB3801 port controller")
+---
+ drivers/usb/typec/wusb3801.c | 54 +++++++++++++++++++++++-------------
+ 1 file changed, 35 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/usb/typec/wusb3801.c b/drivers/usb/typec/wusb3801.c
+index fe231095e..cfa3fe8f6 100644
+--- a/drivers/usb/typec/wusb3801.c
++++ b/drivers/usb/typec/wusb3801.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/i2c.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/usb/typec.h>
+@@ -217,6 +218,29 @@ static int wusb3801_hw_init(struct wusb3801 *wusb3801)
+ 			    wusb3801_map_port_type(wusb3801->port_type));
+ }
+ 
++static int wusb3801_set_vbus(struct wusb3801 *wusb3801, bool on)
++{
++	int ret;
++
++	if (on == wusb3801->vbus_on)
++		return 0;
++
++	if (!wusb3801->vbus_supply)
++		ret = 0;
++	else if (on)
++		ret = regulator_enable(wusb3801->vbus_supply);
++	else
++		ret = regulator_disable(wusb3801->vbus_supply);
++
++	if (ret)
++		dev_warn(wusb3801->dev, "Failed to %s VBUS: %d\n",
++			 on ? "enable" : "disable", ret);
++	else
++		wusb3801->vbus_on = on;
++
++	return ret;
++}
++
+ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
+ {
+ 	struct typec_port *port = wusb3801->port;
+@@ -233,19 +257,7 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
+ 
+ 	partner_type = status & WUSB3801_STAT_PARTNER;
+ 
+-	if (partner_type == WUSB3801_STAT_PARTNER_SNK) {
+-		if (!wusb3801->vbus_on) {
+-			ret = regulator_enable(wusb3801->vbus_supply);
+-			if (ret)
+-				dev_warn(dev, "Failed to enable VBUS: %d\n", ret);
+-			wusb3801->vbus_on = true;
+-		}
+-	} else {
+-		if (wusb3801->vbus_on) {
+-			regulator_disable(wusb3801->vbus_supply);
+-			wusb3801->vbus_on = false;
+-		}
+-	}
++	wusb3801_set_vbus(wusb3801, partner_type == WUSB3801_STAT_PARTNER_SNK);
+ 
+ 	if (partner_type != wusb3801->partner_type) {
+ 		struct typec_partner_desc desc = {};
+@@ -339,14 +351,19 @@ static int wusb3801_probe(struct i2c_client *client)
+ 	if (IS_ERR(wusb3801->regmap))
+ 		return PTR_ERR(wusb3801->regmap);
+ 
+-	wusb3801->vbus_supply = devm_regulator_get(dev, "vbus");
+-	if (IS_ERR(wusb3801->vbus_supply))
+-		return PTR_ERR(wusb3801->vbus_supply);
+-
+ 	connector = device_get_named_child_node(dev, "connector");
+ 	if (!connector)
+ 		return -ENODEV;
+ 
++	wusb3801->vbus_supply = devm_of_regulator_get_optional(dev, to_of_node(connector),
++							       "vbus");
++	if (IS_ERR(wusb3801->vbus_supply)) {
++		ret = PTR_ERR(wusb3801->vbus_supply);
++		if (ret != -ENODEV)
++			goto err_put_connector;
++		wusb3801->vbus_supply = NULL;
++	}
++
+ 	ret = typec_get_fw_cap(&wusb3801->cap, connector);
+ 	if (ret)
+ 		goto err_put_connector;
+@@ -409,8 +426,7 @@ static void wusb3801_remove(struct i2c_client *client)
+ 		typec_unregister_partner(wusb3801->partner);
+ 	typec_unregister_port(wusb3801->port);
+ 
+-	if (wusb3801->vbus_on)
+-		regulator_disable(wusb3801->vbus_supply);
++	wusb3801_set_vbus(wusb3801, false);
+ }
+ 
+ static const struct of_device_id wusb3801_of_match[] = {

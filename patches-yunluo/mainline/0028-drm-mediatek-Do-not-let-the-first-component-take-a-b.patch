@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysretq0 <sysretq0@proton.me>
+Date: Fri, 27 Nov 2026 04:25:38 +0700
+Subject: [PATCH 028/179] drm/mediatek: Do not let the first component take a
+ background input
+
+OVL can blend its layers with the output of the OVL before it or with a
+fixed colour. The driver switches the input on for the second component of
+a path, but relies on the reset value for the first one. If the bootloader
+used an OVL in the middle of its path and Linux starts the path with it,
+the input stays on, and OVL waits for a component that has no clock.
+
+Switch it off for the first component. The reset value is off, so nothing
+changes for a display that starts from reset.
+
+Signed-off-by: sysretq0 <sysretq0@proton.me>
+[damnms: split from "drm/mediatek: Add MT6789 DSI and hardware DSC 1.1
+support",
+new text by Claude Code (Anthropic)]
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 24e31252a..3cbe414e0 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -410,7 +410,9 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
+ 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+ 		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+ 
+-		if (i == 1)
++		if (i == 0)
++			mtk_ddp_comp_bgclr_in_off(comp);
++		else if (i == 1)
+ 			mtk_ddp_comp_bgclr_in_on(comp);
+ 
+ 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:28 +0100
+Subject: [PATCH 005/179] media: i2c: hi846: Report the full pixel array as
+ default crop
+
+V4L2_SEL_TGT_CROP_DEFAULT returns the crop of the current mode. The default
+crop is a property of the sensor and must not follow the mode; libcamera
+takes it for the active area. Return the same rectangle as for the crop
+bounds.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781) with libcamera.
+
+Fixes: e8c0882685f9 ("media: i2c: add driver for the SK Hynix Hi-846 8M pixel camera")
+---
+ drivers/media/i2c/hi846.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 931dbbb18..5f8cda7d8 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1852,7 +1852,6 @@ static int hi846_get_selection(struct v4l2_subdev *sd,
+ 
+ 	switch (sel->target) {
+ 	case V4L2_SEL_TGT_CROP:
+-	case V4L2_SEL_TGT_CROP_DEFAULT:
+ 		mutex_lock(&hi846->mutex);
+ 		switch (sel->which) {
+ 		case V4L2_SUBDEV_FORMAT_TRY:
+@@ -1864,6 +1863,7 @@ static int hi846_get_selection(struct v4l2_subdev *sd,
+ 		}
+ 		mutex_unlock(&hi846->mutex);
+ 		return 0;
++	case V4L2_SEL_TGT_CROP_DEFAULT:
+ 	case V4L2_SEL_TGT_CROP_BOUNDS:
+ 	case V4L2_SEL_TGT_NATIVE_SIZE:
+ 		sel->r.top = 0;

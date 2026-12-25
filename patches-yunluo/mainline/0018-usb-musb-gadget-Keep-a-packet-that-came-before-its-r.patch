@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:11:35 +0100
+Subject: [PATCH 018/179] usb: musb: gadget: Keep a packet that came before its
+ request
+
+When a request is queued to an idle OUT endpoint, musb_ep_restart()
+flushes the FIFO. A packet that arrived while no request was queued is
+lost, although the host got the ACK for it. This happens whenever the
+gadget driver is slower than the host for a moment. The data then
+arrives with a hole of 512 bytes: "adb push" of 100 MB broke in about
+every second run, because adbd lost track of its packets.
+
+The flush came in to keep rxstate() from completing the request within
+usb_ep_queue(). Fetch the packet in an irq_work instead. This has the
+same context as the interrupt that would have fetched it.
+
+Look for a waiting packet also when a completion is running, since
+nobody does so after it.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+
+Fixes: 3fc137386c46 ("usb: musb: Fix hardware lockup on first Rx endpoint request")
+---
+ drivers/usb/musb/Kconfig       |  1 +
+ drivers/usb/musb/musb_core.h   |  3 ++
+ drivers/usb/musb/musb_gadget.c | 52 ++++++++++++++++++++++++++++------
+ 3 files changed, 48 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/usb/musb/Kconfig b/drivers/usb/musb/Kconfig
+index 1b0d27d8e..8fa40dd2b 100644
+--- a/drivers/usb/musb/Kconfig
++++ b/drivers/usb/musb/Kconfig
+@@ -9,6 +9,7 @@ config USB_MUSB_HDRC
+ 	tristate 'Inventra Highspeed Dual Role Controller'
+ 	depends on (USB || USB_GADGET)
+ 	depends on HAS_IOMEM
++	select IRQ_WORK
+ 	help
+ 	  Say Y here if your system has a dual role high speed USB
+ 	  controller based on the Mentor Graphics silicon IP.  Then
+diff --git a/drivers/usb/musb/musb_core.h b/drivers/usb/musb/musb_core.h
+index 91b5b6b66..893b3b9dc 100644
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -13,6 +13,7 @@
+ #include <linux/slab.h>
+ #include <linux/list.h>
+ #include <linux/interrupt.h>
++#include <linux/irq_work.h>
+ #include <linux/errno.h>
+ #include <linux/timer.h>
+ #include <linux/device.h>
+@@ -288,6 +289,8 @@ struct musb {
+ 	struct delayed_work	deassert_reset_work;
+ 	struct delayed_work	finish_resume_work;
+ 	struct delayed_work	gadget_work;
++	struct irq_work		rx_work;
++	unsigned long		rx_pending;	/* endpoints for rx_work */
+ 	u16			hwvers;
+ 
+ 	u16			intrrxe;
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+index 016d3f3fc..f036611b8 100644
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1162,21 +1162,51 @@ void musb_free_request(struct usb_ep *ep, struct usb_request *req)
+  */
+ void musb_ep_restart(struct musb *musb, struct musb_request *req)
+ {
+-	u16 csr;
+ 	void __iomem *epio = req->ep->hw_ep->regs;
+ 
+ 	trace_musb_req_start(req);
+ 	musb_ep_select(musb->mregs, req->epnum);
+ 	if (req->tx) {
+ 		txstate(musb, req);
+-	} else {
+-		csr = musb_readw(epio, MUSB_RXCSR);
+-		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;
+-		musb_writew(epio, MUSB_RXCSR, csr);
+-		musb_writew(epio, MUSB_RXCSR, csr);
++	} else if (musb_readw(epio, MUSB_RXCSR) & MUSB_RXCSR_RXPKTRDY) {
++		/*
++		 * A packet came while no request was queued, and its interrupt
++		 * is gone. The host has its ACK, so the packet must not get
++		 * lost. It may complete the request, which must not happen
++		 * within usb_ep_queue().
++		 */
++		musb->rx_pending |= BIT(req->epnum);
++		irq_work_queue(&musb->rx_work);
+ 	}
+ }
+ 
++/* Fetch the packets that were waiting when their request was queued */
++static void musb_gadget_rx_work(struct irq_work *work)
++{
++	struct musb *musb = container_of(work, struct musb, rx_work);
++	unsigned long flags, pending;
++	unsigned int epnum;
++
++	spin_lock_irqsave(&musb->lock, flags);
++	pending = musb->rx_pending;
++	musb->rx_pending = 0;
++	for_each_set_bit(epnum, &pending, MUSB_C_NUM_EPS) {
++		struct musb_hw_ep *hw_ep = &musb->endpoints[epnum];
++		struct musb_ep *musb_ep = hw_ep->is_shared_fifo ?
++					  &hw_ep->ep_in : &hw_ep->ep_out;
++		struct musb_request *req = next_request(musb_ep);
++
++		if (!req)
++			continue;
++
++		musb_ep_select(musb->mregs, epnum);
++		/* The interrupt handler may have been faster */
++		if (musb_readw(hw_ep->regs, MUSB_RXCSR) & MUSB_RXCSR_RXPKTRDY)
++			rxstate(musb, req);
++	}
++	spin_unlock_irqrestore(&musb->lock, flags);
++}
++
+ static int musb_ep_restart_resume_work(struct musb *musb, void *data)
+ {
+ 	struct musb_request *req = data;
+@@ -1244,8 +1274,12 @@ static int musb_gadget_queue(struct usb_ep *ep, struct usb_request *req,
+ 	/* add request to the list */
+ 	list_add_tail(&request->list, &musb_ep->req_list);
+ 
+-	/* it this is the head of the queue, start i/o ... */
+-	if (!musb_ep->busy && &request->list == musb_ep->req_list.next) {
++	/*
++	 * If this is the head of the queue, start i/o. A completion that runs
++	 * right now does not look for a waiting OUT packet afterwards.
++	 */
++	if ((!musb_ep->busy || !request->tx) &&
++	    &request->list == musb_ep->req_list.next) {
+ 		status = musb_queue_resume_work(musb,
+ 						musb_ep_restart_resume_work,
+ 						request);
+@@ -1787,6 +1821,7 @@ int musb_gadget_setup(struct musb *musb)
+ 	/* don't support otg protocols */
+ 	musb->g.is_otg = 0;
+ 	INIT_DELAYED_WORK(&musb->gadget_work, musb_gadget_work);
++	init_irq_work(&musb->rx_work, musb_gadget_rx_work);
+ 	musb_g_init_endpoints(musb);
+ 
+ 	musb->is_active = 0;
+@@ -1810,6 +1845,7 @@ void musb_gadget_cleanup(struct musb *musb)
+ 
+ 	cancel_delayed_work_sync(&musb->gadget_work);
+ 	usb_del_gadget_udc(&musb->g);
++	irq_work_sync(&musb->rx_work);
+ }
+ 
+ /*

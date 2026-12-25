@@ -1,0 +1,1434 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:59 +0100
+Subject: [PATCH 179/179] arm64: dts: mediatek: Add Xiaomi Redmi Pad
+
+Add the Xiaomi Redmi Pad (yunluo): UFS, microSD, USB with a Type-C
+controller, display with backlight and touchscreen, GPU, charger and
+battery, speakers and microphones, both cameras, accelerometer, light
+sensor, keys, lid switch and RTC.
+
+The memory node and the reserved areas at its end describe the variant with
+4 GB. The bootloader corrects the size only if it hands this devicetree
+over.
+
+Thermal zones for the battery, the case and the board slow the CPUs and the
+GPU down in two steps. The tablet switches off when the battery reaches 60
+degrees, the limit of the vendor kernel. The zones of the board have no
+such point, because a broken thermistor would keep the tablet from
+starting.
+
+A 5 V charger may deliver 2 A, and the battery takes up to 1984 mA, the
+values of the vendor. The drivers choose less for other ports, a cold
+battery or a warm board. Both ways from the USB port to the D+ and D- pins
+of the charger are described, the switch behind GPIO 107 and the one in the
+PHY. The vendor kernel moves both, it is not known which one the board
+uses.
+
+Claude Code (Anthropic) wrote the code and this text. An earlier version
+was tested on that tablet, which runs Android on it. Not tested there: the
+volume keys, the lid switch, a 2 A charger and the USB host role.
+---
+ arch/arm64/boot/dts/mediatek/Makefile         |    1 +
+ .../dts/mediatek/mt8781-xiaomi-yunluo.dts     | 1380 +++++++++++++++++
+ 2 files changed, 1381 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index a86fb313b..2ab1d3eb3 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -179,6 +179,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8395-radxa-nio-12l-8-hd-panel.dtbo
+ mt8395-radxa-nio-12l-8-hd-panel-dtbs := mt8395-radxa-nio-12l.dtb mt8395-radxa-nio-12l-8-hd-panel.dtbo
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8395-radxa-nio-12l-8-hd-panel.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8516-pumpkin.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt8781-xiaomi-yunluo.dtb
+ 
+ # Device tree overlays support
+ DTC_FLAGS_mt7986a-bananapi-bpi-r3 := -@
+diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+new file mode 100644
+index 000000000..9b71d4b2a
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+@@ -0,0 +1,1380 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Xiaomi Redmi Pad (yunluo)
++ *
++ * The addresses, pins and voltages come from the device tree the bootloader
++ * passes on the tablet and from the GPL-2.0 source of the vendor kernel,
++ * arch/arm64/boot/dts/mediatek/yunluo.dts and the files it includes:
++ * Copyright (c) 2021 MediaTek Inc.
++ * Copyright (C) 2022 XiaoMi, Inc.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
++#include <dt-bindings/input/gpio-keys.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/media/video-interface-devices.h>
++#include <dt-bindings/pinctrl/mt6789-pinfunc.h>
++#include "mt6789.dtsi"
++
++/*
++ * Two steps for a warm tablet: first give up at most the upper half of the
++ * operating points of the CPUs and of the GPU, then as many as it takes.
++ */
++#define COOLING_CPUS(max) \
++	<&cpu0 THERMAL_NO_LIMIT max>, <&cpu1 THERMAL_NO_LIMIT max>, \
++	<&cpu2 THERMAL_NO_LIMIT max>, <&cpu3 THERMAL_NO_LIMIT max>, \
++	<&cpu4 THERMAL_NO_LIMIT max>, <&cpu5 THERMAL_NO_LIMIT max>, \
++	<&cpu6 THERMAL_NO_LIMIT max>, <&cpu7 THERMAL_NO_LIMIT max>
++#define COOLING_HALF COOLING_CPUS(7), <&gpu THERMAL_NO_LIMIT 3>
++#define COOLING_ALL COOLING_CPUS(THERMAL_NO_LIMIT), \
++	<&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>
++
++/* 100k thermistor against 100k to 1.8 V: millidegrees Celsius, millivolts */
++#define BOARD_NTC_TABLE \
++	<(-40000) 1760>, <(-35000) 1744>, <(-30000) 1722>, <(-25000) 1693>, \
++	<(-20000) 1656>, <(-15000) 1610>, <(-10000) 1553>, <(-5000) 1485>, \
++	<0 1406>, <5000 1317>, <10000 1219>, <15000 1115>, \
++	<20000 1007>, <25000 900>, <30000 796>, <35000 697>, \
++	<40000 605>, <45000 523>, <50000 449>, <55000 384>, \
++	<60000 327>, <65000 279>, <70000 237>, <75000 202>, \
++	<80000 172>, <85000 147>, <90000 125>, <95000 107>, \
++	<100000 92>, <105000 79>, <110000 68>, <115000 59>, \
++	<120000 51>, <125000 44>
++
++/ {
++	model = "Xiaomi Redmi Pad";
++	compatible = "xiaomi,yunluo", "mediatek,mt8781", "mediatek,mt6789";
++	chassis-type = "tablet";
++
++	aliases {
++		i2c0 = &i2c0;
++		i2c1 = &i2c1;
++		i2c3 = &i2c3;
++		i2c4 = &i2c4;
++		i2c5 = &i2c5;
++		i2c6 = &i2c6;
++		i2c7 = &i2c7;
++		i2c8 = &i2c8;
++	};
++
++	/*
++	 * Limits and curves of the vendor device tree. The curves run from full
++	 * down to 3.35 V. The vendor allows 3600 mA from 10 degrees on, 2340 mA
++	 * from 5 degrees on, and 704 mA below that. The middle one is the limit
++	 * here, the driver takes care of the lowest.
++	 */
++	battery: battery {
++		compatible = "simple-battery";
++		device-chemistry = "lithium-ion-polymer";
++		constant-charge-voltage-max-microvolt = <4450000>;
++		constant-charge-current-max-microamp = <2340000>;
++		charge-full-design-microamp-hours = <8000000>;
++		factory-internal-resistance-micro-ohms = <82000>;
++		resistance-temp-table = <50 80>, <25 100>, <10 138>, <0 211>, <(-7) 427>;
++		operating-range-celsius = <(-10) 60>;
++		ocv-capacity-celsius = <50 25 10 0 (-7)>;
++		ocv-capacity-table-0 =
++			<4422000 100>, <4361000 95>, <4306000 90>,
++			<4246000 85>, <4185000 80>, <4127000 75>,
++			<4073000 70>, <4022000 65>, <3977000 60>,
++			<3919000 55>, <3876000 50>, <3847000 45>,
++			<3824000 40>, <3804000 35>, <3788000 30>,
++			<3755000 25>, <3732000 20>, <3704000 15>,
++			<3680000 10>, <3642000 5>, <3599000 4>,
++			<3543000 3>, <3467000 2>, <3356000 1>,
++			<3148000 0>;
++		ocv-capacity-table-1 =
++			<4426000 100>, <4373000 95>, <4320000 90>,
++			<4260000 85>, <4199000 80>, <4140000 75>,
++			<4084000 70>, <4033000 65>, <3986000 60>,
++			<3929000 55>, <3881000 50>, <3851000 45>,
++			<3828000 40>, <3808000 35>, <3792000 30>,
++			<3772000 25>, <3750000 20>, <3723000 15>,
++			<3695000 10>, <3676000 5>, <3647000 4>,
++			<3599000 3>, <3535000 2>, <3446000 1>,
++			<3297000 0>;
++		ocv-capacity-table-2 =
++			<4434000 100>, <4386000 95>, <4334000 90>,
++			<4276000 85>, <4215000 80>, <4154000 75>,
++			<4097000 70>, <4046000 65>, <3993000 60>,
++			<3929000 55>, <3889000 50>, <3859000 45>,
++			<3834000 40>, <3814000 35>, <3797000 30>,
++			<3779000 25>, <3756000 20>, <3728000 15>,
++			<3700000 10>, <3678000 5>, <3649000 4>,
++			<3601000 3>, <3540000 2>, <3457000 1>,
++			<3331000 0>;
++		ocv-capacity-table-3 =
++			<4435000 100>, <4383000 95>, <4332000 90>,
++			<4275000 85>, <4215000 80>, <4156000 75>,
++			<4099000 70>, <4046000 65>, <3990000 60>,
++			<3929000 55>, <3887000 50>, <3856000 45>,
++			<3831000 40>, <3810000 35>, <3793000 30>,
++			<3778000 25>, <3758000 20>, <3728000 15>,
++			<3696000 10>, <3666000 5>, <3639000 4>,
++			<3593000 3>, <3529000 2>, <3443000 1>,
++			<3316000 0>;
++		ocv-capacity-table-4 =
++			<4438000 100>, <4374000 95>, <4319000 90>,
++			<4261000 85>, <4201000 80>, <4142000 75>,
++			<4084000 70>, <4026000 65>, <3964000 60>,
++			<3911000 55>, <3872000 50>, <3842000 45>,
++			<3818000 40>, <3799000 35>, <3785000 30>,
++			<3771000 25>, <3747000 20>, <3711000 15>,
++			<3681000 10>, <3640000 5>, <3610000 4>,
++			<3563000 3>, <3501000 2>, <3421000 1>,
++			<3358000 0>;
++	};
++
++	battery_supervisor: battery-supervisor {
++		compatible = "xiaomi,yunluo-battery";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&pmic_adc MT6358_AUXADC_BATADC>,
++			      <&pmic_adc MT6358_AUXADC_BAT_TEMP>,
++			      <&auxadc 1>, <&auxadc 3>;
++		io-channel-names = "voltage", "temperature",
++				   "charger-temperature", "board-temperature";
++		/* /CE of the charger */
++		charge-enable-gpios = <&pio 3 GPIO_ACTIVE_LOW>;
++		monitored-battery = <&battery>;
++		nvmem-cells = <&state_of_charge>;
++		nvmem-cell-names = "state-of-charge";
++		power-supplies = <&charger>;
++		mediatek,pmic = <&pmic>;
++		shunt-resistor-micro-ohms = <5000>;
++	};
++
++	chosen {
++		ranges;
++		#address-cells = <2>;
++		#size-cells = <2>;
++
++		/* Overlay layer 3 of the bootloader, the topmost one. */
++		framebuffer0: framebuffer@fec1d000 {
++			compatible = "simple-framebuffer";
++			reg = <0x0 0xfec1d000 0x0 (1200 * 2000 * 4)>;
++			width = <1200>;
++			height = <2000>;
++			stride = <(1200 * 4)>;
++			format = "a8r8g8b8";
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		pinctrl-names = "default";
++		pinctrl-0 = <&hall_pins>;
++
++		/* Hall sensor. Only opening the cover wakes the tablet. */
++		switch-lid {
++			label = "Lid Switch";
++			gpios = <&pio 5 GPIO_ACTIVE_LOW>;
++			linux,input-type = <EV_SW>;
++			linux,code = <SW_LID>;
++			debounce-interval = <20>;
++			wakeup-event-action = <EV_ACT_DEASSERTED>;
++			wakeup-source;
++		};
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x0 0x40000000 0x1 0x00000000>;
++	};
++
++	cam_front_avdd: regulator-cam-front-avdd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-front-avdd";
++		gpio = <&pio 158 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <1000>;
++	};
++
++	/*
++	 * Three external LDOs, switched by GPIO. Their fixed output voltage is
++	 * not known.
++	 */
++	cam_rear_avdd: regulator-cam-rear-avdd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-rear-avdd";
++		gpio = <&pio 0 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <2000>;
++	};
++
++	cam_rear_dvdd: regulator-cam-rear-dvdd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-rear-dvdd";
++		gpio = <&pio 159 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <1000>;
++	};
++
++	lcd_vneg: regulator-lcd-vneg {
++		compatible = "regulator-fixed";
++		regulator-name = "lcd_vneg";
++		regulator-min-microvolt = <5600000>;
++		regulator-max-microvolt = <5600000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	/*
++	 * LCD bias outputs of the KTZ8866. The bootloader switches them on
++	 * through a register of the chip.
++	 */
++	lcd_vpos: regulator-lcd-vpos {
++		compatible = "regulator-fixed";
++		regulator-name = "lcd_vpos";
++		regulator-min-microvolt = <5600000>;
++		regulator-max-microvolt = <5600000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	reserved-memory {
++		ranges;
++		#address-cells = <2>;
++		#size-cells = <2>;
++
++		aee-debug-kinfo@48080000 {
++			reg = <0x0 0x48080000 0x0 0x00010000>;
++			no-map;
++		};
++
++		/* Same area and layout as in the vendor kernel */
++		ramoops@48090000 {
++			compatible = "ramoops";
++			reg = <0x0 0x48090000 0x0 0x000e0000>;
++			record-size = <0x1000>;
++			console-size = <0x40000>;
++			ftrace-size = <0x1000>;
++			pmsg-size = <0x10000>;
++			no-map;
++		};
++
++		minirdump@48170000 {
++			reg = <0x0 0x48170000 0x0 0x00010000>;
++			no-map;
++		};
++
++		bl31@48200000 {
++			reg = <0x0 0x48200000 0x0 0x00200000>;
++			no-map;
++		};
++
++		crypto-hw@48401000 {
++			reg = <0x0 0x48401000 0x0 0x00001000>;
++			no-map;
++		};
++
++		aee-lk@50700000 {
++			reg = <0x0 0x50700000 0x0 0x00800000>;
++			no-map;
++		};
++
++		tee@70000000 {
++			reg = <0x0 0x70000000 0x0 0x03200000>;
++			no-map;
++		};
++
++		/*
++		 * The bootloader opens this area for the connectivity
++		 * subsystem.
++		 */
++		consys_mem: consys@7d000000 {
++			reg = <0x0 0x7d000000 0x0 0x00500000>;
++			no-map;
++		};
++
++		tee-secmem@7e400000 {
++			reg = <0x0 0x7e400000 0x0 0x00800000>;
++			no-map;
++		};
++
++		gz-log@7ec00000 {
++			reg = <0x0 0x7ec00000 0x0 0x00041000>;
++			no-map;
++		};
++
++		unmap2@7ee00000 {
++			reg = <0x0 0x7ee00000 0x0 0x00400000>;
++			no-map;
++		};
++
++		mkp@7f200000 {
++			reg = <0x0 0x7f200000 0x0 0x00200000>;
++			no-map;
++		};
++
++		gz@7f400000 {
++			reg = <0x0 0x7f400000 0x0 0x00a00000>;
++			no-map;
++		};
++
++		mcupm@7feb0000 {
++			reg = <0x0 0x7feb0000 0x0 0x00100000>;
++			no-map;
++		};
++
++		log-store@7ffbf000 {
++			reg = <0x0 0x7ffbf000 0x0 0x00040000>;
++			no-map;
++		};
++
++		emi-mbist@7ffff000 {
++			reg = <0x0 0x7ffff000 0x0 0x00001000>;
++			no-map;
++		};
++
++		scp-share@8f000000 {
++			reg = <0x0 0x8f000000 0x0 0x005a0000>;
++			no-map;
++		};
++
++		sspm-ap-share@9f560000 {
++			reg = <0x0 0x9f560000 0x0 0x00110000>;
++			no-map;
++		};
++
++		met@9f670000 {
++			reg = <0x0 0x9f670000 0x0 0x00800000>;
++			no-map;
++		};
++
++		sspm@9fe70000 {
++			reg = <0x0 0x9fe70000 0x0 0x00180000>;
++			no-map;
++		};
++
++		scp@bf800000 {
++			reg = <0x0 0xbf800000 0x0 0x00400000>;
++			no-map;
++		};
++
++		atf-log@bfc00000 {
++			reg = <0x0 0xbfc00000 0x0 0x00200000>;
++			no-map;
++		};
++
++		dramc-rk0@bffff000 {
++			reg = <0x0 0xbffff000 0x0 0x00001000>;
++			no-map;
++		};
++
++		dfd-mcu-dump@fe000000 {
++			reg = <0x0 0xfe000000 0x0 0x00100000>;
++			no-map;
++		};
++
++		/*
++		 * Bootloader framebuffer, scanned out by OVL0. Mapped 1:1 in
++		 * the display IOMMU, so the scanout keeps working once larb0
++		 * routes OVL0 through the IOMMU.
++		 */
++		lk_fb: framebuffer@fe2c3000 {
++			reg = <0x0 0xfe2c3000 0x0 0x01d3c000>;
++			iommu-addresses = <&ovl0 0x0 0xfe2c3000 0x0 0x01d3c000>;
++			no-map;
++		};
++
++		tee-ree@13f200000 {
++			reg = <0x1 0x3f200000 0x0 0x00c00000>;
++			no-map;
++		};
++
++		tee-log@13fe00000 {
++			reg = <0x1 0x3fe00000 0x0 0x00020000>;
++			no-map;
++		};
++
++		dramc-rk1@13ffff000 {
++			reg = <0x1 0x3ffff000 0x0 0x00001000>;
++			no-map;
++		};
++	};
++
++	/*
++	 * The line output drives the speakers of the left side, the receiver
++	 * output those of the right side.
++	 */
++	sound {
++		model = "mt6789-mt6366";
++		compatible = "mediatek,mt6789-mt6366-sound";
++		aux-devs = <&spk_left_one>, <&spk_left_two>,
++			   <&spk_right_one>, <&spk_right_two>;
++		audio-routing =
++			"SpkrLeft One IN", "LINEOUT L",
++			"SpkrLeft Two IN", "LINEOUT L",
++			"SpkrRight One IN", "Receiver",
++			"SpkrRight Two IN", "Receiver";
++		pinctrl-0 = <&aud_clk_mosi_off>;
++		pinctrl-1 = <&aud_clk_mosi_on>;
++		pinctrl-2 = <&aud_clk_miso_off>;
++		pinctrl-3 = <&aud_clk_miso_on>;
++		pinctrl-4 = <&aud_dat_miso_off>;
++		pinctrl-5 = <&aud_dat_miso_on>;
++		pinctrl-6 = <&aud_dat_mosi_off>;
++		pinctrl-7 = <&aud_dat_mosi_on>;
++		pinctrl-names = "aud_clk_mosi_off",
++				"aud_clk_mosi_on",
++				"aud_clk_miso_off",
++				"aud_clk_miso_on",
++				"aud_dat_miso_off",
++				"aud_dat_miso_on",
++				"aud_dat_mosi_off",
++				"aud_dat_mosi_on";
++		mediatek,platform = <&afe>;
++
++		adda-dai-link {
++			link-name = "ADDA_BE";
++
++			codec {
++				sound-dai = <&mt6366codec>;
++			};
++		};
++	};
++
++	/* Next to the SoC */
++	ap_ntc: thermal-sensor-ap {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&auxadc 0>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = BOARD_NTC_TABLE;
++	};
++
++	/* Next to the charger */
++	charger_ntc: thermal-sensor-charger {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&auxadc 1>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = BOARD_NTC_TABLE;
++	};
++
++	/* Follows the temperature of the case */
++	case_ntc: thermal-sensor-case {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&auxadc 3>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = BOARD_NTC_TABLE;
++	};
++
++	/* Next to the backlight driver */
++	backlight_ntc: thermal-sensor-backlight {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&auxadc 4>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = BOARD_NTC_TABLE;
++	};
++
++	thermal-zones {
++		ap-board-thermal {
++			polling-delay = <5000>;
++			polling-delay-passive = <5000>;
++			thermal-sensors = <&ap_ntc>;
++
++			trips {
++				ap_board_warm: trip-warm {
++					temperature = <60000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				ap_board_hot: trip-hot {
++					temperature = <70000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&ap_board_warm>;
++					cooling-device = COOLING_HALF;
++				};
++
++				map1 {
++					trip = <&ap_board_hot>;
++					cooling-device = COOLING_ALL;
++				};
++			};
++		};
++
++		/*
++		 * The vendor kernel switches off at 60 degrees. Charging ends
++		 * on its own before that, see the battery node.
++		 */
++		battery-thermal {
++			polling-delay = <5000>;
++			polling-delay-passive = <5000>;
++			thermal-sensors = <&battery_supervisor>;
++
++			trips {
++				battery_warm: trip-warm {
++					temperature = <45000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				battery_hot: trip-hot {
++					temperature = <50000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				trip-crit {
++					temperature = <60000>;
++					hysteresis = <1000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&battery_warm>;
++					cooling-device = COOLING_HALF;
++				};
++
++				map1 {
++					trip = <&battery_hot>;
++					cooling-device = COOLING_ALL;
++				};
++			};
++		};
++
++		charger-thermal {
++			thermal-sensors = <&charger_ntc>;
++		};
++
++		case-thermal {
++			polling-delay = <5000>;
++			polling-delay-passive = <5000>;
++			thermal-sensors = <&case_ntc>;
++
++			trips {
++				case_warm: trip-warm {
++					temperature = <43000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				case_hot: trip-hot {
++					temperature = <48000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&case_warm>;
++					cooling-device = COOLING_HALF;
++				};
++
++				map1 {
++					trip = <&case_hot>;
++					cooling-device = COOLING_ALL;
++				};
++			};
++		};
++
++		backlight-thermal {
++			thermal-sensors = <&backlight_ntc>;
++		};
++	};
++};
++
++&auxadc {
++	status = "okay";
++};
++
++&camif {
++	status = "okay";
++};
++
++&dsi0 {
++	/* Value of the panel vendor */
++	mediatek,cphy-hs-trail = <32>;
++
++	status = "okay";
++
++	/* Panel vendor 0x36. The tablet also comes with others. */
++	dsi_panel: panel@0 {
++		compatible = "xiaomi,yunluo-nt36523-36";
++		reg = <0>;
++		reset-gpios = <&pio 85 GPIO_ACTIVE_LOW>;
++		backlight = <&ktz8866>;
++
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&dsi0_out>;
++			};
++		};
++	};
++};
++
++&dsi0_out {
++	remote-endpoint = <&panel_in>;
++};
++
++&gpu {
++	mali-supply = <&vgpu_reg>;
++	/*
++	 * The bootloader hands over any rate; start at the lowest
++	 * operating point. The reference clock only feeds the GPU
++	 * while MFGPLL changes its rate.
++	 */
++	assigned-clocks = <&topckgen CLK_TOP_MFG_REF_SEL>,
++			  <&topckgen CLK_TOP_MFG_PLL_SEL>,
++			  <&apmixedsys CLK_APMIXED_MFGPLL>;
++	assigned-clock-parents = <&topckgen CLK_TOP_TCK_26M_MX9>,
++				 <&topckgen CLK_TOP_MFGPLL>;
++	assigned-clock-rates = <0>, <0>, <390000000>;
++
++	status = "okay";
++};
++
++&i2c0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c0_pins>;
++	clock-frequency = <400000>;
++
++	status = "okay";
++
++	typec@60 {
++		compatible = "willsemi,wusb3801";
++		reg = <0x60>;
++		interrupts-extended = <&pio 26 IRQ_TYPE_LEVEL_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&typec_pins>;
++		wakeup-source;
++
++		connector {
++			compatible = "usb-c-connector";
++			label = "USB-C";
++			data-role = "dual";
++			power-role = "dual";
++			try-power-role = "sink";
++			typec-power-opmode = "default";
++			vbus-supply = <&usb_otg_vbus>;
++			pd-disable;
++
++			port {
++				typec_hs: endpoint {
++					remote-endpoint = <&usb_role_sw>;
++				};
++			};
++		};
++	};
++};
++
++&i2c1 {
++	clock-frequency = <400000>;
++	pinctrl-0 = <&i2c1_pins>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	light-sensor@38 {
++		compatible = "rohm,bu27030";
++		reg = <0x38>;
++	};
++};
++
++/* Speaker amplifiers of the left side */
++&i2c3 {
++	clock-frequency = <400000>;
++	pinctrl-0 = <&i2c3_pins>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	spk_left_one: amplifier@28 {
++		compatible = "si-in,sia8159";
++		reg = <0x28>;
++		sound-name-prefix = "SpkrLeft One";
++	};
++
++	spk_left_two: amplifier@29 {
++		compatible = "si-in,sia8159";
++		reg = <0x29>;
++		sound-name-prefix = "SpkrLeft Two";
++	};
++};
++
++&i2c4 {
++	clock-frequency = <400000>;
++	pinctrl-0 = <&i2c4_pins>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	cam_front: camera@20 {
++		compatible = "hynix,hi846";
++		reg = <0x20>;
++		/* 24 MHz */
++		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
++		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
++		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
++		vddio-supply = <&vsim1_reg>;
++		vdda-supply = <&cam_front_avdd>;
++		vddd-supply = <&vrf12_reg>;
++		reset-gpios = <&pio 16 GPIO_ACTIVE_LOW>;
++		orientation = <MEDIA_ORIENTATION_FRONT>;
++		/* The driver reads the image out turned by 180 degrees. */
++		rotation = <270>;
++		pinctrl-0 = <&cam_front_pins>;
++		pinctrl-names = "default";
++
++		port {
++			cam_front_out: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <80000000 200000000 720000000>;
++				remote-endpoint = <&seninf_csi1_in>;
++			};
++		};
++	};
++};
++
++&i2c5 {
++	clock-frequency = <100000>;
++
++	status = "okay";
++
++	/*
++	 * 4416 mV is below 4418 mV, the vendor's limit for a
++	 * battery after 300 cycles. The vendor allows 2000 mA for the
++	 * battery and 2050 mA from the input with a 5 V charger. There
++	 * is no fast charging with a higher voltage. System voltage and
++	 * boost values are the ones the bootloader leaves.
++	 */
++	charger: charger@6a {
++		compatible = "silergy,sy6970";
++		reg = <0x6a>;
++		interrupts-extended = <&pio 4 IRQ_TYPE_EDGE_FALLING>;
++		input-current-limit-microamp = <2000000>;
++		monitored-battery = <&battery>;
++		dpdm-switch-gpios = <&pio 107 GPIO_ACTIVE_HIGH>;
++		phys = <&u2port0 PHY_TYPE_USB2>;
++		phy-names = "usb2-phy";
++		ti,battery-regulation-voltage = <4416000>;
++		ti,charge-current = <1984000>;
++		ti,termination-current = <448000>;
++		ti,precharge-current = <256000>;
++		ti,minimum-sys-voltage = <3500000>;
++		ti,boost-voltage = <4998000>;
++		ti,boost-max-current = <1100000>;
++
++		usb_otg_vbus: usb-otg-vbus {
++			regulator-name = "usb-otg-vbus";
++		};
++	};
++};
++
++&i2c6 {
++	clock-frequency = <100000>;
++
++	status = "okay";
++
++	/*
++	 * Four LED strings. The limit stays below the levels the vendor kernel
++	 * marks as high brightness (1913 and up).
++	 */
++	ktz8866: backlight@11 {
++		compatible = "kinetic,ktz8866";
++		reg = <0x11>;
++		vddpos-supply = <&lcd_vpos>;
++		vddneg-supply = <&lcd_vneg>;
++		current-num-sinks = <4>;
++		max-brightness = <1900>;
++		default-brightness = <1100>;
++	};
++};
++
++/* Speaker amplifiers of the right side */
++&i2c7 {
++	clock-frequency = <400000>;
++	pinctrl-0 = <&i2c7_pins>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	spk_right_one: amplifier@28 {
++		compatible = "si-in,sia8159";
++		reg = <0x28>;
++		sound-name-prefix = "SpkrRight One";
++	};
++
++	spk_right_two: amplifier@29 {
++		compatible = "si-in,sia8159";
++		reg = <0x29>;
++		sound-name-prefix = "SpkrRight Two";
++	};
++};
++
++&i2c8 {
++	clock-frequency = <400000>;
++	pinctrl-0 = <&i2c8_pins>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	/* CN3927, compatible with the DW9714 */
++	cam_rear_lens: camera-lens@c {
++		compatible = "dongwoon,dw9714";
++		reg = <0x0c>;
++		vcc-supply = <&vibr_reg>;
++	};
++
++	cam_rear: camera@10 {
++		compatible = "galaxycore,gc08a3";
++		reg = <0x10>;
++		/* 24 MHz */
++		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
++		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
++		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
++		dovdd-supply = <&vsim1_reg>;
++		dvdd-supply = <&cam_rear_dvdd>;
++		avdd-supply = <&cam_rear_avdd>;
++		reset-gpios = <&pio 18 GPIO_ACTIVE_LOW>;
++		lens-focus = <&cam_rear_lens>;
++		orientation = <MEDIA_ORIENTATION_BACK>;
++		rotation = <270>;
++		pinctrl-0 = <&cam_rear_pins>;
++		pinctrl-names = "default";
++
++		port {
++			cam_rear_out: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <336000000 207000000>;
++				remote-endpoint = <&seninf_csi0_in>;
++			};
++		};
++	};
++};
++
++/* The volume down key, the only one of the matrix */
++&keypad {
++	pinctrl-names = "default";
++	pinctrl-0 = <&keypad_pins>;
++	debounce-delay-ms = <32>;
++	keypad,num-rows = <1>;
++	keypad,num-columns = <1>;
++	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEDOWN)>;
++
++	status = "okay";
++};
++
++&mfg0_pd {
++	domain-supply = <&vsram_gpu_reg>;
++};
++
++&mfg1_pd {
++	domain-supply = <&vgpu_reg>;
++};
++
++/* Three C-PHY trios. The bootloader starts the PLL; the driver keeps it. */
++&mipi_tx0 {
++	phy-type = <PHY_TYPE_CPHY>;
++
++	status = "okay";
++};
++
++&mmc1 {
++	bus-width = <4>;
++	max-frequency = <200000000>;
++	cap-sd-highspeed;
++	sd-uhs-sdr12;
++	sd-uhs-sdr25;
++	sd-uhs-sdr50;
++	sd-uhs-sdr104;
++	sd-uhs-ddr50;
++	no-mmc;
++	no-sdio;
++	/* GPIO 7, the vendor detect pin, reads 1 with and without a card */
++	broken-cd;
++	vmmc-supply = <&vmch_reg>;
++	vqmmc-supply = <&vmc_reg>;
++	pinctrl-0 = <&mmc1_pins>;
++	pinctrl-1 = <&mmc1_pins>;
++	pinctrl-names = "default", "state_uhs";
++
++	status = "okay";
++};
++
++&ovl0 {
++	memory-region = <&lk_fb>;
++};
++
++&pio {
++	accel_pins: accel-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO2__FUNC_GPIO2>;
++			bias-pull-down;
++			input-enable;
++		};
++	};
++
++	aud_clk_miso_off: aud-clk-miso-off-pins {
++		pins-clk {
++			pinmux = <PINMUX_GPIO173__FUNC_GPIO173>;
++			input-enable;
++			bias-pull-down;
++		};
++	};
++
++	aud_clk_miso_on: aud-clk-miso-on-pins {
++		pins-clk {
++			pinmux = <PINMUX_GPIO173__FUNC_AUD_CLK_MISO>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	/* MTKAIF to the MT6366 codec */
++	aud_clk_mosi_off: aud-clk-mosi-off-pins {
++		pins-clk {
++			pinmux = <PINMUX_GPIO169__FUNC_GPIO169>;
++			input-enable;
++			bias-pull-down;
++		};
++	};
++
++	aud_clk_mosi_on: aud-clk-mosi-on-pins {
++		pins-clk {
++			pinmux = <PINMUX_GPIO169__FUNC_AUD_CLK_MOSI>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	aud_dat_miso_off: aud-dat-miso-off-pins {
++		pins-dat0 {
++			pinmux = <PINMUX_GPIO175__FUNC_GPIO175>;
++			input-enable;
++			bias-pull-down;
++		};
++
++		pins-dat1 {
++			pinmux = <PINMUX_GPIO176__FUNC_GPIO176>;
++			input-enable;
++			bias-disable;
++		};
++	};
++
++	aud_dat_miso_on: aud-dat-miso-on-pins {
++		pins-dat {
++			pinmux = <PINMUX_GPIO175__FUNC_AUD_DAT_MISO0>,
++				 <PINMUX_GPIO176__FUNC_AUD_DAT_MISO1>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	aud_dat_mosi_off: aud-dat-mosi-off-pins {
++		pins-dat {
++			pinmux = <PINMUX_GPIO171__FUNC_GPIO171>,
++				 <PINMUX_GPIO172__FUNC_GPIO172>;
++			input-enable;
++			bias-pull-down;
++		};
++	};
++
++	aud_dat_mosi_on: aud-dat-mosi-on-pins {
++		pins-dat {
++			pinmux = <PINMUX_GPIO171__FUNC_AUD_DAT_MOSI0>,
++				 <PINMUX_GPIO172__FUNC_AUD_DAT_MOSI1>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	cam_front_pins: cam-front-pins {
++		pins-mclk {
++			pinmux = <PINMUX_GPIO126__FUNC_CMMCLK0>;
++			drive-strength = <4>;
++		};
++	};
++
++	cam_rear_pins: cam-rear-pins {
++		pins-mclk {
++			pinmux = <PINMUX_GPIO127__FUNC_CMMCLK1>;
++			drive-strength = <4>;
++		};
++	};
++
++	hall_pins: hall-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO5__FUNC_GPIO5>;
++			bias-pull-up;
++			input-enable;
++		};
++	};
++
++	i2c0_pins: i2c0-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO130__FUNC_SCL0>,
++				 <PINMUX_GPIO131__FUNC_SDA0>;
++			bias-pull-up;
++		};
++	};
++
++	i2c1_pins: i2c1-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO132__FUNC_SCL1>,
++				 <PINMUX_GPIO133__FUNC_SDA1>;
++			bias-pull-up;
++		};
++	};
++
++	i2c3_pins: i2c3-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO136__FUNC_SCL3>,
++				 <PINMUX_GPIO137__FUNC_SDA3>;
++			bias-pull-up;
++		};
++	};
++
++	i2c4_pins: i2c4-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO138__FUNC_SCL4>,
++				 <PINMUX_GPIO139__FUNC_SDA4>;
++			bias-pull-up;
++		};
++	};
++
++	i2c7_pins: i2c7-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO144__FUNC_SCL7>,
++				 <PINMUX_GPIO145__FUNC_SDA7>;
++			bias-pull-up;
++		};
++	};
++
++	i2c8_pins: i2c8-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO146__FUNC_SCL8>,
++				 <PINMUX_GPIO147__FUNC_SDA8>;
++			bias-pull-up;
++		};
++	};
++
++	keypad_pins: keypad-pins {
++		pins-keys {
++			pinmux = <PINMUX_GPIO66__FUNC_KPCOL0>,
++				 <PINMUX_GPIO68__FUNC_KPROW0>;
++		};
++	};
++
++	/* 10k up and 50k down */
++	mmc1_pins: mmc1-pins {
++		pins-clk {
++			pinmux = <PINMUX_GPIO71__FUNC_MSDC1_CLK>;
++			drive-strength = <8>;
++			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
++		};
++
++		pins-cmd-dat {
++			pinmux = <PINMUX_GPIO72__FUNC_MSDC1_CMD>,
++				 <PINMUX_GPIO73__FUNC_MSDC1_DAT0>,
++				 <PINMUX_GPIO74__FUNC_MSDC1_DAT1>,
++				 <PINMUX_GPIO75__FUNC_MSDC1_DAT2>,
++				 <PINMUX_GPIO76__FUNC_MSDC1_DAT3>;
++			input-enable;
++			drive-strength = <8>;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
++		};
++	};
++
++	spi0_pins: spi0-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO30__FUNC_SPI0_CLK>,
++				 <PINMUX_GPIO31__FUNC_SPI0_CSB>,
++				 <PINMUX_GPIO32__FUNC_SPI0_MO>,
++				 <PINMUX_GPIO33__FUNC_SPI0_MI>;
++			drive-strength = <2>;
++		};
++	};
++
++	spi2_pins: spi2-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO38__FUNC_SPI2_CLK>,
++				 <PINMUX_GPIO39__FUNC_SPI2_CSB>,
++				 <PINMUX_GPIO40__FUNC_SPI2_MO>,
++				 <PINMUX_GPIO41__FUNC_SPI2_MI>;
++			drive-strength = <2>;
++		};
++	};
++
++	touch_pins: touch-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
++			bias-disable;
++			input-enable;
++		};
++	};
++
++	typec_pins: typec-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO26__FUNC_GPIO26>;
++			bias-pull-up;
++			input-enable;
++		};
++	};
++};
++
++&pwrap {
++	pmic: pmic {
++		compatible = "mediatek,mt6366", "mediatek,mt6358";
++		interrupts-extended = <&pio 137 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++
++		pmic_adc: adc {
++			compatible = "mediatek,mt6358-auxadc";
++			#io-channel-cells = <1>;
++		};
++
++		mt6366codec: audio-codec {
++			compatible = "mediatek,mt6366-sound",
++				     "mediatek,mt6358-sound";
++			Avdd-supply = <&vaud28_reg>;
++			#sound-dai-cells = <0>;
++			mediatek,dmic-mode = <0>;
++		};
++
++		/*
++		 * The power key alone forces a reset, as in the vendor kernel.
++		 */
++		keys {
++			compatible = "mediatek,mt6358-keys";
++			power-off-time-sec = <0>;
++			mediatek,long-press-mode = <1>;
++
++			/* The driver assigns the interrupts in this order */
++			power {
++				linux,keycodes = <KEY_POWER>;
++				wakeup-source;
++			};
++
++			home {
++				linux,keycodes = <KEY_VOLUMEUP>;
++			};
++		};
++
++		regulators {
++			compatible = "mediatek,mt6366-regulator",
++				     "mediatek,mt6358-regulator";
++
++			vaud28_reg: vaud28 {
++				regulator-name = "vaud28";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++				regulator-enable-ramp-delay = <270>;
++				regulator-always-on;
++			};
++
++			/*
++			 * UFS supply, 3.0 V as set by the bootloader. It must
++			 * stay on.
++			 */
++			vemc_reg: vemc {
++				regulator-name = "vemc";
++				regulator-min-microvolt = <2900000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-enable-ramp-delay = <60>;
++				regulator-always-on;
++			};
++
++			/*
++			 * From the lowest voltage the vendor kernel uses to the
++			 * highest in gpu_opp_table. The vendor kernel waits 9 us
++			 * plus 8 mV/us up or 4 mV/us down.
++			 */
++			vgpu_reg: vgpu {
++				/*
++				 * The bootloader leaves 850 mV. Never more
++				 * than vsram_gpu gets.
++				 */
++				regulator-name = "vgpu";
++				regulator-min-microvolt = <500000>;
++				regulator-max-microvolt = <750000>;
++				regulator-settling-time-us = <100>;
++				regulator-enable-ramp-delay = <200>;
++			};
++
++			/* Focus motor of the rear camera */
++			vibr_reg: vibr {
++				regulator-name = "vibr";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++				regulator-enable-ramp-delay = <60>;
++			};
++
++			vmc_reg: vmc {
++				regulator-name = "vmc";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <3000000>;
++				regulator-enable-ramp-delay = <60>;
++			};
++
++			/*
++			 * microSD card and its bus, at most 3.0 V as in the
++			 * vendor kernel
++			 */
++			vmch_reg: vmch {
++				regulator-name = "vmch";
++				regulator-min-microvolt = <2900000>;
++				regulator-max-microvolt = <3000000>;
++				regulator-enable-ramp-delay = <60>;
++			};
++
++			/* DVDD of the front camera */
++			vrf12_reg: vrf12 {
++				regulator-name = "vrf12";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <1200000>;
++				regulator-enable-ramp-delay = <120>;
++			};
++
++			/* DOVDD of both cameras */
++			vsim1_reg: vsim1 {
++				regulator-name = "vsim1";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++				regulator-enable-ramp-delay = <540>;
++			};
++
++			/*
++			 * The SRAM needs at least 0.75 V and never less than the
++			 * GPU. The GPU driver leaves out faster rates.
++			 */
++			vsram_gpu_reg: vsram-gpu {
++				regulator-name = "vsram_gpu";
++				regulator-min-microvolt = <750000>;
++				regulator-max-microvolt = <750000>;
++				regulator-enable-ramp-delay = <240>;
++			};
++		};
++
++		/*
++		 * The bootloader and the vendor kernel count the years from
++		 * 1968.
++		 */
++		rtc {
++			compatible = "mediatek,mt6358-rtc";
++			mediatek,base-year = <1968>;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				/* Vendor kernel and bootloader use it, too */
++				state_of_charge: state-of-charge@3 {
++					reg = <3 1>;
++				};
++			};
++		};
++	};
++};
++
++&seninf_csi0_in {
++	data-lanes = <1 2 3 4>;
++	remote-endpoint = <&cam_rear_out>;
++};
++
++&seninf_csi1_in {
++	data-lanes = <1 2>;
++	remote-endpoint = <&cam_front_out>;
++};
++
++&spi0 {
++	pinctrl-0 = <&spi0_pins>;
++	pinctrl-names = "default";
++	mediatek,pad-select = <0>;
++
++	status = "okay";
++
++	touchscreen@0 {
++		compatible = "novatek,nt36523-ts";
++		reg = <0>;
++		spi-max-frequency = <15000000>;
++		spi-cs-setup-delay-ns = <125>;
++		spi-cs-hold-delay-ns = <100>;
++		spi-cs-inactive-delay-ns = <70>;
++		interrupts-extended = <&pio 8 IRQ_TYPE_EDGE_RISING>;
++		firmware-name = "novatek_nt36523_L83_fw01.bin";
++		/* The controller sleeps before the panel goes off. */
++		panel = <&dsi_panel>;
++		pinctrl-0 = <&touch_pins>;
++		pinctrl-names = "default";
++	};
++};
++
++/* The SCP has its own SPI controller on the same pins. It does not run here. */
++&spi2 {
++	pinctrl-0 = <&spi2_pins>;
++	pinctrl-names = "default";
++	mediatek,pad-select = <0>;
++
++	status = "okay";
++
++	accelerometer@0 {
++		compatible = "bosch,bma422";
++		reg = <0>;
++		spi-max-frequency = <8000000>;
++		/* Without these the chip ignores writes. */
++		spi-cs-setup-delay-ns = <100>;
++		spi-cs-hold-delay-ns = <100>;
++		spi-cs-inactive-delay-ns = <100>;
++		interrupts-extended = <&pio 2 IRQ_TYPE_EDGE_RISING>;
++		mount-matrix = "0", "1", "0",
++			       "1", "0", "0",
++			       "0", "0", "1";
++		pinctrl-0 = <&accel_pins>;
++		pinctrl-names = "default";
++	};
++};
++
++&u2port0 {
++	mediatek,eye-vrt = <7>;
++	mediatek,eye-term = <4>;
++	mediatek,discth = <15>;
++};
++
++&ufshci {
++	vcc-supply = <&vemc_reg>;
++
++	status = "okay";
++};
++
++&usb {
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
++
++	status = "okay";
++
++	port {
++		usb_role_sw: endpoint {
++			remote-endpoint = <&typec_hs>;
++		};
++	};
++};
++
++&watchdog {
++	reboot-mode {
++		compatible = "syscon-reboot-mode";
++		offset = <0x24>;
++		mask = <0xf>;
++		mode-recovery = <2>;
++		mode-bootloader = <3>;
++	};
++};

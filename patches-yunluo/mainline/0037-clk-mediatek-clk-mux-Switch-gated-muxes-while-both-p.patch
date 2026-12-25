@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 04:19:45 +0100
+Subject: [PATCH 037/179] clk: mediatek: clk-mux: Switch gated muxes while both
+ parents run
+
+A gated mux switches to a new parent only when its gate opens. If the old
+parent is off by then, the mux never leaves it and the output stays dead,
+although the register shows the new parent.
+
+This happens on MT6789 without clk_ignore_unused. The firmware selects
+npupll for the camera, Linux turns npupll off as unused, and the camera
+driver selects another parent after that. The camera then gets no clock,
+and its SMI larb does not enter sleep, which blocks system suspend.
+
+CLK_OPS_PARENT_ENABLE keeps the old and the new parent on in set_parent().
+If a mux has this flag and its gate is closed, open the gate for the time
+of the switch. Muxes without the flag behave as before.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+---
+ drivers/clk/mediatek/clk-mux.c | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/mediatek/clk-mux.c b/drivers/clk/mediatek/clk-mux.c
+index 5f4b07e7c..c1daa9dea 100644
+--- a/drivers/clk/mediatek/clk-mux.c
++++ b/drivers/clk/mediatek/clk-mux.c
+@@ -8,6 +8,7 @@
+ #include <linux/clk-provider.h>
+ #include <linux/compiler_types.h>
+ #include <linux/container_of.h>
++#include <linux/delay.h>
+ #include <linux/dev_printk.h>
+ #include <linux/err.h>
+ #include <linux/mfd/syscon.h>
+@@ -20,6 +21,7 @@
+ #include "clk-mux.h"
+ 
+ #define MTK_WAIT_FENC_DONE_US	30
++#define MTK_WAIT_MUX_SWITCH_US	2
+ 
+ struct mtk_clk_mux {
+ 	struct clk_hw hw;
+@@ -220,6 +222,34 @@ static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
+ 	return 0;
+ }
+ 
++/*
++ * A mux without glitches needs both its old and its new parent to switch, and
++ * it only switches while its gate is open. If the gate is closed, the new
++ * selection waits for the next enable, and the old parent can be off by then.
++ * The output then stays dead until the old parent runs again.
++ *
++ * CLK_OPS_PARENT_ENABLE keeps both parents on during this call. Use that and
++ * open the gate for the time of the switch.
++ */
++static int mtk_clk_mux_gate_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
++{
++	bool open;
++
++	open = (clk_hw_get_flags(hw) & CLK_OPS_PARENT_ENABLE) &&
++	       !mtk_clk_mux_is_enabled(hw);
++	if (open)
++		mtk_clk_mux_enable_setclr(hw);
++
++	mtk_clk_mux_set_parent_setclr_lock(hw, index);
++
++	if (open) {
++		udelay(MTK_WAIT_MUX_SWITCH_US);
++		mtk_clk_mux_disable_setclr(hw);
++	}
++
++	return 0;
++}
++
+ static int mtk_clk_mux_determine_rate(struct clk_hw *hw,
+ 				      struct clk_rate_request *req)
+ {
+@@ -246,7 +276,7 @@ const struct clk_ops mtk_mux_gate_clr_set_upd_ops  = {
+ 	.disable = mtk_clk_mux_disable_setclr,
+ 	.is_enabled = mtk_clk_mux_is_enabled,
+ 	.get_parent = mtk_clk_mux_get_parent,
+-	.set_parent = mtk_clk_mux_set_parent_setclr_lock,
++	.set_parent = mtk_clk_mux_gate_set_parent_setclr_lock,
+ 	.determine_rate = mtk_clk_mux_determine_rate,
+ };
+ EXPORT_SYMBOL_GPL(mtk_mux_gate_clr_set_upd_ops);

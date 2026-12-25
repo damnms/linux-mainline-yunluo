@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:46:07 +0100
+Subject: [PATCH 008/179] media: i2c: hi846: Switch the sensor off during
+ system sleep
+
+The driver has functions for runtime PM only. When the system goes to sleep
+while the camera runs, the receiver stops the stream, but the PM core holds
+a reference to every device until the resume. The sensor keeps its supplies
+and its clock during the whole sleep.
+
+Use the same functions for system sleep, like the other sensor drivers.
+
+Claude Code (Anthropic) wrote the code and this text. Built only.
+---
+ drivers/media/i2c/hi846.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 833f27be1..283618033 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1651,7 +1651,7 @@ static int hi846_power_off(struct hi846 *hi846)
+ 	return regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
+ }
+ 
+-static int __maybe_unused hi846_suspend(struct device *dev)
++static int hi846_suspend(struct device *dev)
+ {
+ 	struct i2c_client *client = to_i2c_client(dev);
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+@@ -1660,7 +1660,7 @@ static int __maybe_unused hi846_suspend(struct device *dev)
+ 	return hi846_power_off(hi846);
+ }
+ 
+-static int __maybe_unused hi846_resume(struct device *dev)
++static int hi846_resume(struct device *dev)
+ {
+ 	struct i2c_client *client = to_i2c_client(dev);
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+@@ -2130,9 +2130,8 @@ static void hi846_remove(struct i2c_client *client)
+ 	mutex_destroy(&hi846->mutex);
+ }
+ 
+-static const struct dev_pm_ops hi846_pm_ops = {
+-	SET_RUNTIME_PM_OPS(hi846_suspend, hi846_resume, NULL)
+-};
++static DEFINE_RUNTIME_DEV_PM_OPS(hi846_pm_ops, hi846_suspend, hi846_resume,
++				 NULL);
+ 
+ static const struct of_device_id hi846_of_match[] = {
+ 	{ .compatible = "hynix,hi846", },
+@@ -2143,7 +2142,7 @@ MODULE_DEVICE_TABLE(of, hi846_of_match);
+ static struct i2c_driver hi846_i2c_driver = {
+ 	.driver = {
+ 		.name = "hi846",
+-		.pm = &hi846_pm_ops,
++		.pm = pm_ptr(&hi846_pm_ops),
+ 		.of_match_table = hi846_of_match,
+ 	},
+ 	.probe = hi846_probe,

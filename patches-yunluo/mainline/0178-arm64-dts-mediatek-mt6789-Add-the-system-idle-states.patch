@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:43:49 +0100
+Subject: [PATCH 178/179] arm64: dts: mediatek: mt6789: Add the system idle
+ states
+
+Add the three states in which the firmware also switches off the memory
+clock, the system PLLs, and the bus clock while the system is idle but not
+suspended. The values come from the vendor kernel. Without them only the
+suspend saves this power.
+
+Claude Code (Anthropic) wrote the code and this text. Only tried shortly
+on the Xiaomi Redmi Pad (MT8781): it kept running, but hardly ever
+entered these states, and saved nothing that could be measured.
+---
+ arch/arm64/boot/dts/mediatek/mt6789.dtsi | 36 ++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+index cc565a3ff..4bb64b5aa 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+@@ -125,6 +125,34 @@ mcusys_off: cluster-mcusys {
+ 				arm,psci-suspend-param = <0x01010701>;
+ 			};
+ 
++			/* The same, and step by step memory, PLLs and bus clock off */
++			system_mem: cluster-mem {
++				compatible = "arm,idle-state";
++				local-timer-stop;
++				entry-latency-us = <700>;
++				exit-latency-us = <850>;
++				min-residency-us = <4000>;
++				arm,psci-suspend-param = <0x01010f01>;
++			};
++
++			system_pll: cluster-pll {
++				compatible = "arm,idle-state";
++				local-timer-stop;
++				entry-latency-us = <800>;
++				exit-latency-us = <950>;
++				min-residency-us = <4000>;
++				arm,psci-suspend-param = <0x01010f02>;
++			};
++
++			system_bus: cluster-bus {
++				compatible = "arm,idle-state";
++				local-timer-stop;
++				entry-latency-us = <1300>;
++				exit-latency-us = <2800>;
++				min-residency-us = <4000>;
++				arm,psci-suspend-param = <0x01010f03>;
++			};
++
+ 			/*
+ 			 * Memory in self-refresh, PLLs and 26 MHz off. Only for
+ 			 * suspend-to-idle, so the residency is the maximum.
+@@ -145,6 +173,7 @@ cpu0: cpu@0 {
+ 			reg = <0x000>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
+@@ -157,6 +186,7 @@ cpu1: cpu@100 {
+ 			reg = <0x100>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
+@@ -169,6 +199,7 @@ cpu2: cpu@200 {
+ 			reg = <0x200>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
+@@ -181,6 +212,7 @@ cpu3: cpu@300 {
+ 			reg = <0x300>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
+@@ -193,6 +225,7 @@ cpu4: cpu@400 {
+ 			reg = <0x400>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
+@@ -205,6 +238,7 @@ cpu5: cpu@500 {
+ 			reg = <0x500>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
+@@ -217,6 +251,7 @@ cpu6: cpu@600 {
+ 			reg = <0x600>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_b &cluster_off_b &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <1024>;
+ 			performance-domains = <&performance 1>;
+@@ -229,6 +264,7 @@ cpu7: cpu@700 {
+ 			reg = <0x700>;
+ 			enable-method = "psci";
+ 			cpu-idle-states = <&cpu_off_b &cluster_off_b &mcusys_off
++					   &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <1024>;
+ 			performance-domains = <&performance 1>;

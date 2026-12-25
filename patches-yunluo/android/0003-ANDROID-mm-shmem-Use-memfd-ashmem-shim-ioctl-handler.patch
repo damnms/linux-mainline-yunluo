@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Isaac J. Manjarres" <isaacmanjarres@google.com>
+Date: Tue, 28 Jan 2025 14:59:07 -0800
+Subject: [PATCH 3/4] ANDROID: mm: shmem: Use memfd-ashmem-shim ioctl handler
+
+Allow the memfd-ashmem-shim ioctl handler to run for any shmem file,
+so that memfds can handle ashmem ioctl commands.
+
+While this allows ashmem ioctl commands to be invoked on more than just
+memfds, this should be fine, since the ioctl commands don't expose any
+additional functionality than what is already achievable via other
+system calls.
+
+Bug: 111903542
+Bug: 415769373
+Change-Id: I0bf57ac5a90dba66e5c2c32beff70bcf9d26db6b
+[isaacmanjarres: resolved trivial merge conflicts near the include
+directives in mm/shmem.c]
+
+Signed-off-by: Isaac J. Manjarres <isaacmanjarres@google.com>
+[damnms: left out the Kconfig change and the variants for the ashmem
+drivers, which this tree does not have]
+---
+ mm/shmem.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/mm/shmem.c b/mm/shmem.c
+index a5713109c..1f0ed52be 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -88,6 +88,10 @@ static struct vfsmount *shm_mnt __ro_after_init;
+ 
+ #include "internal.h"
+ 
++#ifdef CONFIG_MEMFD_ASHMEM_SHIM
++#include "memfd-ashmem-shim.h"
++#endif
++
+ #define VM_ACCT(size)    (PAGE_ALIGN(size) >> PAGE_SHIFT)
+ 
+ /* Pretend that each entry is of this size in directory's i_size */
+@@ -5483,6 +5487,12 @@ static const struct file_operations shmem_file_operations = {
+ 	.fallocate	= shmem_fallocate,
+ 	.setlease	= generic_setlease,
+ #endif
++#ifdef CONFIG_MEMFD_ASHMEM_SHIM
++	.unlocked_ioctl	= memfd_ashmem_shim_ioctl,
++#ifdef CONFIG_COMPAT
++	.compat_ioctl	= memfd_ashmem_shim_compat_ioctl,
++#endif
++#endif
+ };
+ 
+ #ifdef CONFIG_TMPFS_POSIX_ACL

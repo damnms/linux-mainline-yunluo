@@ -1,0 +1,364 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:55 +0100
+Subject: [PATCH 141/179] ASoC: codecs: Add driver for the SI-IN SIA8159
+ amplifier
+
+Add a driver for the SIA8159 and the SIA8159A, which it tells apart by the
+chip ID. It powers the amplifier up and down with DAPM. The amplifier has
+no digital audio interface.
+
+There is no public datasheet. The register values are those the vendor
+software programs on this tablet.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781), which has four of them.
+---
+ sound/soc/codecs/Kconfig   |  14 ++
+ sound/soc/codecs/Makefile  |   2 +
+ sound/soc/codecs/sia8159.c | 284 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 300 insertions(+)
+ create mode 100644 sound/soc/codecs/sia8159.c
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index ba59dabee..66ea186de 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -253,6 +253,7 @@ config SND_SOC_ALL_CODECS
+ 	imply SND_SOC_SDW_MOCKUP
+ 	imply SND_SOC_SGTL5000
+ 	imply SND_SOC_SI476X
++	imply SND_SOC_SIA8159
+ 	imply SND_SOC_SIMPLE_AMPLIFIER
+ 	imply SND_SOC_SIMPLE_MUX
+ 	imply SND_SOC_SMA1303
+@@ -2079,6 +2080,19 @@ config SND_SOC_SI476X
+ 	tristate
+ 	depends on MFD_SI476X_CORE
+ 
++config SND_SOC_SIA8159
++	tristate "SI-IN SIA8159 speaker amplifier"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Enable support for the SI-IN SIA8159 class-D speaker amplifier
++	  with an analog input. The I2C interface only sets the operating
++	  mode and switches the amplifier on and off with the DAPM path;
++	  the audio itself comes from an analog codec output.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called snd-soc-sia8159.
++
+ config SND_SOC_SIGMADSP
+ 	tristate
+ 	select CRC32
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3826f9e4f..7c4c93a6b 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -301,6 +301,7 @@ snd-soc-sigmadsp-y := sigmadsp.o
+ snd-soc-sigmadsp-i2c-y := sigmadsp-i2c.o
+ snd-soc-sigmadsp-regmap-y := sigmadsp-regmap.o
+ snd-soc-si476x-y := si476x.o
++snd-soc-sia8159-y := sia8159.o
+ snd-soc-sma1303-y := sma1303.o
+ snd-soc-sma1307-y := sma1307.o
+ snd-soc-sn624x-sdca-y := sn624x-sdca-sdw.o
+@@ -746,6 +747,7 @@ obj-$(CONFIG_SND_SOC_SIGMADSP)	+= snd-soc-sigmadsp.o
+ obj-$(CONFIG_SND_SOC_SIGMADSP_I2C)	+= snd-soc-sigmadsp-i2c.o
+ obj-$(CONFIG_SND_SOC_SIGMADSP_REGMAP)	+= snd-soc-sigmadsp-regmap.o
+ obj-$(CONFIG_SND_SOC_SI476X)	+= snd-soc-si476x.o
++obj-$(CONFIG_SND_SOC_SIA8159)	+= snd-soc-sia8159.o
+ obj-$(CONFIG_SND_SOC_SMA1303)	+= snd-soc-sma1303.o
+ obj-$(CONFIG_SND_SOC_SMA1307)	+= snd-soc-sma1307.o
+ obj-$(CONFIG_SND_SOC_SN624X_SDCA_SDW)    += snd-soc-sn624x-sdca.o
+diff --git a/sound/soc/codecs/sia8159.c b/sound/soc/codecs/sia8159.c
+new file mode 100644
+index 000000000..27db03ad4
+--- /dev/null
++++ b/sound/soc/codecs/sia8159.c
+@@ -0,0 +1,284 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * SIA8159 analog input class-D speaker amplifier
++ *
++ * The amplifier takes an analog signal and is set up over I2C only: the
++ * startup sequence switches it on, the shutdown sequence off. The register
++ * values are those of the vendor's parameter file sipa.bin for the Xiaomi Redmi
++ * Pad, the same for every amplifier in a device. The chip IDs come from the
++ * vendor driver, sound/soc/codecs/sia81xx/sipa_regmap.c, GPL-2.0-only,
++ * Copyright (C) 2018, SI-IN, Yun Shi (yun.shi@si-in.com).
++ */
++
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <sound/soc.h>
++
++#define SIA8159_REG_ID		0x00
++#define SIA8159_REG_SYS		0x01
++#define SIA8159_REG_EN		0x05
++#define SIA8159_REG_OTP0	0x20
++#define SIA8159_REG_OTP1	0x21
++#define SIA8159_REG_OTP2	0x22
++#define SIA8159_REG_MAX		0x22
++
++#define SIA8159_EN		BIT(0)
++
++enum sia8159_type {
++	SIA8159,
++	SIA8159A,
++};
++
++struct sia8159_reg {
++	u8 reg;
++	u8 val;
++};
++
++/* Registers 0x01 to 0x0a, in the order the vendor writes them */
++static const struct sia8159_reg sia8159_startup[] = {
++	{ 0x01, 0x7d }, { 0x02, 0x20 }, { 0x05, 0x01 }, { 0x03, 0x06 },
++	{ 0x04, 0xc5 }, { 0x06, 0x28 }, { 0x07, 0x17 }, { 0x08, 0x88 },
++	{ 0x09, 0x0d }, { 0x0a, 0xa4 },
++};
++
++static const struct sia8159_reg sia8159a_startup[] = {
++	{ 0x01, 0x7d }, { 0x02, 0x20 }, { 0x05, 0x01 }, { 0x03, 0x0c },
++	{ 0x04, 0xc5 }, { 0x06, 0x28 }, { 0x07, 0x55 }, { 0x08, 0x88 },
++	{ 0x09, 0x0d }, { 0x0a, 0xa4 },
++};
++
++static const struct sia8159_reg sia8159_shutdown[] = {
++	{ 0x05, 0x00 }, { 0x01, 0x41 }, { 0x02, 0x20 },
++};
++
++/* Trim values written when the ones in the OTP registers are damaged */
++static const struct sia8159_reg sia8159_trim_default[] = {
++	{ 0x20, 0x76 }, { 0x21, 0x66 }, { 0x22, 0x70 },
++};
++
++struct sia8159_priv {
++	struct regmap *regmap;
++	struct device *dev;
++	enum sia8159_type type;
++};
++
++static int sia8159_write_seq(struct sia8159_priv *sia,
++			     const struct sia8159_reg *seq, int n)
++{
++	int i, ret;
++
++	for (i = 0; i < n; i++) {
++		ret = regmap_write(sia->regmap, seq[i].reg, seq[i].val);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++/* CRC-4/ITU, reflected, as the vendor computes it over the trim bits */
++static u8 sia8159_crc4(const u8 *data, int len)
++{
++	u8 crc = 0;
++	int i;
++
++	while (len--) {
++		crc ^= *data++;
++		for (i = 0; i < 8; i++)
++			crc = (crc & 1) ? (crc >> 1) ^ 0x0c : crc >> 1;
++	}
++
++	return crc;
++}
++
++/*
++ * The vendor checks the trim bits after every startup: with the CRC nibble
++ * at zero, a CRC that does not match marks lost trim values, and the
++ * defaults go in.
++ */
++static void sia8159_check_trim(struct sia8159_priv *sia)
++{
++	unsigned int otp0, otp1, otp2;
++	u8 trim[3];
++
++	usleep_range(1000, 1100);
++
++	if (regmap_read(sia->regmap, SIA8159_REG_OTP2, &otp2) ||
++	    regmap_read(sia->regmap, SIA8159_REG_OTP1, &otp1) ||
++	    regmap_read(sia->regmap, SIA8159_REG_OTP0, &otp0))
++		return;
++
++	if (otp2 & 0x0f)
++		return;
++
++	trim[0] = otp2 & 0xf0;
++	trim[1] = otp1;
++	trim[2] = otp0;
++	if (!sia8159_crc4(trim, sizeof(trim)))
++		return;
++
++	dev_warn(sia->dev, "trim values damaged, writing defaults\n");
++	regmap_update_bits(sia->regmap, 0x06, 0x02, 0x02);
++	sia8159_write_seq(sia, sia8159_trim_default,
++			  ARRAY_SIZE(sia8159_trim_default));
++}
++
++static int sia8159_power_on(struct sia8159_priv *sia)
++{
++	int ret;
++
++	if (sia->type == SIA8159A)
++		ret = sia8159_write_seq(sia, sia8159a_startup,
++					ARRAY_SIZE(sia8159a_startup));
++	else
++		ret = sia8159_write_seq(sia, sia8159_startup,
++					ARRAY_SIZE(sia8159_startup));
++	if (ret)
++		return ret;
++
++	sia8159_check_trim(sia);
++
++	return 0;
++}
++
++static int sia8159_power_off(struct sia8159_priv *sia)
++{
++	int ret;
++
++	ret = sia8159_write_seq(sia, sia8159_shutdown,
++				ARRAY_SIZE(sia8159_shutdown));
++	usleep_range(1000, 1100);
++
++	return ret;
++}
++
++static int sia8159_drv_event(struct snd_soc_dapm_widget *w,
++			     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct sia8159_priv *sia = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	switch (event) {
++	case SND_SOC_DAPM_POST_PMU:
++		ret = sia8159_power_on(sia);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		ret = sia8159_power_off(sia);
++		break;
++	default:
++		return 0;
++	}
++
++	if (ret)
++		dev_err(sia->dev, "switching %s failed: %d\n",
++			event == SND_SOC_DAPM_POST_PMU ? "on" : "off", ret);
++
++	return ret;
++}
++
++static const struct snd_soc_dapm_widget sia8159_dapm_widgets[] = {
++	SND_SOC_DAPM_INPUT("IN"),
++	SND_SOC_DAPM_OUT_DRV_E("SPK DRV", SND_SOC_NOPM, 0, 0, NULL, 0,
++			       sia8159_drv_event,
++			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_OUTPUT("OUT"),
++};
++
++static const struct snd_soc_dapm_route sia8159_dapm_routes[] = {
++	{ "SPK DRV", NULL, "IN" },
++	{ "OUT", NULL, "SPK DRV" },
++};
++
++static const struct snd_soc_component_driver sia8159_component = {
++	.dapm_widgets = sia8159_dapm_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(sia8159_dapm_widgets),
++	.dapm_routes = sia8159_dapm_routes,
++	.num_dapm_routes = ARRAY_SIZE(sia8159_dapm_routes),
++	.endianness = 1,
++};
++
++static const struct regmap_config sia8159_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = SIA8159_REG_MAX,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int sia8159_i2c_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct sia8159_priv *sia;
++	unsigned int id;
++	int ret;
++
++	sia = devm_kzalloc(dev, sizeof(*sia), GFP_KERNEL);
++	if (!sia)
++		return -ENOMEM;
++
++	sia->dev = dev;
++	i2c_set_clientdata(client, sia);
++
++	sia->regmap = devm_regmap_init_i2c(client, &sia8159_regmap);
++	if (IS_ERR(sia->regmap))
++		return dev_err_probe(dev, PTR_ERR(sia->regmap),
++				     "failed to init regmap\n");
++
++	ret = regmap_read(sia->regmap, SIA8159_REG_ID, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read chip id\n");
++
++	if ((id >= 0x60 && id <= 0x68) || (id >= 0x6a && id <= 0x6f))
++		sia->type = SIA8159;
++	else if (id == 0x58)
++		sia->type = SIA8159A;
++	else
++		return dev_err_probe(dev, -ENODEV, "unknown chip id 0x%02x\n", id);
++
++	/* Off until the speaker path is powered */
++	ret = sia8159_power_off(sia);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to switch off\n");
++
++	dev_dbg(dev, "%s, chip id 0x%02x\n",
++		sia->type == SIA8159A ? "SIA8159A" : "SIA8159", id);
++
++	return devm_snd_soc_register_component(dev, &sia8159_component,
++					       NULL, 0);
++}
++
++static void sia8159_i2c_shutdown(struct i2c_client *client)
++{
++	struct sia8159_priv *sia = i2c_get_clientdata(client);
++
++	sia8159_power_off(sia);
++}
++
++static const struct of_device_id sia8159_of_match[] = {
++	{ .compatible = "si-in,sia8159" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sia8159_of_match);
++
++static const struct i2c_device_id sia8159_i2c_id[] = {
++	{ "sia8159" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, sia8159_i2c_id);
++
++static struct i2c_driver sia8159_i2c_driver = {
++	.driver = {
++		.name = "sia8159",
++		.of_match_table = sia8159_of_match,
++	},
++	.probe = sia8159_i2c_probe,
++	.shutdown = sia8159_i2c_shutdown,
++	.id_table = sia8159_i2c_id,
++};
++module_i2c_driver(sia8159_i2c_driver);
++
++MODULE_DESCRIPTION("SIA8159 analog input class-D amplifier driver");
++MODULE_LICENSE("GPL");

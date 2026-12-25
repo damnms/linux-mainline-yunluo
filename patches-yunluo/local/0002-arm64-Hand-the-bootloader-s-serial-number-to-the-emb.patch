@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:34:40 +0100
+Subject: [PATCH 02/16] arm64: Hand the bootloader's serial number to the
+ embedded tree
+
+Not for mainline: the bootloader of the Xiaomi Redmi Pad puts the serial
+number of the device into its device tree, below /firmware/android. The
+swap for the embedded tree lost it, so every tablet reported the same
+number from the bootconfig.
+
+Copy the property when the new option asks for it. Android's init turns it
+into ro.boot.serialno before it looks at the bootconfig. The embedded tree
+moves to the data that becomes read-only after init, because the copy
+changes it. The number is not logged.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ arch/arm64/Kconfig                    |  8 +++
+ arch/arm64/include/asm/setup.h        | 11 +++-
+ arch/arm64/kernel/embedded_dtb.c      | 91 ++++++++++++++++++++++++++-
+ arch/arm64/kernel/embedded_dtb_data.S |  7 ++-
+ 4 files changed, 113 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index dd207ea3f..874cf4df3 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2619,6 +2619,14 @@ config ARM64_EMBEDDED_DTB_MTK_WDT
+ 	depends on ARM64_EMBEDDED_DTB
+ 	default 0x0
+ 
++config ARM64_EMBEDDED_DTB_SERIAL
++	bool "Take over the serial number of an Android bootloader"
++	depends on ARM64_EMBEDDED_DTB
++	help
++	  Copy the property serialno of the node /firmware/android from the
++	  tree of the bootloader into the embedded one. Android's init reads
++	  it there. The kernel does not log the number.
++
+ config EFI_STUB
+ 	bool
+ 
+diff --git a/arch/arm64/include/asm/setup.h b/arch/arm64/include/asm/setup.h
+index 7e6259176..30319b024 100644
+--- a/arch/arm64/include/asm/setup.h
++++ b/arch/arm64/include/asm/setup.h
+@@ -3,10 +3,15 @@
+ #ifndef __ARM64_ASM_SETUP_H
+ #define __ARM64_ASM_SETUP_H
+ 
+-#include <linux/string.h>
+-
+ #include <uapi/asm/setup.h>
+ 
++/* Room behind the embedded device tree for properties added at boot */
++#define EMBEDDED_DTB_ROOM	512
++
++#ifndef __ASSEMBLER__
++
++#include <linux/string.h>
++
+ /*
+  * These two variables are used in the head.S file.
+  */
+@@ -47,4 +52,6 @@ static inline bool arch_parse_debug_rodata(char *arg)
+ }
+ #define arch_parse_debug_rodata arch_parse_debug_rodata
+ 
++#endif /* !__ASSEMBLER__ */
++
+ #endif
+diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
+index 0fa504828..332dbe753 100644
+--- a/arch/arm64/kernel/embedded_dtb.c
++++ b/arch/arm64/kernel/embedded_dtb.c
+@@ -9,6 +9,7 @@
+  */
+ #define pr_fmt(fmt) "embedded-dtb: " fmt
+ 
++#include <linux/ctype.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/libfdt.h>
+@@ -23,7 +24,7 @@
+ /* The root node's own properties sit at the start of the structure block. */
+ #define SCAN_SIZE	SZ_4K
+ 
+-extern const u8 embedded_dtb[], embedded_dtb_end[];
++extern u8 embedded_dtb[], embedded_dtb_end[];
+ 
+ static bool __init boot_fdt_matches(phys_addr_t fdt_phys)
+ {
+@@ -81,6 +82,93 @@ static void __init arm_mtk_wdt(void)
+ static inline void arm_mtk_wdt(void) { }
+ #endif
+ 
++#ifdef CONFIG_ARM64_EMBEDDED_DTB_SERIAL
++#define SERIAL_MAX	32
++
++/* The boot-time ioremap area maps at most 256 KiB, the start may be unaligned. */
++#define BOOT_FDT_MAX	(SZ_256K - PAGE_SIZE)
++
++static bool __init read_serial(phys_addr_t fdt_phys, char *serial)
++{
++	const void *fdt;
++	const char *val;
++	int node, len, i;
++	u64 size;
++
++	/* Bootloaders leave free space behind the strings, do not map that. */
++	fdt = early_memremap(fdt_phys, SCAN_SIZE);
++	if (!fdt)
++		return false;
++	size = max((u64)fdt_off_dt_struct(fdt) + fdt_size_dt_struct(fdt),
++		   (u64)fdt_off_dt_strings(fdt) + fdt_size_dt_strings(fdt));
++	early_memunmap((void *)fdt, SCAN_SIZE);
++	if (size > BOOT_FDT_MAX)
++		return false;
++
++	fdt = early_memremap(fdt_phys, size);
++	if (!fdt)
++		return false;
++
++	len = 0;
++	node = fdt_check_header(fdt) ? -1 :
++	       fdt_path_offset(fdt, "/firmware/android");
++	val = node < 0 ? NULL : fdt_getprop(fdt, node, "serialno", &len);
++	if (val && len > 1 && len <= SERIAL_MAX && !val[len - 1]) {
++		for (i = 0; i < len - 1 && isalnum(val[i]); i++)
++			serial[i] = val[i];
++		serial[i] = '\0';
++		len = i == len - 1 ? len : 0;
++	} else {
++		len = 0;
++	}
++
++	early_memunmap((void *)fdt, size);
++	return len > 0;
++}
++
++static int __init subnode(void *fdt, int parent, const char *name)
++{
++	int node = fdt_subnode_offset(fdt, parent, name);
++
++	return node == -FDT_ERR_NOTFOUND ? fdt_add_subnode(fdt, parent, name) :
++					   node;
++}
++
++static void __init copy_serial(phys_addr_t fdt_phys)
++{
++	char serial[SERIAL_MAX];
++	void *fdt = embedded_dtb;
++	int node, ret;
++
++	if (!read_serial(fdt_phys, serial)) {
++		pr_warn("no serial number from the bootloader\n");
++		return;
++	}
++
++	ret = fdt_open_into(fdt, fdt, embedded_dtb_end - embedded_dtb);
++	if (ret)
++		goto out;
++
++	node = subnode(fdt, 0, "firmware");
++	if (node >= 0)
++		node = subnode(fdt, node, "android");
++	if (node < 0) {
++		ret = node;
++		goto out;
++	}
++
++	ret = fdt_setprop_string(fdt, node, "compatible", "android,firmware");
++	if (!ret)
++		ret = fdt_setprop_string(fdt, node, "serialno", serial);
++out:
++	memzero_explicit(serial, sizeof(serial));
++	if (ret)
++		pr_warn("serial number not taken over: %s\n", fdt_strerror(ret));
++}
++#else
++static inline void copy_serial(phys_addr_t fdt_phys) { }
++#endif
++
+ void __init select_embedded_dtb(void)
+ {
+ 	if (!boot_fdt_matches(__fdt_pointer))
+@@ -89,5 +177,6 @@ void __init select_embedded_dtb(void)
+ 	pr_info("bootloader tree at %pa matches, using the embedded one (%zu bytes)\n",
+ 		&__fdt_pointer, (size_t)(embedded_dtb_end - embedded_dtb));
+ 	arm_mtk_wdt();
++	copy_serial(__fdt_pointer);
+ 	__fdt_pointer = __pa_symbol(embedded_dtb);
+ }
+diff --git a/arch/arm64/kernel/embedded_dtb_data.S b/arch/arm64/kernel/embedded_dtb_data.S
+index ad61e3fc0..3a688279d 100644
+--- a/arch/arm64/kernel/embedded_dtb_data.S
++++ b/arch/arm64/kernel/embedded_dtb_data.S
+@@ -1,9 +1,14 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
+ #include <linux/linkage.h>
++#include <asm/setup.h>
+ 
+-	.section .rodata, "a"
++	/* Written once, before setup_arch() parses the tree. */
++	.section .data..ro_after_init, "aw"
+ 	.balign	4096
+ SYM_DATA_START(embedded_dtb)
+ 	.incbin	CONFIG_ARM64_EMBEDDED_DTB_FILE
++#ifdef CONFIG_ARM64_EMBEDDED_DTB_SERIAL
++	.space	EMBEDDED_DTB_ROOM
++#endif
+ SYM_DATA_END_LABEL(embedded_dtb, SYM_L_GLOBAL, embedded_dtb_end)
+ 	.balign	4096

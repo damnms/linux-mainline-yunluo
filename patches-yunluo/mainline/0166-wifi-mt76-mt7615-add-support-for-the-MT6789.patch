@@ -1,0 +1,1637 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:16:01 +0100
+Subject: [PATCH 166/179] wifi: mt76: mt7615: add support for the MT6789
+
+The WMAC of the MT6789 is a relative of the MT7663 with one stream. The
+CPU has to copy two regions of the firmware to the memory of the CONNSYS,
+there is no ROM patch, and the descriptors of events have 20 bytes. Until
+the firmware runs, the microcontroller of the CONNSYS has to stay awake.
+
+The firmware takes the data of all access categories from ring 0 and sorts
+it by the queue in the descriptor. Commands go to ring 15. Set up only
+these two, and give no pages to the groups of the DMA scheduler which have
+no ring, as the vendor driver does.
+
+The firmware owns the registers of MAC and PHY and only takes the older set
+of commands. The callbacks of the MT7615 write these registers, so give the
+MT6789 its own ones.
+
+Send what the vendor driver sends before the first scan:
+
+- the calibration and the target power from the factory, 2048 bytes
+  which only the firmware understands
+- the channels and the power limits for the country, taken from the
+  tables of the vendor driver. 31 countries share one table.
+- the limits above which a channel counts as busy
+
+The tables end with channel 165, for the domain as well as for the transmit
+power. mt76 has more channels, and some countries allow them. Leave them
+out, so that nothing uses a channel without a limit.
+
+The device can only listen so far. All channels are marked as passive, a
+scan never sends a probe request and there is no way to transmit a frame.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
+Redmi Pad (MT8781) together with the following patches: scan on 2.4 and
+5 GHz. The commands for channels, power and busy limits were compared with
+the output of the functions of the vendor driver in QEMU, for Switzerland.
+They are identical.
+---
+ .../net/wireless/mediatek/mt76/mt7615/Kconfig |   9 +
+ .../wireless/mediatek/mt76/mt7615/Makefile    |   1 +
+ .../net/wireless/mediatek/mt76/mt7615/dma.c   | 126 ++++++-
+ .../net/wireless/mediatek/mt76/mt7615/mcu.c   |  55 ++-
+ .../net/wireless/mediatek/mt76/mt7615/mmio.c  |  52 ++-
+ .../wireless/mediatek/mt76/mt7615/mt6789.c    | 237 +++++++++++++
+ .../wireless/mediatek/mt76/mt7615/mt6789.h    | 128 +++++++
+ .../mediatek/mt76/mt7615/mt6789_main.c        | 317 ++++++++++++++++++
+ .../mediatek/mt76/mt7615/mt6789_mcu.c         | 307 +++++++++++++++++
+ .../wireless/mediatek/mt76/mt7615/mt7615.h    |  14 +-
+ .../net/wireless/mediatek/mt76/mt7615/pci.c   |   2 +-
+ .../net/wireless/mediatek/mt76/mt7615/regs.h  |  13 +
+ .../net/wireless/mediatek/mt76/mt7615/soc.c   |   3 +-
+ 13 files changed, 1236 insertions(+), 28 deletions(-)
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
+index 8cc0c1b5c..a7584b081 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
+@@ -29,6 +29,15 @@ config MT7622_WMAC
+ 	  which has the same feature set as a MT7615, but limited to
+ 	  2.4 GHz only.
+ 
++config MT6789_WMAC
++	bool "MT6789 (SoC) WMAC support"
++	depends on MT7615E
++	depends on MTK_CONNSYS=y || MTK_CONNSYS=MT7615E
++	help
++	  This adds support for the built-in WMAC on MT6789 SoC devices.
++	  It is a relative of the MT7663 with one stream. So far the driver
++	  can only listen for networks.
++
+ config MT7663_USB_SDIO_COMMON
+ 	tristate
+ 	select MT7615_COMMON
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Makefile b/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
+index 4def3b13e..74e4ce740 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
+@@ -14,6 +14,7 @@ mt7615-common-$(CONFIG_NL80211_TESTMODE) += testmode.o
+ 
+ mt7615e-y := pci.o pci_init.o dma.o pci_mac.o mmio.o
+ mt7615e-$(CONFIG_MT7622_WMAC) += soc.o
++mt7615e-$(CONFIG_MT6789_WMAC) += mt6789.o mt6789_main.o mt6789_mcu.o
+ 
+ mt7663-usb-sdio-common-y := usb_sdio.o
+ mt7663u-y := usb.o usb_mcu.o
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/dma.c b/drivers/net/wireless/mediatek/mt76/mt7615/dma.c
+index 59d2b3e86..2bf7a4c7c 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/dma.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/dma.c
+@@ -51,6 +51,20 @@ mt7615_init_tx_queues(struct mt7615_dev *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	if (mt7615_is_mt6789(dev)) {
++		/* The scheduler of the DMA engine only serves this ring */
++		ret = mt76_connac_init_tx_queues(&dev->mphy, 0,
++						 MT7615_TX_RING_SIZE,
++						 MT_TX_RING_BASE, NULL, 0);
++		if (ret)
++			return ret;
++
++		return mt76_init_mcu_queue(&dev->mt76, MT_MCUQ_WM,
++					   MT7622_TXQ_MCU,
++					   MT7615_TX_MCU_RING_SIZE,
++					   MT_TX_RING_BASE);
++	}
++
+ 	if (!is_mt7615(&dev->mt76))
+ 		return mt7622_init_tx_queues_multi(dev);
+ 
+@@ -198,8 +212,47 @@ static void mt7663_dma_sched_init(struct mt7615_dev *dev)
+ 	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_SCHED_SET1), 0xedcba987);
+ }
+ 
++static void mt6789_dma_sched_init(struct mt7615_dev *dev)
++{
++	int i;
++
++	mt76_rmw(dev, MT_DMA_SHDL(MT_DMASHDL_PKT_MAX_SIZE),
++		 MT_DMASHDL_PKT_MAX_SIZE_PLE | MT_DMASHDL_PKT_MAX_SIZE_PSE,
++		 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PLE, 1) |
++		 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PSE, 0x18));
++
++	/* No pages for the groups from 2 on */
++	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_REFILL), 0xfffc0000);
++
++	for (i = 0; i <= 1; i++)
++		mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(i)),
++			FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, 0x3) |
++			FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, 0xfff));
++
++	for (; i <= 14; i++)
++		mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(i)), 0);
++
++	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_Q_MAP(0)), 0x11110000);
++}
++
++static void mt6789_dma_start(struct mt7615_dev *dev)
++{
++	mt76_set(dev, MT_WPDMA_GLO_CFG,
++		 MT_WPDMA_GLO_CFG_TX_DMA_EN | MT_WPDMA_GLO_CFG_RX_DMA_EN);
++	mt76_wr(dev, MT6789_WPDMA_PAUSE_TX_Q, 0);
++	mt76_wr(dev, MT_MCU2HOST_INT_ENABLE, MT7663_MCU_CMD_ERROR_MASK);
++	mt76_set(dev, MT6789_WPDMA_APSRC_ACK, MT6789_WPDMA_APSRC_ACK_LOCK);
++
++	mt6789_dma_sched_init(dev);
++}
++
+ void mt7615_dma_start(struct mt7615_dev *dev)
+ {
++	if (mt7615_is_mt6789(dev)) {
++		mt6789_dma_start(dev);
++		return;
++	}
++
+ 	/* start dma engine */
+ 	mt76_set(dev, MT_WPDMA_GLO_CFG,
+ 		 MT_WPDMA_GLO_CFG_TX_DMA_EN |
+@@ -217,14 +270,8 @@ void mt7615_dma_start(struct mt7615_dev *dev)
+ 
+ }
+ 
+-int mt7615_dma_init(struct mt7615_dev *dev)
++static void mt7615_dma_config(struct mt7615_dev *dev)
+ {
+-	int rx_ring_size = MT7615_RX_RING_SIZE;
+-	u32 mask;
+-	int ret;
+-
+-	mt76_dma_attach(&dev->mt76);
+-
+ 	mt76_wr(dev, MT_WPDMA_GLO_CFG,
+ 		MT_WPDMA_GLO_CFG_TX_WRITEBACK_DONE |
+ 		MT_WPDMA_GLO_CFG_FIFO_LITTLE_ENDIAN |
+@@ -254,6 +301,65 @@ int mt7615_dma_init(struct mt7615_dev *dev)
+ 		mt76_set(dev, 0x7158, BIT(16));
+ 		mt76_clear(dev, 0x7000, BIT(23));
+ 	}
++}
++
++/*
++ * Bring the DMA engine to a known state. With a transfer under way the CONNSYS
++ * cannot be switched off any more, its bus never becomes idle.
++ */
++static void mt6789_dma_reset(struct mt7615_dev *dev)
++{
++	mt76_clear(dev, MT_WPDMA_GLO_CFG,
++		   MT_WPDMA_GLO_CFG_TX_DMA_EN | MT_WPDMA_GLO_CFG_RX_DMA_EN);
++	if (!mt76_poll_msec(dev, MT_WPDMA_GLO_CFG,
++			    MT_WPDMA_GLO_CFG_TX_DMA_BUSY |
++			    MT_WPDMA_GLO_CFG_RX_DMA_BUSY, 0, 100))
++		dev_warn(dev->mt76.dev, "DMA does not stop\n");
++	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
++
++	mt76_set(dev, MT6789_WPDMA_SLP_PROT, MT6789_WPDMA_SLP_PROT_EN);
++	if (!mt76_poll_msec(dev, MT6789_WPDMA_SLP_PROT,
++			    MT6789_WPDMA_SLP_PROT_RDY,
++			    MT6789_WPDMA_SLP_PROT_RDY, 20))
++		dev_warn(dev->mt76.dev, "bus of the DMA is not idle\n");
++	mt76_wr(dev, MT6789_HIF_RST, MT6789_HIF_RST_DMASHDL);
++	mt76_wr(dev, MT6789_HIF_RST,
++		MT6789_HIF_RST_DMASHDL | MT6789_HIF_RST_WPDMA);
++	mt76_clear(dev, MT6789_WPDMA_SLP_PROT, MT6789_WPDMA_SLP_PROT_EN);
++}
++
++/* On the AXI bus of the SoC. The other fields need their reset values. */
++static void mt6789_dma_config(struct mt7615_dev *dev)
++{
++	dev_dbg(dev->mt76.dev, "DMA before the reset 0x%08x\n",
++		mt76_rr(dev, MT_WPDMA_GLO_CFG));
++	mt6789_dma_reset(dev);
++	dev_dbg(dev->mt76.dev, "DMA after the reset 0x%08x\n",
++		mt76_rr(dev, MT_WPDMA_GLO_CFG));
++
++	mt76_rmw(dev, MT_WPDMA_GLO_CFG,
++		 MT_WPDMA_GLO_CFG_DMA_BURST_SIZE |
++		 MT_WPDMA_GLO_CFG_MULTI_DMA_EN,
++		 FIELD_PREP(MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, 3) |
++		 FIELD_PREP(MT_WPDMA_GLO_CFG_MULTI_DMA_EN, 2) |
++		 MT_WPDMA_GLO_CFG_TX_WRITEBACK_DONE |
++		 MT_WPDMA_GLO_CFG_FIFO_LITTLE_ENDIAN |
++		 MT6789_WPDMA_GLO_CFG_ADDR_EXT_EN |
++		 MT6789_WPDMA_GLO_CFG_CLK_GATE_DIS);
++}
++
++int mt7615_dma_init(struct mt7615_dev *dev)
++{
++	int rx_ring_size = MT7615_RX_RING_SIZE;
++	u32 mask;
++	int ret;
++
++	mt76_dma_attach(&dev->mt76);
++
++	if (mt7615_is_mt6789(dev))
++		mt6789_dma_config(dev);
++	else
++		mt7615_dma_config(dev);
+ 
+ 	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
+ 
+@@ -307,6 +413,12 @@ int mt7615_dma_init(struct mt7615_dev *dev)
+ 
+ void mt7615_dma_cleanup(struct mt7615_dev *dev)
+ {
++	if (mt7615_is_mt6789(dev)) {
++		mt6789_dma_reset(dev);
++		mt76_dma_cleanup(&dev->mt76);
++		return;
++	}
++
+ 	mt76_clear(dev, MT_WPDMA_GLO_CFG,
+ 		   MT_WPDMA_GLO_CFG_TX_DMA_EN |
+ 		   MT_WPDMA_GLO_CFG_RX_DMA_EN);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+index aab4303fe..a4954839a 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/firmware.h>
++#include <linux/soc/mediatek/mtk-connsys.h>
+ #include "mt7615.h"
+ #include "mcu.h"
+ #include "mac.h"
+@@ -59,6 +60,10 @@ struct mt7663_fw_buf {
+ 
+ #define IMG_CRC_LEN			4
+ 
++/* The CPU copies the region to the memory of the CONNSYS */
++#define MT6789_FW_FEATURE_EMI		BIT(7)
++#define MT6789_FW_SCATTER_LEN		2048
++
+ void mt7615_mcu_fill_msg(struct mt7615_dev *dev, struct sk_buff *skb,
+ 			 int cmd, int *wait_seq)
+ {
+@@ -260,9 +265,13 @@ static int mt7615_mcu_drv_pmctrl(struct mt7615_dev *dev)
+ 	int err;
+ 
+ 	if (is_mt7663(mdev)) {
+-		/* Clear firmware own via N9 eint */
+-		mt76_wr(dev, MT_PCIE_DOORBELL_PUSH, MT_CFG_LPCR_HOST_DRV_OWN);
+-		mt76_poll(dev, MT_CONN_ON_MISC, MT_CFG_LPCR_HOST_FW_OWN, 0, 3000);
++		if (!mt7615_is_mt6789(dev)) {
++			/* Clear firmware own via N9 eint */
++			mt76_wr(dev, MT_PCIE_DOORBELL_PUSH,
++				MT_CFG_LPCR_HOST_DRV_OWN);
++			mt76_poll(dev, MT_CONN_ON_MISC,
++				  MT_CFG_LPCR_HOST_FW_OWN, 0, 3000);
++		}
+ 
+ 		addr = MT_CONN_HIF_ON_LPCTL;
+ 	} else {
+@@ -1539,7 +1548,14 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ 	const struct mt7663_fw_buf *buf;
+ 	const struct firmware *fw;
+ 	const u8 *base_addr;
+-	int i, ret;
++	int i, ret, max_len;
++
++	if (mt7615_is_mt6789(dev)) {
++		max_len = MT6789_FW_SCATTER_LEN;
++		flag = 0;
++	} else {
++		max_len = 4096 - dev->mt76.mcu_ops->headroom;
++	}
+ 
+ 	ret = request_firmware(&fw, name, dev->mt76.dev);
+ 	if (ret)
+@@ -1569,6 +1585,17 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ 		addr = le32_to_cpu(buf->img_dest_addr);
+ 		len = le32_to_cpu(buf->img_size);
+ 
++		if (mt7615_is_mt6789(dev) &&
++		    (buf->feature_set & MT6789_FW_FEATURE_EMI)) {
++			ret = mtk_connsys_load(dev->connsys, addr,
++					       fw->data + offset, len);
++			if (ret)
++				goto out;
++
++			offset += len;
++			continue;
++		}
++
+ 		ret = mt76_connac_mcu_init_download(&dev->mt76, addr, len,
+ 						    mode);
+ 		if (ret) {
+@@ -1576,8 +1603,9 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ 			goto out;
+ 		}
+ 
+-		ret = mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER),
+-					     fw->data + offset, len);
++		ret = __mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER),
++					       fw->data + offset, len,
++					       max_len);
+ 		if (ret) {
+ 			dev_err(dev->mt76.dev, "Failed to send firmware\n");
+ 			goto out;
+@@ -1664,9 +1692,15 @@ int __mt7663_load_firmware(struct mt7615_dev *dev)
+ 		return -EIO;
+ 	}
+ 
+-	ret = mt7663_load_rom_patch(dev, &n9_firmware);
+-	if (ret)
+-		return ret;
++	if (mt7615_is_mt6789(dev)) {
++		/* The MCU runs from the memory, there is no ROM to patch */
++		n9_firmware = MT6789_FIRMWARE_N9;
++		dev->fw_ver = MT7615_FIRMWARE_V3;
++	} else {
++		ret = mt7663_load_rom_patch(dev, &n9_firmware);
++		if (ret)
++			return ret;
++	}
+ 
+ 	ret = mt7663_load_n9(dev, n9_firmware);
+ 	if (ret)
+@@ -1739,6 +1773,9 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
+ 	dev_dbg(dev->mt76.dev, "Firmware init done\n");
+ 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
+ 
++	if (mt7615_is_mt6789(dev))
++		return 0;
++
+ 	if (dev->dbdc_support) {
+ 		ret = mt7615_mcu_cal_cache_apply(dev);
+ 		if (ret)
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c b/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
+index da7edd48c..5d4d69428 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
+@@ -9,6 +9,7 @@
+ #include "mt7615.h"
+ #include "regs.h"
+ #include "mac.h"
++#include "mt6789.h"
+ #include "../trace.h"
+ 
+ const u32 mt7615e_reg_map[] = {
+@@ -164,9 +165,9 @@ static u32 mt7615_rmw(struct mt76_dev *mdev, u32 offset, u32 mask, u32 val)
+ }
+ 
+ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+-		      int irq, const u32 *map)
++		      int irq, const u32 *map, struct mtk_connsys *connsys)
+ {
+-	static const struct mt76_driver_ops drv_ops = {
++	static const struct mt76_driver_ops mt7615_drv_ops = {
+ 		/* txwi_size = txd size + txp size */
+ 		.txwi_size = MT_TXD_SIZE + sizeof(struct mt76_connac_txp_common),
+ 		.drv_flags = MT_DRV_TXWI_NO_FREE | MT_DRV_HW_MGMT_TXQ,
+@@ -184,17 +185,24 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 		.update_survey = mt7615_update_channel,
+ 		.set_channel = mt7615_set_channel,
+ 	};
++	const struct mt76_driver_ops *drv_ops = &mt7615_drv_ops;
++	const struct ieee80211_ops *mac_ops = &mt7615_ops;
+ 	struct mt76_bus_ops *bus_ops;
+ 	struct ieee80211_ops *ops;
+ 	struct mt7615_dev *dev;
+ 	struct mt76_dev *mdev;
+ 	int ret;
+ 
+-	ops = devm_kmemdup(pdev, &mt7615_ops, sizeof(mt7615_ops), GFP_KERNEL);
++	if (IS_ENABLED(CONFIG_MT6789_WMAC) && connsys) {
++		drv_ops = &mt6789_drv_ops;
++		mac_ops = &mt6789_ops;
++	}
++
++	ops = devm_kmemdup(pdev, mac_ops, sizeof(*mac_ops), GFP_KERNEL);
+ 	if (!ops)
+ 		return -ENOMEM;
+ 
+-	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, &drv_ops);
++	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, drv_ops);
+ 	if (!mdev)
+ 		return -ENOMEM;
+ 
+@@ -204,8 +212,13 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 
+ 	dev->reg_map = map;
+ 	dev->ops = ops;
+-	mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
+-		    (mt76_rr(dev, MT_HW_REV) & 0xff);
++	dev->connsys = connsys;
++	if (mt7615_is_mt6789(dev))
++		/* The registers tell the version of the CONNSYS only */
++		mdev->rev = 0x7663 << 16;
++	else
++		mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
++			    (mt76_rr(dev, MT_HW_REV) & 0xff);
+ 	dev_dbg(mdev->dev, "ASIC revision: %04x\n", mdev->rev);
+ 
+ 	dev->bus_ops = dev->mt76.bus;
+@@ -228,10 +241,15 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 	if (ret)
+ 		goto err_free_dev;
+ 
+-	if (is_mt7663(mdev))
++	if (mt7615_is_mt6789(dev))
++		mt76_wr(dev, MT6789_IRQ_ENABLE, 1);
++	else if (is_mt7663(mdev))
+ 		mt76_wr(dev, MT_PCIE_IRQ_ENABLE, 1);
+ 
+-	ret = mt7615_register_device(dev);
++	if (mt7615_is_mt6789(dev))
++		ret = mt6789_register_device(dev);
++	else
++		ret = mt7615_register_device(dev);
+ 	if (ret)
+ 		goto err_free_irq;
+ 
+@@ -256,14 +274,30 @@ static int __init mt7615_init(void)
+ 	if (IS_ENABLED(CONFIG_MT7622_WMAC)) {
+ 		ret = platform_driver_register(&mt7622_wmac_driver);
+ 		if (ret)
+-			pci_unregister_driver(&mt7615_pci_driver);
++			goto err_pci;
++	}
++
++	if (IS_ENABLED(CONFIG_MT6789_WMAC)) {
++		ret = platform_driver_register(&mt6789_wmac_driver);
++		if (ret)
++			goto err_mt7622;
+ 	}
+ 
++	return 0;
++
++err_mt7622:
++	if (IS_ENABLED(CONFIG_MT7622_WMAC))
++		platform_driver_unregister(&mt7622_wmac_driver);
++err_pci:
++	pci_unregister_driver(&mt7615_pci_driver);
++
+ 	return ret;
+ }
+ 
+ static void __exit mt7615_exit(void)
+ {
++	if (IS_ENABLED(CONFIG_MT6789_WMAC))
++		platform_driver_unregister(&mt6789_wmac_driver);
+ 	if (IS_ENABLED(CONFIG_MT7622_WMAC))
+ 		platform_driver_unregister(&mt7622_wmac_driver);
+ 	pci_unregister_driver(&mt7615_pci_driver);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
+new file mode 100644
+index 000000000..c4b5a4b6c
+--- /dev/null
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: BSD-3-Clause-Clear
++/*
++ * WMAC of the MT6789 SoC, a relative of the MT7663 with one stream
++ */
++
++#include <linux/firmware.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/platform_device.h>
++#include <linux/soc/mediatek/mtk-connsys.h>
++
++#include "mt6789.h"
++#include "mac.h"
++
++static void mt6789_reset_work(struct work_struct *work)
++{
++	struct mt7615_dev *dev = container_of(work, struct mt7615_dev,
++					      reset_work);
++
++	dev_err(dev->mt76.dev, "firmware reports error 0x%08x\n",
++		dev->reset_state);
++}
++
++static void mt6789_init_work(struct work_struct *work)
++{
++}
++
++static void mt6789_dump(struct mt7615_dev *dev)
++{
++	dev_err(dev->mt76.dev,
++		"own 0x%08x, state 0x%08x, DMA 0x%08x, IRQ 0x%08x/0x%08x\n",
++		mt76_rr(dev, MT_CONN_HIF_ON_LPCTL),
++		mt76_rr(dev, MT_CONN_ON_MISC),
++		mt76_rr(dev, MT_WPDMA_GLO_CFG),
++		mt76_rr(dev, MT_INT_SOURCE_CSR),
++		mt76_rr(dev, MT_INT_MASK_CSR));
++	dev_err(dev->mt76.dev,
++		"rings CPU/DMA: firmware %u/%u, command %u/%u, event %u/%u\n",
++		mt76_rr(dev, MT_TX_RING_BASE + MT7622_TXQ_FWDL * 0x10 + 0x8),
++		mt76_rr(dev, MT_TX_RING_BASE + MT7622_TXQ_FWDL * 0x10 + 0xc),
++		mt76_rr(dev, MT_TX_RING_BASE + MT7622_TXQ_MCU * 0x10 + 0x8),
++		mt76_rr(dev, MT_TX_RING_BASE + MT7622_TXQ_MCU * 0x10 + 0xc),
++		mt76_rr(dev, MT_RX_RING_BASE + 0x10 + 0x8),
++		mt76_rr(dev, MT_RX_RING_BASE + 0x10 + 0xc));
++}
++
++static void mt6789_dma_stop(struct mt7615_dev *dev)
++{
++	int i;
++
++	mt76_wr(dev, MT6789_IRQ_ENABLE, 0);
++	mt76_wr(dev, MT_INT_MASK_CSR, 0);
++	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
++	tasklet_kill(&dev->mt76.irq_tasklet);
++	cancel_work_sync(&dev->reset_work);
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_disable(&dev->mt76.napi[i]);
++	mt7615_dma_cleanup(dev);
++	skb_queue_purge(&dev->mt76.mcu.res_q);
++}
++
++/* The order is the one of the gen4m driver */
++static int mt6789_init_firmware(struct mt7615_dev *dev)
++{
++	const struct firmware *nvram;
++	int ret;
++
++	ret = mt6789_mcu_get_nic_capability(dev);
++	if (ret)
++		return ret;
++
++	/* Without the calibration of this device nothing may be transmitted */
++	ret = request_firmware(&nvram, MT6789_NVRAM_NAME, dev->mt76.dev);
++	if (ret)
++		return ret;
++
++	if (nvram->size < MT6789_NVRAM_SIZE ||
++	    !is_valid_ether_addr(nvram->data + MT6789_NVRAM_MAC)) {
++		dev_err(dev->mt76.dev, "invalid " MT6789_NVRAM_NAME "\n");
++		ret = -EINVAL;
++		goto out;
++	}
++	memcpy(dev->mphy.macaddr, nvram->data + MT6789_NVRAM_MAC, ETH_ALEN);
++
++	ret = mt6789_mcu_set_basic_config(dev);
++	/* The firmware needs a country, this one stands for all in the table */
++	if (!ret)
++		ret = mt6789_mcu_set_country(dev, "CH");
++	if (!ret)
++		ret = mt6789_mcu_set_nvram(dev, nvram->data);
++	if (!ret)
++		ret = mt6789_mcu_set_edcca(dev);
++	if (!ret)
++		ret = mt6789_mcu_set_country(dev, "CH");
++out:
++	release_firmware(nvram);
++
++	return ret;
++}
++
++int mt6789_register_device(struct mt7615_dev *dev)
++{
++	int ret;
++
++	/* mt76_register_device() does this too late for an error before it */
++	dev_set_drvdata(dev->mt76.dev, dev);
++
++	dev->chainmask = 1;
++	dev->mphy.cap.has_2ghz = true;
++	dev->mphy.cap.has_5ghz = true;
++	dev->mt76.init_wiphy = mt6789_init_wiphy;
++
++	mt7615_init_device(dev);
++	INIT_WORK(&dev->reset_work, mt6789_reset_work);
++	INIT_WORK(&dev->mcu_work, mt6789_init_work);
++
++	/* The registers of the DMA engine need the driver as owner */
++	mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_DRV_OWN);
++	if (!mt76_poll_msec(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_FW_OWN,
++			    0, 3000)) {
++		dev_err(dev->mt76.dev, "driver own failed\n");
++		return -ETIMEDOUT;
++	}
++
++	mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
++
++	ret = mt7615_dma_init(dev);
++	if (ret)
++		return ret;
++
++	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
++
++	ret = mt7615_mcu_init(dev);
++	if (!ret)
++		ret = mt6789_init_firmware(dev);
++	if (ret) {
++		mt6789_dump(dev);
++		goto stop;
++	}
++
++	ret = mt76_register_device(&dev->mt76, true, mt76_rates,
++				   ARRAY_SIZE(mt76_rates));
++	if (ret)
++		goto stop;
++
++	return 0;
++
++stop:
++	mt6789_dma_stop(dev);
++	return ret;
++}
++
++static void mt6789_wmac_power_off(void *connsys)
++{
++	mtk_connsys_power_off(connsys);
++}
++
++static void mt6789_wmac_release_mem(void *dev)
++{
++	of_reserved_mem_device_release(dev);
++}
++
++static int mt6789_wmac_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mtk_connsys *connsys;
++	void __iomem *mem_base;
++	int irq, ret;
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	mem_base = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
++	if (IS_ERR(mem_base))
++		return PTR_ERR(mem_base);
++
++	connsys = devm_mtk_connsys_get(dev);
++	if (IS_ERR(connsys))
++		return dev_err_probe(dev, PTR_ERR(connsys), "CONNSYS\n");
++
++	/* The hardware keeps the WMAC away from the rest of the memory */
++	ret = of_reserved_mem_device_init(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "no memory for DMA\n");
++
++	ret = devm_add_action_or_reset(dev, mt6789_wmac_release_mem, dev);
++	if (ret)
++		return ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	ret = mtk_connsys_power_on(connsys);
++	if (ret)
++		return dev_err_probe(dev, ret, "CONNSYS does not start\n");
++
++	ret = devm_add_action_or_reset(dev, mt6789_wmac_power_off, connsys);
++	if (ret)
++		return ret;
++
++	/* Until the firmware for WLAN runs, nothing else wakes up the MCU */
++	mtk_connsys_keep_awake(connsys, true);
++	ret = mt7615_mmio_probe(dev, mem_base, irq, mt7663e_reg_map, connsys);
++	mtk_connsys_keep_awake(connsys, false);
++
++	return ret;
++}
++
++static void mt6789_wmac_remove(struct platform_device *pdev)
++{
++	struct mt7615_dev *dev = platform_get_drvdata(pdev);
++
++	mt76_unregister_device(&dev->mt76);
++	mt6789_dma_stop(dev);
++	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dev);
++	mt76_free_device(&dev->mt76);
++}
++
++static const struct of_device_id mt6789_wmac_of_match[] = {
++	{ .compatible = "mediatek,mt6789-wmac" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, mt6789_wmac_of_match);
++
++struct platform_driver mt6789_wmac_driver = {
++	.driver = {
++		.name = "mt6789-wmac",
++		.of_match_table = mt6789_wmac_of_match,
++	},
++	.probe = mt6789_wmac_probe,
++	.remove = mt6789_wmac_remove,
++};
++
++MODULE_FIRMWARE(MT6789_FIRMWARE_N9);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+new file mode 100644
+index 000000000..efcd679ae
+--- /dev/null
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
+@@ -0,0 +1,128 @@
++/* SPDX-License-Identifier: BSD-3-Clause-Clear */
++/*
++ * The firmware of the MT6789 only takes the older set of commands. The numbers
++ * extend the list in mt76_connac_mcu.h.
++ */
++
++#ifndef __MT6789_H
++#define __MT6789_H
++
++#include "mt7615.h"
++
++enum {
++	MCU_CE_CMD_BASIC_CONFIG = 0x02,
++	MCU_CE_CMD_BSS_ACTIVATE = 0x11,
++	MCU_CE_CMD_SET_NVRAM = 0x48,
++	MCU_CE_CMD_SET_POWER_LIMIT = 0x49,
++	MCU_CE_CMD_SET_CONFIG = 0x70,
++};
++
++/* Distance of the channels in a subband */
++#define MT6789_SPAN_5			1
++#define MT6789_SPAN_20			4
++
++/* Zero means that 40 MHz are allowed as well */
++#define MT6789_BW_20			1
++
++#define MT6789_CONFIG_STRING		3
++
++/* Tables for the peers. Multiples of eight and the last entry are taken. */
++#define MT6789_WTBL_FIRST		4
++#define MT6789_WTBL_DEFAULT		31
++
++#define MT6789_MAX_INTERFACES		4
++
++/* Settings from the factory, the same for every driver */
++#define MT6789_NVRAM_NAME		"WIFI"
++#define MT6789_NVRAM_SIZE		2048
++#define MT6789_NVRAM_MAC		4
++
++struct mt6789_basic_config {
++	u8 native_80211;
++	u8 log[2];
++	u8 rsv;
++	__le16 rx_csum;
++	__le16 tx_csum;
++	u8 segment;
++	u8 rsv2[3];
++} __packed;
++
++struct mt6789_subband {
++	u8 class;
++	u8 band;
++	u8 span;
++	u8 first;
++	u8 count;
++	u8 rsv[3];
++} __packed;
++
++struct mt6789_domain {
++	__le16 country;
++	__le16 passive;
++	struct mt6789_subband subband[6];
++	u8 bw_2ghz;
++	u8 bw_5ghz;
++	u8 rsv[2];
++} __packed;
++
++struct mt6789_power_limit {
++	__le16 country;
++	u8 flag;
++	u8 count;
++	u8 keep;
++	u8 band;
++	u8 type;
++	u8 version;
++	struct {
++		u8 channel;
++		s8 limit[9];	/* 0.5 dBm: CCK, two each for 20 to 160 MHz */
++		u8 flag;
++		u8 rsv;
++	} __packed entry[122];
++} __packed;
++
++struct mt6789_config {
++	__le32 version;
++	__le32 set;
++	u8 count;
++	u8 rsv;
++	__le16 len;
++	struct {
++		u8 type;
++		u8 name_len;
++		u8 value_len;
++		u8 rsv;
++		char name[32];
++		char value[32];
++	} __packed item[4];
++} __packed;
++
++struct mt6789_bss_activate {
++	u8 bss_idx;
++	u8 active;
++	u8 network_type;
++	u8 omac_idx;
++	u8 addr[ETH_ALEN];
++	u8 bmc_wlan_idx;
++	u8 rsv;
++} __packed;
++
++extern const struct ieee80211_ops mt6789_ops;
++extern const struct mt76_driver_ops mt6789_drv_ops;
++
++int mt6789_register_device(struct mt7615_dev *dev);
++
++int mt6789_init_wiphy(struct mt76_dev *mdev);
++void mt6789_regd_notifier(struct wiphy *wiphy,
++			  struct regulatory_request *request);
++
++int mt6789_mcu_get_nic_capability(struct mt7615_dev *dev);
++int mt6789_mcu_set_edcca(struct mt7615_dev *dev);
++int mt6789_mcu_set_nvram(struct mt7615_dev *dev, const u8 *data);
++int mt6789_mcu_set_basic_config(struct mt7615_dev *dev);
++int mt6789_mcu_set_country(struct mt7615_dev *dev, const char *alpha2);
++int mt6789_mcu_bss_activate(struct mt7615_dev *dev, struct ieee80211_vif *vif,
++			    bool enable);
++bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb);
++
++#endif
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+new file mode 100644
+index 000000000..0b211583b
+--- /dev/null
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
+@@ -0,0 +1,317 @@
++// SPDX-License-Identifier: BSD-3-Clause-Clear
++/*
++ * mac80211 part of the MT6789
++ *
++ * The firmware owns the registers of MAC and PHY. The driver only talks to it
++ * with commands, none of the register writes for the MT7615 are possible here.
++ */
++
++#include "mt6789.h"
++#include "mac.h"
++#include "mcu.h"
++
++static int mt6789_start(struct ieee80211_hw *hw)
++{
++	struct mt7615_phy *phy = mt7615_hw_phy(hw);
++
++	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
++
++	return 0;
++}
++
++static void mt6789_stop(struct ieee80211_hw *hw, bool suspend)
++{
++	struct mt7615_phy *phy = mt7615_hw_phy(hw);
++
++	clear_bit(MT76_STATE_RUNNING, &phy->mt76->state);
++	cancel_delayed_work_sync(&phy->scan_work);
++}
++
++static int mt6789_wcid_alloc(struct mt7615_dev *dev)
++{
++	int i;
++
++	for (i = MT6789_WTBL_FIRST; i < MT6789_WTBL_DEFAULT; i++) {
++		if (!(i % 8) || dev->mt76.wcid_mask[0] & BIT(i))
++			continue;
++
++		dev->mt76.wcid_mask[0] |= BIT(i);
++		return i;
++	}
++
++	return -ENOSPC;
++}
++
++static int mt6789_add_interface(struct ieee80211_hw *hw,
++				struct ieee80211_vif *vif)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++	struct mt76_wcid *wcid = &mvif->sta.wcid;
++	struct mt76_txq *mtxq;
++	int idx, ret;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	mvif->mt76.idx = __ffs64(~dev->mt76.vif_mask);
++	if (mvif->mt76.idx >= MT6789_MAX_INTERFACES)
++		return -ENOSPC;
++
++	idx = mt6789_wcid_alloc(dev);
++	if (idx < 0)
++		return idx;
++
++	/* The firmware counts the addresses from one, zero comes last */
++	mvif->mt76.omac_idx = (mvif->mt76.idx + 1) % MT6789_MAX_INTERFACES;
++	mvif->mt76.wcid = wcid;
++
++	INIT_LIST_HEAD(&wcid->poll_list);
++	wcid->idx = idx;
++	mt76_wcid_init(wcid, 0);
++
++	ret = mt6789_mcu_bss_activate(dev, vif, true);
++	if (ret) {
++		mt76_wcid_cleanup(&dev->mt76, wcid);
++		dev->mt76.wcid_mask[0] &= ~BIT(idx);
++		return ret;
++	}
++
++	dev->mt76.vif_mask |= BIT_ULL(mvif->mt76.idx);
++	rcu_assign_pointer(dev->mt76.wcid[idx], wcid);
++	if (vif->txq) {
++		mtxq = (struct mt76_txq *)vif->txq->drv_priv;
++		mtxq->wcid = idx;
++	}
++
++	return 0;
++}
++
++static void mt6789_remove_interface(struct ieee80211_hw *hw,
++				    struct ieee80211_vif *vif)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++	struct mt76_wcid *wcid = &mvif->sta.wcid;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	mt6789_mcu_bss_activate(dev, vif, false);
++
++	rcu_assign_pointer(dev->mt76.wcid[wcid->idx], NULL);
++	dev->mt76.vif_mask &= ~BIT_ULL(mvif->mt76.idx);
++	dev->mt76.wcid_mask[0] &= ~BIT(wcid->idx);
++
++	spin_lock_bh(&dev->mt76.sta_poll_lock);
++	if (!list_empty(&wcid->poll_list))
++		list_del_init(&wcid->poll_list);
++	spin_unlock_bh(&dev->mt76.sta_poll_lock);
++
++	mt76_wcid_cleanup(&dev->mt76, wcid);
++}
++
++/* The firmware changes the channel on its own */
++static int mt6789_set_channel(struct mt76_phy *mphy)
++{
++	return 0;
++}
++
++static int mt6789_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
++{
++	struct mt76_phy *mphy = hw->priv;
++
++	if (changed & IEEE80211_CONF_CHANGE_CHANNEL)
++		return mt76_update_channel(mphy);
++
++	return 0;
++}
++
++static void mt6789_configure_filter(struct ieee80211_hw *hw,
++				    unsigned int changed_flags,
++				    unsigned int *total_flags, u64 multicast)
++{
++	*total_flags = 0;
++}
++
++/* mac80211 wants this because the firmware controls the rate */
++static int mt6789_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
++				    u32 val)
++{
++	return -EOPNOTSUPP;
++}
++
++static int mt6789_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			  struct ieee80211_scan_request *req)
++{
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++
++	/* Only listen, a scan for networks by name sends probe requests */
++	req->req.n_ssids = 0;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	return mt76_connac_mcu_hw_scan(hw->priv, vif, req);
++}
++
++static void mt6789_cancel_hw_scan(struct ieee80211_hw *hw,
++				  struct ieee80211_vif *vif)
++{
++	struct mt7615_dev *dev = mt7615_hw_dev(hw);
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	mt76_connac_mcu_cancel_hw_scan(hw->priv, vif);
++}
++
++static void mt6789_tx(struct ieee80211_hw *hw,
++		      struct ieee80211_tx_control *control,
++		      struct sk_buff *skb)
++{
++	ieee80211_free_txskb(hw, skb);
++}
++
++static int mt6789_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
++				 enum mt76_txq_id qid, struct mt76_wcid *wcid,
++				 struct ieee80211_sta *sta,
++				 struct mt76_tx_info *tx_info)
++{
++	return -EOPNOTSUPP;
++}
++
++/* The descriptor has five words, the fifth has nothing for us */
++static void mt6789_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
++				struct sk_buff *skb, u32 *info)
++{
++	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
++	__le32 *rxd = (__le32 *)skb->data;
++	bool event = false;
++
++	switch (le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE)) {
++	case PKT_TYPE_RX_EVENT:
++		/* Frames can come the way of the events */
++		event = le32_get_bits(rxd[0], MT_RXD0_PKT_FLAG) != 0x1;
++		fallthrough;
++	case PKT_TYPE_NORMAL:
++	case PKT_TYPE_NORMAL_MCU:
++		if (skb->len < sizeof(struct mt7615_mcu_rxd) + sizeof(*rxd)) {
++			dev_kfree_skb(skb);
++			return;
++		}
++		memmove(rxd + 1, rxd, 4 * sizeof(*rxd));
++		skb_pull(skb, sizeof(*rxd));
++		break;
++	default:
++		break;
++	}
++
++	if (event && mt6789_mcu_rx_event(dev, skb))
++		return;
++
++	mt7615_queue_rx_skb(mdev, q, skb, info);
++}
++
++static void mt6789_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
++{
++	mt76_connac_irq_enable(mdev, MT_INT_RX_DONE(q));
++}
++
++/* Called with the channels as the regulatory core wants them */
++void mt6789_regd_notifier(struct wiphy *wiphy,
++			  struct regulatory_request *request)
++{
++	struct mt7615_dev *dev = mt7615_hw_dev(wiphy_to_ieee80211_hw(wiphy));
++	int ret;
++
++	guard(mutex)(&dev->mt76.mutex);
++
++	memcpy(dev->mt76.alpha2, request->alpha2, sizeof(dev->mt76.alpha2));
++	dev->mt76.region = request->dfs_region;
++
++	ret = mt6789_mcu_set_country(dev, request->alpha2);
++	if (ret)
++		dev_info(dev->mt76.dev, "no power limits for country %c%c\n",
++			 request->alpha2[0], request->alpha2[1]);
++}
++
++/* Runs right before the registration, the bands exist by then */
++int mt6789_init_wiphy(struct mt76_dev *mdev)
++{
++	struct ieee80211_supported_band *sband;
++	struct ieee80211_hw *hw = mdev->hw;
++	struct wiphy *wiphy = hw->wiphy;
++	int band, i;
++
++	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
++	wiphy->iface_combinations = NULL;
++	wiphy->n_iface_combinations = 0;
++	wiphy->max_sched_scan_reqs = 0;
++	wiphy->sar_capa = NULL;
++#ifdef CONFIG_PM
++	wiphy->wowlan = NULL;
++#endif
++	wiphy->flags &= ~(WIPHY_FLAG_HAS_CHANNEL_SWITCH |
++			  WIPHY_FLAG_SUPPORTS_TDLS | WIPHY_FLAG_AP_UAPSD |
++			  WIPHY_FLAG_4ADDR_STATION);
++	wiphy->reg_notifier = mt6789_regd_notifier;
++	/* A beacon is no reason to transmit, only a known country is */
++	wiphy->regulatory_flags |= REGULATORY_DISABLE_BEACON_HINTS;
++
++	/* The firmware controls the rate and the aggregation */
++	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
++	__clear_bit(IEEE80211_HW_AMPDU_AGGREGATION, hw->flags);
++	__clear_bit(IEEE80211_HW_TX_AMSDU, hw->flags);
++	__clear_bit(IEEE80211_HW_TX_FRAG_LIST, hw->flags);
++	__clear_bit(IEEE80211_HW_WANT_MONITOR_VIF, hw->flags);
++	__clear_bit(IEEE80211_HW_SUPPORTS_RX_DECAP_OFFLOAD, hw->flags);
++	__clear_bit(IEEE80211_HW_SUPPORTS_VHT_EXT_NSS_BW, hw->flags);
++
++	for (band = NL80211_BAND_2GHZ; band <= NL80211_BAND_5GHZ; band++) {
++		sband = wiphy->bands[band];
++		sband->ht_cap.cap &= ~(IEEE80211_HT_CAP_LDPC_CODING |
++				       IEEE80211_HT_CAP_GRN_FLD);
++		sband->vht_cap.cap &= ~(IEEE80211_VHT_CAP_RXLDPC |
++				IEEE80211_VHT_CAP_SHORT_GI_160 |
++				IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK);
++		sband->vht_cap.vht_mcs.tx_highest = 0;
++
++		/* There is no way to transmit yet */
++		for (i = 0; i < sband->n_channels; i++)
++			sband->channels[i].flags |= IEEE80211_CHAN_NO_IR;
++	}
++
++	/* The limits end with channel 165 */
++	sband = wiphy->bands[NL80211_BAND_5GHZ];
++	while (sband->channels[sband->n_channels - 1].hw_value > 165)
++		sband->n_channels--;
++
++	return 0;
++}
++
++const struct mt76_driver_ops mt6789_drv_ops = {
++	.txwi_size = MT_TXD_SIZE + sizeof(struct mt76_connac_txp_common),
++	.drv_flags = MT_DRV_TXWI_NO_FREE | MT_DRV_HW_MGMT_TXQ,
++	.token_size = MT6789_TOKEN_SIZE,
++	.tx_prepare_skb = mt6789_tx_prepare_skb,
++	.tx_complete_skb = mt76_connac_tx_complete_skb,
++	.rx_check = mt7615_rx_check,
++	.rx_skb = mt6789_queue_rx_skb,
++	.rx_poll_complete = mt6789_rx_poll_complete,
++	.set_channel = mt6789_set_channel,
++};
++
++const struct ieee80211_ops mt6789_ops = {
++	.add_chanctx = ieee80211_emulate_add_chanctx,
++	.remove_chanctx = ieee80211_emulate_remove_chanctx,
++	.change_chanctx = ieee80211_emulate_change_chanctx,
++	.switch_vif_chanctx = ieee80211_emulate_switch_vif_chanctx,
++	.tx = mt6789_tx,
++	.wake_tx_queue = mt76_wake_tx_queue,
++	.start = mt6789_start,
++	.stop = mt6789_stop,
++	.add_interface = mt6789_add_interface,
++	.remove_interface = mt6789_remove_interface,
++	.config = mt6789_config,
++	.configure_filter = mt6789_configure_filter,
++	.set_rts_threshold = mt6789_set_rts_threshold,
++	.hw_scan = mt6789_hw_scan,
++	.cancel_hw_scan = mt6789_cancel_hw_scan,
++};
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+new file mode 100644
+index 000000000..ec06c03f3
+--- /dev/null
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
+@@ -0,0 +1,307 @@
++// SPDX-License-Identifier: BSD-3-Clause-Clear
++/*
++ * Commands for the firmware of the MT6789
++ *
++ * The limits for channels and power follow the tables in the gen4m driver,
++ * Copyright (C) 2016 MediaTek Inc.
++ */
++
++#include "mt6789.h"
++#include "mac.h"
++#include "mcu.h"
++
++/*
++ * Countries which share the tables below. Others have other limits, there the
++ * driver does not transmit.
++ */
++static const char mt6789_countries[][2] = {
++	"AL", "AT", "BA", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE",
++	"ES", "FI", "FR", "GR", "HR", "HU", "IE", "IS", "IT", "LT", "LU",
++	"LV", "MT", "NL", "NO", "PL", "PT", "SE", "SI", "SK",
++};
++
++static const struct mt6789_subband mt6789_domain[] = {
++	{ 81, 1, MT6789_SPAN_5, 1, 13 },
++	{ 115, 2, MT6789_SPAN_20, 36, 4 },
++	{ 118, 2, MT6789_SPAN_20, 52, 4 },
++	{ 121, 2, MT6789_SPAN_20, 100, 11 },
++	{ 125, 2, MT6789_SPAN_20, 149, 5 },
++};
++
++/* No probe requests here before a beacon was seen */
++static const struct mt6789_subband mt6789_passive[] = {
++	{ 81, 1, MT6789_SPAN_5, 1, 0 },
++	{ 82, 1, MT6789_SPAN_5, 14, 0 },
++	{ 115, 2, MT6789_SPAN_20, 36, 0 },
++	{ 118, 2, MT6789_SPAN_20, 52, 4 },
++	{ 121, 2, MT6789_SPAN_20, 100, 12 },
++	{ 125, 2, MT6789_SPAN_20, 149, 0 },
++};
++
++static const struct {
++	u8 first;
++	u8 last;
++	u8 step;
++	s8 limit;	/* 0.5 dBm */
++} mt6789_limits[] = {
++	{ 1, 14, 1, 40 },
++	{ 36, 50, 2, 46 },
++	{ 52, 64, 2, 46 },
++	{ 100, 144, 2, 60 },
++	{ 149, 165, 2, 28 },
++};
++
++/* Every answer proves that the firmware understands the commands of mt76 */
++int mt6789_mcu_get_nic_capability(struct mt7615_dev *dev)
++{
++	struct {
++		__le16 n_element;
++		u8 rsv[2];
++	} __packed *cap;
++	struct {
++		__le32 type;
++		__le32 len;
++	} __packed *tlv;
++	struct sk_buff *skb;
++	int i, n, ret;
++
++	ret = mt76_mcu_send_and_get_msg(&dev->mt76,
++					MCU_CE_QUERY(GET_NIC_CAPAB), NULL, 0,
++					true, &skb);
++	if (ret)
++		return ret;
++
++	ret = -EMSGSIZE;
++	if (!skb_pull(skb, sizeof(struct mt7615_mcu_rxd)))
++		goto out;
++
++	cap = skb_pull_data(skb, sizeof(*cap));
++	if (!cap)
++		goto out;
++
++	n = le16_to_cpu(cap->n_element);
++	dev_dbg(dev->mt76.dev, "firmware reports %d capabilities\n", n);
++
++	for (i = 0; i < n; i++) {
++		u32 type, len;
++		void *data;
++
++		tlv = skb_pull_data(skb, sizeof(*tlv));
++		if (!tlv)
++			goto out;
++
++		type = le32_to_cpu(tlv->type);
++		len = le32_to_cpu(tlv->len);
++		data = skb_pull_data(skb, len);
++		if (!data)
++			goto out;
++
++		/* An address is nothing for the log */
++		if (type == MT_NIC_CAP_MAC_ADDR)
++			continue;
++
++		dev_dbg(dev->mt76.dev, "capability 0x%02x: %*ph\n",
++			type, min_t(int, len, 64), data);
++	}
++	ret = 0;
++
++out:
++	dev_kfree_skb(skb);
++
++	return ret;
++}
++
++/* No checksums in hardware and no output for debugging */
++int mt6789_mcu_set_basic_config(struct mt7615_dev *dev)
++{
++	struct mt6789_basic_config req = {};
++
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(BASIC_CONFIG),
++				 &req, sizeof(req), false);
++}
++
++/*
++ * When the firmware regards a channel as busy. The values belong to the power
++ * limits, vendor drivers read them from their configuration file.
++ */
++static const struct {
++	const char *name;
++	const char *value;
++} mt6789_edcca[] = {
++	{ "EdccaAciCtrl", "1" },
++	{ "EdccaTh5gBw20", "0xFFB1" },
++	{ "EdccaTh5gBw40", "0xFFB2" },
++	{ "EdccaTh5gBw80", "0xFFB2" },
++};
++
++int mt6789_mcu_set_edcca(struct mt7615_dev *dev)
++{
++	struct mt6789_config *req;
++	int i, ret;
++
++	BUILD_BUG_ON(sizeof(*req) != 284);
++	BUILD_BUG_ON(ARRAY_SIZE(mt6789_edcca) > ARRAY_SIZE(req->item));
++
++	req = kzalloc_obj(*req);
++	if (!req)
++		return -ENOMEM;
++
++	req->set = cpu_to_le32(1);
++	req->count = ARRAY_SIZE(mt6789_edcca);
++	req->len = cpu_to_le16(req->count * sizeof(req->item[0]));
++
++	for (i = 0; i < ARRAY_SIZE(mt6789_edcca); i++) {
++		req->item[i].type = MT6789_CONFIG_STRING;
++		req->item[i].name_len = strlen(mt6789_edcca[i].name);
++		req->item[i].value_len = strlen(mt6789_edcca[i].value);
++		strscpy(req->item[i].name, mt6789_edcca[i].name);
++		strscpy(req->item[i].value, mt6789_edcca[i].value);
++	}
++
++	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_CONFIG),
++				req, sizeof(*req), false);
++	kfree(req);
++
++	return ret;
++}
++
++/* Calibration and target power, only the firmware knows their meaning */
++int mt6789_mcu_set_nvram(struct mt7615_dev *dev, const u8 *data)
++{
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_NVRAM),
++				 data, MT6789_NVRAM_SIZE, false);
++}
++
++static int mt6789_mcu_set_domain(struct mt7615_dev *dev, u16 country,
++				 bool passive)
++{
++	struct mt6789_domain req = {
++		.country = cpu_to_le16(country),
++		.passive = cpu_to_le16(passive),
++		.bw_2ghz = MT6789_BW_20,
++	};
++
++	if (passive)
++		memcpy(req.subband, mt6789_passive, sizeof(mt6789_passive));
++	else
++		memcpy(req.subband, mt6789_domain, sizeof(mt6789_domain));
++
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_CHAN_DOMAIN),
++				 &req, sizeof(req), false);
++}
++
++static int mt6789_mcu_set_power_limit(struct mt7615_dev *dev, u16 country)
++{
++	struct mt6789_power_limit *req;
++	int i, ch, n = 0, ret;
++
++	BUILD_BUG_ON(sizeof(*req) != 1472);
++
++	req = kzalloc_obj(*req);
++	if (!req)
++		return -ENOMEM;
++
++	req->country = cpu_to_le16(country);
++	req->version = 1;
++
++	for (i = 0; i < ARRAY_SIZE(mt6789_limits); i++) {
++		for (ch = mt6789_limits[i].first; ch <= mt6789_limits[i].last;
++		     ch += mt6789_limits[i].step) {
++			req->entry[n].channel = ch;
++			memset(req->entry[n].limit, mt6789_limits[i].limit,
++			       sizeof(req->entry[n].limit));
++			n++;
++		}
++	}
++	req->count = n;
++
++	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_POWER_LIMIT),
++				req, sizeof(*req), false);
++	if (ret)
++		goto out;
++
++	/* No limits of their own for the antennas */
++	memset(req, 0, sizeof(*req));
++	req->keep = 1;
++	req->type = 7;
++	req->version = 1;
++	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_POWER_LIMIT),
++				req, sizeof(*req), false);
++out:
++	kfree(req);
++
++	return ret;
++}
++
++/*
++ * The firmware always needs a country. Without a supported one it keeps the
++ * tables it has, the caller must not transmit then.
++ */
++int mt6789_mcu_set_country(struct mt7615_dev *dev, const char *alpha2)
++{
++	u16 country;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(mt6789_countries); i++)
++		if (!memcmp(alpha2, mt6789_countries[i], 2))
++			break;
++
++	if (i == ARRAY_SIZE(mt6789_countries))
++		return -EOPNOTSUPP;
++
++	country = alpha2[0] << 8 | alpha2[1];
++
++	ret = mt6789_mcu_set_domain(dev, country, true);
++	if (!ret)
++		ret = mt6789_mcu_set_domain(dev, country, false);
++	if (!ret)
++		ret = mt6789_mcu_set_power_limit(dev, country);
++
++	return ret;
++}
++
++int mt6789_mcu_bss_activate(struct mt7615_dev *dev, struct ieee80211_vif *vif,
++			    bool enable)
++{
++	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
++	struct mt6789_bss_activate req = {
++		.bss_idx = mvif->mt76.idx,
++		.active = enable,
++		.omac_idx = mvif->mt76.omac_idx,
++		/* The firmware stops with an assertion if this is invalid */
++		.bmc_wlan_idx = mvif->sta.wcid.idx,
++	};
++
++	if (enable)
++		memcpy(req.addr, vif->addr, ETH_ALEN);
++
++	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(BSS_ACTIVATE),
++				 &req, sizeof(req), false);
++}
++
++/*
++ * Events carry a sequence number even when nobody asked for them. Return true
++ * for those which mt7615_mcu_rx_event() would take for an answer.
++ */
++bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
++{
++	struct mt7615_mcu_rxd *rxd = (struct mt7615_mcu_rxd *)skb->data;
++
++	switch (rxd->eid) {
++	case MCU_EVENT_SCAN_DONE:
++	case MCU_EVENT_ROC:
++	case MCU_EVENT_BSS_ABSENCE:
++	case MCU_EVENT_BSS_BEACON_LOSS:
++	case MCU_EVENT_COREDUMP:
++		return false;
++	default:
++		/* No command waits for an answer after the start */
++		if (!test_bit(MT76_STATE_REGISTERED, &dev->mphy.state))
++			return false;
++
++		dev_dbg(dev->mt76.dev, "event 0x%02x, %u bytes\n",
++			rxd->eid, skb->len);
++		dev_kfree_skb(skb);
++		return true;
++	}
++}
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+index 391928405..c84818526 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+@@ -51,9 +51,12 @@
+ #define MT7663_ROM_PATCH		"mediatek/mt7663pr2h_rebb.bin"
+ #define MT7663_FIRMWARE_N9		"mediatek/mt7663_n9_rebb.bin"
+ 
++#define MT6789_FIRMWARE_N9		"mediatek/mt6789/WIFI_RAM_CODE_soc2_2_1d_1.bin"
++
+ #define MT7615_EEPROM_SIZE		1024
+ #define MT7663_EEPROM_SIZE		1536
+ #define MT7615_TOKEN_SIZE		4096
++#define MT6789_TOKEN_SIZE		1536
+ 
+ #define MT_FRAC_SCALE		12
+ #define MT_FRAC(val, div)	(((val) << MT_FRAC_SCALE) / (div))
+@@ -66,6 +69,7 @@
+ #define MT7615_CFEND_RATE_DEFAULT	0x49 /* OFDM 24M */
+ #define MT7615_CFEND_RATE_11B		0x03 /* 11B LP, 11M */
+ 
++struct mtk_connsys;
+ struct mt7615_vif;
+ struct mt7615_sta;
+ struct mt7615_dfs_pulse;
+@@ -254,6 +258,7 @@ struct mt7615_dev {
+ 	struct ieee80211_ops *ops;
+ 	const struct mt7615_mcu_ops *mcu_ops;
+ 	struct regmap *infracfg;
++	struct mtk_connsys *connsys;	/* MT6789 only */
+ 	const u32 *reg_map;
+ 
+ 	struct work_struct mcu_work;
+@@ -356,6 +361,7 @@ extern const u32 mt7663e_reg_map[__MT_BASE_MAX];
+ extern const u32 mt7663_usb_sdio_reg_map[__MT_BASE_MAX];
+ extern struct pci_driver mt7615_pci_driver;
+ extern struct platform_driver mt7622_wmac_driver;
++extern struct platform_driver mt6789_wmac_driver;
+ extern const struct mt76_testmode_ops mt7615_testmode_ops;
+ 
+ #ifdef CONFIG_MT7622_WMAC
+@@ -369,7 +375,7 @@ static inline int mt7622_wmac_init(struct mt7615_dev *dev)
+ 
+ int mt7615_thermal_init(struct mt7615_dev *dev);
+ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+-		      int irq, const u32 *map);
++		      int irq, const u32 *map, struct mtk_connsys *connsys);
+ u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);
+ 
+ u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);
+@@ -440,6 +446,12 @@ static inline u8 mt7615_lmac_mapping(struct mt7615_dev *dev, u8 ac)
+ 	return lmac_queue_map[ac];
+ }
+ 
++/* The WMAC of the MT6789 is handled as a MT7663 with some differences */
++static inline bool mt7615_is_mt6789(struct mt7615_dev *dev)
++{
++	return IS_ENABLED(CONFIG_MT6789_WMAC) && dev->connsys;
++}
++
+ static inline u32 mt7615_tx_mcu_int_mask(struct mt7615_dev *dev)
+ {
+ 	return MT_INT_TX_DONE(dev->mt76.q_mcu[MT_MCUQ_WM]->hw_idx);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/pci.c b/drivers/net/wireless/mediatek/mt76/mt7615/pci.c
+index f5018bfa3..44f8524bc 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/pci.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/pci.c
+@@ -47,7 +47,7 @@ static int mt7615_pci_probe(struct pci_dev *pdev,
+ 
+ 	map = id->device == 0x7663 ? mt7663e_reg_map : mt7615e_reg_map;
+ 	ret = mt7615_mmio_probe(&pdev->dev, pcim_iomap_table(pdev)[0],
+-				pdev->irq, map);
++				pdev->irq, map, NULL);
+ 	if (ret)
+ 		goto error;
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+index e4133e918..74b4daf70 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+@@ -93,6 +93,15 @@ enum mt7615_reg_base {
+ #define MT_CFG_LPCR_HOST_FW_OWN		BIT(0)
+ #define MT_CFG_LPCR_HOST_DRV_OWN	BIT(1)
+ 
++#define MT6789_HIF_RST			MT_HIF(0x100)
++#define MT6789_HIF_RST_WPDMA		BIT(4)
++#define MT6789_HIF_RST_DMASHDL		BIT(5)
++#define MT6789_WPDMA_SLP_PROT		MT_HIF(0x154)
++#define MT6789_WPDMA_SLP_PROT_EN	BIT(0)
++#define MT6789_WPDMA_SLP_PROT_RDY	BIT(16)
++#define MT6789_WPDMA_APSRC_ACK		MT_HIF(0x160)
++#define MT6789_WPDMA_APSRC_ACK_LOCK	BIT(4)
++
+ #define MT_MCU2HOST_INT_STATUS		MT_HIF(0x1f0)
+ #define MT_MCU2HOST_INT_ENABLE		MT_HIF(0x1f4)
+ 
+@@ -129,11 +138,14 @@ enum mt7615_reg_base {
+ #define MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT21	GENMASK(23, 22)
+ #define MT_WPDMA_GLO_CFG_SW_RESET	BIT(24)
+ #define MT_WPDMA_GLO_CFG_FIRST_TOKEN_ONLY	BIT(26)
++#define MT6789_WPDMA_GLO_CFG_ADDR_EXT_EN	BIT(26)
+ #define MT_WPDMA_GLO_CFG_OMIT_TX_INFO	BIT(28)
++#define MT6789_WPDMA_GLO_CFG_CLK_GATE_DIS	BIT(30)
+ 
+ #define MT_WPDMA_RST_IDX		MT_HIF(0x20c)
+ 
+ #define MT_WPDMA_MEM_RNG_ERR		MT_HIF(0x224)
++#define MT6789_WPDMA_PAUSE_TX_Q		MT_HIF(0x224)
+ 
+ #define MT_MCU_CMD			MT_HIF(0x234)
+ #define MT_MCU_CMD_CLEAR_FW_OWN		BIT(0)
+@@ -161,6 +173,7 @@ enum mt7615_reg_base {
+ 
+ #define MT_CSR(ofs)			((dev)->reg_map[MT_CSR_BASE] + (ofs))
+ #define MT_CONN_HIF_ON_LPCTL		MT_CSR(0x000)
++#define MT6789_IRQ_ENABLE		MT_CSR(0x008)
+ 
+ #define MT_PLE(ofs)			((dev)->reg_map[MT_PLE_BASE] + (ofs))
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/soc.c b/drivers/net/wireless/mediatek/mt76/mt7615/soc.c
+index 4bd189dd6..9201ccb89 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/soc.c
+@@ -42,7 +42,8 @@ static int mt7622_wmac_probe(struct platform_device *pdev)
+ 	if (IS_ERR(mem_base))
+ 		return PTR_ERR(mem_base);
+ 
+-	return mt7615_mmio_probe(&pdev->dev, mem_base, irq, mt7615e_reg_map);
++	return mt7615_mmio_probe(&pdev->dev, mem_base, irq, mt7615e_reg_map,
++				 NULL);
+ }
+ 
+ static void mt7622_wmac_remove(struct platform_device *pdev)

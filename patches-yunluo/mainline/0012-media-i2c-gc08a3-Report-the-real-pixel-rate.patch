@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:29 +0100
+Subject: [PATCH 012/179] media: i2c: gc08a3: Report the real pixel rate
+
+The driver derives V4L2_CID_PIXEL_RATE from the link frequency, but the
+lines count a clock of 280 MHz in both modes: a line of 3640 clocks takes
+13 us. User space that computes exposure times and frame rates from the
+control gets wrong results.
+
+Report the clock that the line length counts as a constant.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): a line was measured at 13.000 us.
+
+Fixes: 1ad0cd5ed61b ("media: i2c: Add GC08A3 image sensor driver")
+---
+ drivers/media/i2c/gc08a3.c | 21 +++++++--------------
+ 1 file changed, 7 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/media/i2c/gc08a3.c b/drivers/media/i2c/gc08a3.c
+index 80bd9b318..bc7a4aacc 100644
+--- a/drivers/media/i2c/gc08a3.c
++++ b/drivers/media/i2c/gc08a3.c
+@@ -14,7 +14,6 @@
+ #include <linux/device.h>
+ #include <linux/err.h>
+ #include <linux/gpio/consumer.h>
+-#include <linux/math64.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+@@ -59,7 +58,11 @@
+ #define GC08A3_MBUS_CODE MEDIA_BUS_FMT_SRGGB10_1X10
+ #define GC08A3_DATA_LANES 4
+ 
+-#define GC08A3_RGB_DEPTH 10
++/*
++ * Clock that counts the lines, in both modes. A line takes exactly 13 us at
++ * its length of 3640. It does not follow from the MIPI rate.
++ */
++#define GC08A3_PIXEL_RATE (280 * HZ_PER_MHZ)
+ 
+ #define GC08A3_SLEEP_US  (2 * USEC_PER_MSEC)
+ 
+@@ -1058,14 +1061,6 @@ static int gc08a3_parse_fwnode(struct gc08a3 *gc08a3)
+ 	return ret;
+ }
+ 
+-static u64 gc08a3_to_pixel_rate(u32 f_index)
+-{
+-	u64 pixel_rate =
+-		gc08a3_link_freq_menu_items[f_index] * 2 * GC08A3_DATA_LANES;
+-
+-	return div_u64(pixel_rate, GC08A3_RGB_DEPTH);
+-}
+-
+ static int gc08a3_init_controls(struct gc08a3 *gc08a3)
+ {
+ 	struct i2c_client *client = v4l2_get_subdevdata(&gc08a3->sd);
+@@ -1100,10 +1095,8 @@ static int gc08a3_init_controls(struct gc08a3 *gc08a3)
+ 	gc08a3->pixel_rate =
+ 		v4l2_ctrl_new_std(ctrl_hdlr,
+ 				  &gc08a3_ctrl_ops,
+-				  V4L2_CID_PIXEL_RATE, 0,
+-				  gc08a3_to_pixel_rate(0),
+-				  1,
+-				  gc08a3_to_pixel_rate(0));
++				  V4L2_CID_PIXEL_RATE, GC08A3_PIXEL_RATE,
++				  GC08A3_PIXEL_RATE, 1, GC08A3_PIXEL_RATE);
+ 
+ 	gc08a3->vblank =
+ 		v4l2_ctrl_new_std(ctrl_hdlr,

@@ -1,0 +1,732 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:51 +0100
+Subject: [PATCH 122/179] Input: Add driver for the Novatek NT36523 touch
+ controller
+
+Add a driver for the touch part of the Novatek NT36523 on SPI. It loads the
+firmware into the RAM of the controller, reports up to ten fingers, and
+follows the panel through the panel follower interface: the controller
+loses its firmware when the panel is reset.
+
+The register layout and the download sequence come from the vendor kernel,
+drivers/input/touchscreen/nt36523, GPL-2.0, Copyright (C) 2010 - 2018
+Novatek, Inc., Copyright (C) 2022 XiaoMi, Inc.
+
+Claude Code (Anthropic) wrote the code and this text. An earlier version
+was tested on the Xiaomi Redmi Pad (MT8781). Since then the driver waits
+for the panel and takes the size from the firmware, this is only built.
+---
+ drivers/input/touchscreen/Kconfig           |  12 +
+ drivers/input/touchscreen/Makefile          |   1 +
+ drivers/input/touchscreen/novatek-nt36523.c | 666 ++++++++++++++++++++
+ 3 files changed, 679 insertions(+)
+ create mode 100644 drivers/input/touchscreen/novatek-nt36523.c
+
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 9b9ae8ac3..eb8457fc6 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -691,6 +691,18 @@ config TOUCHSCREEN_MTOUCH
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called mtouch.
+ 
++config TOUCHSCREEN_NOVATEK_NT36523
++	tristate "Novatek NT36523 SPI touchscreen support"
++	depends on SPI && OF
++	depends on DRM || !DRM
++	select FW_LOADER
++	help
++	  Say Y here if you have a tablet whose Novatek NT36523 display
++	  driver chip also handles touch, connected over SPI.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called novatek-nt36523.
++
+ config TOUCHSCREEN_NOVATEK_NVT_TS
+ 	tristate "Novatek NT11205 touchscreen support"
+ 	depends on I2C
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index bfd9de833..22e65217e 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -68,6 +68,7 @@ obj-$(CONFIG_TOUCHSCREEN_MIGOR)		+= migor_ts.o
+ obj-$(CONFIG_TOUCHSCREEN_MMS114)	+= mms114.o
+ obj-$(CONFIG_TOUCHSCREEN_MSG2638)	+= msg2638.o
+ obj-$(CONFIG_TOUCHSCREEN_MTOUCH)	+= mtouch.o
++obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NT36523)	+= novatek-nt36523.o
+ obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS)	+= novatek-nvt-ts.o
+ obj-$(CONFIG_TOUCHSCREEN_HP600)		+= hp680_ts_input.o
+ obj-$(CONFIG_TOUCHSCREEN_HP7XX)		+= jornada720_ts.o
+diff --git a/drivers/input/touchscreen/novatek-nt36523.c b/drivers/input/touchscreen/novatek-nt36523.c
+new file mode 100644
+index 000000000..5d241899e
+--- /dev/null
++++ b/drivers/input/touchscreen/novatek-nt36523.c
+@@ -0,0 +1,666 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Novatek NT36523 touch controller on SPI.
++ *
++ * The controller is part of the display driver chip and has no flash of its
++ * own: the firmware is written to its RAM on every probe. It only works while
++ * the panel is powered, which is left to whoever lit the panel.
++ *
++ * With a "panel" property the driver follows the panel: before the panel is
++ * switched off the controller goes to deep sleep, after the panel is on
++ * again the firmware is loaded anew, as in the vendor driver.
++ *
++ * Register layout and download sequence follow the GPL driver
++ * Copyright (C) 2010 - 2018 Novatek, Inc.
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/input/touchscreen.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/property.h>
++#include <linux/spi/spi.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_panel.h>
++
++#define NT36523_MAX_FINGERS		10
++#define NT36523_POINT_LEN		65
++#define NT36523_MAX_PRESSURE		1000
++#define NT36523_MAX_PARTS		64
++
++#define NT36523_WRITE			BIT(7)
++#define NT36523_SET_PAGE		0xff
++#define NT36523_CHUNK			(31 * 1024)
++
++/* Chip registers */
++#define NT36523_CHIP_ID			0x3f004
++#define NT36523_SWRST			0x3f0fe
++#define NT36523_SWRST_BOOTLOADER	0x69
++#define NT36523_G_ILM_CRC		0x3f100
++#define NT36523_G_DLM_CRC		0x3f104
++#define NT36523_BOOT_READY		0x3f10d
++#define NT36523_ILM_LENGTH		0x3f118
++#define NT36523_R_ILM_CRC		0x3f120
++#define NT36523_R_DLM_CRC		0x3f124
++#define NT36523_ILM_DEST		0x3f128
++#define NT36523_DLM_DEST		0x3f12c
++#define NT36523_DLM_LENGTH		0x3f130
++#define NT36523_BLD_CRC_EN		0x3f30e
++#define NT36523_SPI_RD_FAST		0x3f310
++#define NT36523_TX_AUTO_COPY		0x3f7e8
++#define NT36523_SPI_DMA_TX_INFO		0x3f7f1
++#define NT36523_ENG_RESET		0x7fff80
++
++/* Event buffer, shared with the running firmware */
++#define NT36523_EVENT_BUF		0x2fe00
++#define NT36523_EV_HOST_CMD		0x50
++#define NT36523_CMD_DEEP_SLEEP		0x11
++#define NT36523_CMD_FW_CRC		0xae
++#define NT36523_EV_RESET_STATE		0x60
++#define NT36523_STATE_INIT		0xa0
++#define NT36523_STATE_REK		0xa1
++#define NT36523_STATE_MAX		0xaf
++#define NT36523_EV_FW_INFO		0x78
++
++struct nt36523_part {
++	u32 bin;
++	u32 sram;
++	u32 size;	/* one less than the number of bytes */
++	u32 crc;
++};
++
++struct nt36523 {
++	struct spi_device *spi;
++	struct input_dev *input;
++	struct touchscreen_properties prop;
++	unsigned int size_x;	/* as the firmware reports it */
++	unsigned int size_y;
++	const char *fw_name;
++	struct mutex lock;	/* serializes multi-step bus accesses */
++	u8 *tx;
++	u8 *rx;
++	unsigned int bad_reports;
++	struct drm_panel_follower follower;
++	struct work_struct wake_work;
++	bool asleep;
++};
++
++static int nt36523_xfer(struct nt36523 *ts, size_t len, bool read)
++{
++	struct spi_transfer t = {
++		.tx_buf = ts->tx,
++		.rx_buf = read ? ts->rx : NULL,
++		.len = len,
++	};
++
++	return spi_sync_transfer(ts->spi, &t, 1);
++}
++
++static int nt36523_set_page(struct nt36523 *ts, u32 addr)
++{
++	ts->tx[0] = NT36523_SET_PAGE;
++	ts->tx[1] = addr >> 15;
++	ts->tx[2] = addr >> 7;
++
++	return nt36523_xfer(ts, 3, false);
++}
++
++/* Write within the page selected last. */
++static int nt36523_write_page(struct nt36523 *ts, u32 addr, const void *buf, size_t len)
++{
++	ts->tx[0] = (addr & 0x7f) | NT36523_WRITE;
++	memcpy(ts->tx + 1, buf, len);
++
++	return nt36523_xfer(ts, len + 1, false);
++}
++
++static int nt36523_write(struct nt36523 *ts, u32 addr, const void *buf, size_t len)
++{
++	int ret = nt36523_set_page(ts, addr);
++
++	return ret ?: nt36523_write_page(ts, addr, buf, len);
++}
++
++static int nt36523_write_u8(struct nt36523 *ts, u32 addr, u8 val)
++{
++	return nt36523_write(ts, addr, &val, 1);
++}
++
++/* Read within the page selected last: command, one dummy byte, data. */
++static int nt36523_read_page(struct nt36523 *ts, u32 addr, void *buf, size_t len)
++{
++	int ret;
++
++	memset(ts->tx, 0, len + 2);
++	ts->tx[0] = addr & 0x7f;
++	ret = nt36523_xfer(ts, len + 2, true);
++	if (!ret)
++		memcpy(buf, ts->rx + 2, len);
++
++	return ret;
++}
++
++static int nt36523_read(struct nt36523 *ts, u32 addr, void *buf, size_t len)
++{
++	int ret = nt36523_set_page(ts, addr);
++
++	return ret ?: nt36523_read_page(ts, addr, buf, len);
++}
++
++static int nt36523_bootloader_reset(struct nt36523 *ts)
++{
++	int ret;
++
++	ret = nt36523_write_u8(ts, NT36523_SWRST, NT36523_SWRST_BOOTLOADER);
++	if (ret)
++		return ret;
++	usleep_range(5000, 6000);
++
++	return nt36523_write_u8(ts, NT36523_SPI_RD_FAST, 0);
++}
++
++static int nt36523_identify(struct nt36523 *ts)
++{
++	u8 id[6] = {};
++	int ret, i;
++
++	ret = nt36523_write_u8(ts, NT36523_ENG_RESET, 0x5a);
++	if (ret)
++		return ret;
++	msleep(20);
++
++	for (i = 0; i < 5; i++) {
++		ret = nt36523_bootloader_reset(ts);
++		if (ret)
++			return ret;
++		ret = nt36523_read(ts, NT36523_CHIP_ID, id, sizeof(id));
++		if (ret)
++			return ret;
++		if (id[3] == 0x23 && id[4] == 0x65 && id[5] == 0x03) {
++			dev_dbg(&ts->spi->dev, "NT36523 found, id %6ph\n", id);
++			return 0;
++		}
++		msleep(20);
++	}
++
++	return dev_err_probe(&ts->spi->dev, -ENODEV, "unknown chip id %6ph\n", id);
++}
++
++static int nt36523_wait_state(struct nt36523 *ts, u8 wanted, int tries)
++{
++	u8 state = 0;
++	int ret;
++
++	ret = nt36523_set_page(ts, NT36523_EVENT_BUF);
++	while (!ret && tries--) {
++		ret = nt36523_read_page(ts, NT36523_EV_RESET_STATE, &state, 1);
++		if (!ret && state >= wanted && state <= NT36523_STATE_MAX)
++			return 0;
++		usleep_range(10000, 11000);
++	}
++
++	dev_err(&ts->spi->dev, "firmware state 0x%02x, wanted 0x%02x\n", state, wanted);
++	return ret ?: -ETIMEDOUT;
++}
++
++/*
++ * The image starts with the ILM and DLM entries (12 bytes each, checksums at
++ * 0x18), followed at 0x30 by 16-byte entries. On cascaded chips the second
++ * half of that table belongs to the second chip and is sent as one block.
++ */
++static int nt36523_parse(struct nt36523 *ts, const struct firmware *fw,
++			 struct nt36523_part *part)
++{
++	const u8 *d = fw->data;
++	u32 end, stop, pos;
++	int n = 0, i;
++
++	if (fw->size < 0x1000)
++		return -EINVAL;
++	end = get_unaligned_le32(d);
++	if (end < 0x40 || end > 0x1000 || end % 16 || !(d[0x20] & BIT(1)) || d[0x28] & BIT(4))
++		return -EINVAL;
++
++	for (i = 0; i < 2; i++, n++) {
++		part[n].bin = get_unaligned_le32(d + i * 12);
++		part[n].sram = get_unaligned_le32(d + i * 12 + 4);
++		part[n].size = get_unaligned_le32(d + i * 12 + 8);
++		part[n].crc = get_unaligned_le32(d + 0x18 + i * 4);
++	}
++
++	stop = end / 2;
++	for (pos = 0x30; pos < stop + 0x10; pos += 0x10, n++) {
++		const u8 *e = d + (pos < stop ? pos : end - 0x10);
++
++		if (n == NT36523_MAX_PARTS)
++			return -EINVAL;
++		part[n].sram = get_unaligned_le32(e);
++		part[n].size = get_unaligned_le32(e + 4);
++		part[n].bin = get_unaligned_le32(e + 8);
++		part[n].crc = get_unaligned_le32(e + 12);
++	}
++
++	for (i = 0; i < n; i++)
++		if (part[i].size >= fw->size || part[i].bin >= fw->size - part[i].size ||
++		    part[i].sram + (u64)part[i].size >= NT36523_ENG_RESET)
++			return -EINVAL;
++	if (!part[0].size || !part[1].size)
++		return -EINVAL;
++
++	return n;
++}
++
++static int nt36523_set_crc_bank(struct nt36523 *ts, const struct nt36523_part *p,
++				u32 dest, u32 length, u32 crc)
++{
++	u8 b[4];
++	int ret;
++
++	put_unaligned_le24(p->sram, b);
++	ret = nt36523_write(ts, dest, b, 3);
++	if (ret)
++		return ret;
++	put_unaligned_le24(p->size & 0x1ffff, b);
++	ret = nt36523_write(ts, length, b, 3);
++	if (ret)
++		return ret;
++	put_unaligned_le32(p->crc, b);
++
++	return nt36523_write(ts, crc, b, 4);
++}
++
++static int nt36523_write_sram(struct nt36523 *ts, const struct firmware *fw,
++			      const struct nt36523_part *p)
++{
++	u32 left = p->size + 1, off = 0;
++
++	while (left) {
++		u32 len = min_t(u32, left, NT36523_CHUNK);
++		int ret = nt36523_write(ts, p->sram + off, fw->data + p->bin + off, len);
++
++		if (ret)
++			return ret;
++		off += len;
++		left -= len;
++	}
++
++	return 0;
++}
++
++static int nt36523_download(struct nt36523 *ts, const struct firmware *fw,
++			    const struct nt36523_part *part, int n)
++{
++	u8 val;
++	int ret, i;
++
++	ret = nt36523_bootloader_reset(ts);
++	if (ret)
++		return ret;
++	ret = nt36523_set_crc_bank(ts, &part[0], NT36523_ILM_DEST,
++				   NT36523_ILM_LENGTH, NT36523_G_ILM_CRC);
++	if (ret)
++		return ret;
++	ret = nt36523_set_crc_bank(ts, &part[1], NT36523_DLM_DEST,
++				   NT36523_DLM_LENGTH, NT36523_G_DLM_CRC);
++	if (ret)
++		return ret;
++
++	/* The first chip forwards the data to the second one. */
++	ret = nt36523_write_u8(ts, NT36523_TX_AUTO_COPY, 0x69);
++	if (ret)
++		return ret;
++	for (i = 0; i < n; i++) {
++		if (!part[i].size)
++			continue;
++		ret = nt36523_write_sram(ts, fw, &part[i]);
++		if (ret)
++			return ret;
++	}
++	for (i = 0; i < 200; i++) {
++		ret = nt36523_read(ts, NT36523_SPI_DMA_TX_INFO, &val, 1);
++		if (ret || !val)
++			break;
++		usleep_range(1000, 1100);
++	}
++	if (ret)
++		return ret;
++	if (i == 200)
++		return -ETIMEDOUT;
++
++	ret = nt36523_read(ts, NT36523_BLD_CRC_EN, &val, 1);
++	if (ret)
++		return ret;
++	ret = nt36523_write_u8(ts, NT36523_BLD_CRC_EN, val | BIT(7));
++	if (ret)
++		return ret;
++	ret = nt36523_write_u8(ts, NT36523_EVENT_BUF + NT36523_EV_RESET_STATE, 0);
++	if (ret)
++		return ret;
++	ret = nt36523_write_u8(ts, NT36523_EVENT_BUF + NT36523_EV_HOST_CMD, NT36523_CMD_FW_CRC);
++	if (ret)
++		return ret;
++	ret = nt36523_write_u8(ts, NT36523_BOOT_READY, 1);
++	if (ret)
++		return ret;
++	usleep_range(5000, 6000);
++
++	return nt36523_wait_state(ts, NT36523_STATE_INIT, 10);
++}
++
++static void nt36523_show_crc(struct nt36523 *ts, const struct nt36523_part *part)
++{
++	u8 ilm[4] = {}, dlm[4] = {};
++
++	if (nt36523_read(ts, NT36523_R_ILM_CRC, ilm, 4) ||
++	    nt36523_read(ts, NT36523_R_DLM_CRC, dlm, 4))
++		return;
++	dev_err(&ts->spi->dev, "checksums: ILM %08x (file %08x), DLM %08x (file %08x)\n",
++		get_unaligned_le32(ilm), part[0].crc, get_unaligned_le32(dlm), part[1].crc);
++}
++
++static int nt36523_start(struct nt36523 *ts)
++{
++	struct device *dev = &ts->spi->dev;
++	struct nt36523_part *part __free(kfree) = kzalloc_objs(*part, NT36523_MAX_PARTS);
++	const struct firmware *fw;
++	u8 info[11];
++	int ret, n, i;
++
++	if (!part)
++		return -ENOMEM;
++	ret = request_firmware(&fw, ts->fw_name, dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "no firmware %s\n", ts->fw_name);
++
++	n = nt36523_parse(ts, fw, part);
++	if (n < 0) {
++		dev_err(dev, "%s is not a usable firmware image\n", ts->fw_name);
++		release_firmware(fw);
++		return n;
++	}
++
++	for (i = 0; i < 3; i++) {
++		ret = nt36523_download(ts, fw, part, n);
++		if (!ret)
++			break;
++		dev_warn(dev, "firmware download failed: %d\n", ret);
++		nt36523_show_crc(ts, part);
++	}
++	release_firmware(fw);
++	if (ret)
++		return ret;
++
++	/*
++	 * After the panel wakes up the recalibration may take longer than at
++	 * probe. Like the vendor driver, carry on without it: the firmware
++	 * runs already and finishes on its own.
++	 */
++	if (nt36523_wait_state(ts, NT36523_STATE_REK, 200))
++		dev_warn(dev, "no recalibration yet, starting anyway\n");
++	ret = nt36523_read(ts, NT36523_EVENT_BUF + NT36523_EV_FW_INFO, info, sizeof(info));
++	if (ret)
++		return ret;
++	if ((u8)(info[0] + info[1]) != 0xff)
++		return dev_err_probe(dev, -EIO, "firmware info is damaged: %*ph\n",
++				     (int)sizeof(info), info);
++	ts->size_x = get_unaligned_be16(info + 4);
++	ts->size_y = get_unaligned_be16(info + 6);
++	if (!ts->size_x || !ts->size_y)
++		return dev_err_probe(dev, -EIO, "firmware reports no size\n");
++	dev_dbg(dev, "firmware 0x%02x, %u x %u sensors, %u x %u points\n", info[0],
++		info[2], info[3], ts->size_x, ts->size_y);
++
++	/* Reports are read without selecting the page again. */
++	return nt36523_set_page(ts, NT36523_EVENT_BUF);
++}
++
++static void nt36523_report(struct nt36523 *ts, const u8 *d)
++{
++	int i;
++
++	for (i = 0; i < NT36523_MAX_FINGERS; i++) {
++		const u8 *p = d + i * 6;
++		unsigned int id = p[0] >> 3, state = p[0] & 7, x, y, pressure;
++
++		if (!id || id > NT36523_MAX_FINGERS || (state != 1 && state != 2))
++			continue;
++		x = p[1] << 4 | p[3] >> 4;
++		y = p[2] << 4 | (p[3] & 0xf);
++		if (x > ts->size_x || y > ts->size_y)
++			continue;
++		pressure = p[5];
++		if (i < 2)
++			pressure |= d[62 + i] << 8;
++
++		input_mt_slot(ts->input, id - 1);
++		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
++		touchscreen_report_pos(ts->input, &ts->prop, min(x, ts->size_x - 1),
++				       min(y, ts->size_y - 1), true);
++		input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, max_t(u8, p[4], 1));
++		input_report_abs(ts->input, ABS_MT_PRESSURE,
++				 clamp(pressure, 1u, NT36523_MAX_PRESSURE));
++	}
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++}
++
++static irqreturn_t nt36523_irq(int irq, void *data)
++{
++	struct nt36523 *ts = data;
++	u8 d[NT36523_POINT_LEN], sum = 0;
++	int i;
++
++	guard(mutex)(&ts->lock);
++
++	if (nt36523_read_page(ts, 0, d, sizeof(d)))
++		return IRQ_HANDLED;
++
++	for (i = 0; i < NT36523_POINT_LEN; i++)
++		sum += d[i];
++	if (!sum) {
++		ts->bad_reports = 0;
++		nt36523_report(ts, d);
++		return IRQ_HANDLED;
++	}
++
++	dev_warn_ratelimited(&ts->spi->dev, "bad report: %6ph\n", d);
++	/* A run of 0xfd or 0xfe means that the firmware has stopped. */
++	for (i = 0; i < 6; i++)
++		if (d[i] != 0xfd && d[i] != 0xfe)
++			break;
++	ts->bad_reports = i == 6 ? ts->bad_reports + 1 : 0;
++	if (ts->bad_reports > 10) {
++		ts->bad_reports = 0;
++		dev_warn(&ts->spi->dev, "loading the firmware again\n");
++		nt36523_start(ts);
++	}
++
++	return IRQ_HANDLED;
++}
++
++static int nt36523_panel_disabling(struct drm_panel_follower *follower)
++{
++	struct nt36523 *ts = container_of(follower, struct nt36523, follower);
++	int ret;
++
++	cancel_work_sync(&ts->wake_work);
++	if (ts->asleep)
++		return 0;
++
++	disable_irq(ts->spi->irq);
++	ts->asleep = true;
++	scoped_guard(mutex, &ts->lock)
++		ret = nt36523_write_u8(ts, NT36523_EVENT_BUF + NT36523_EV_HOST_CMD,
++				       NT36523_CMD_DEEP_SLEEP);
++	if (ret)
++		dev_warn(&ts->spi->dev, "deep sleep: %d\n", ret);
++
++	/* Lift all fingers. */
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++	return 0;
++}
++
++/* The firmware only starts while the panel shows a picture. */
++static void nt36523_wake_work(struct work_struct *work)
++{
++	struct nt36523 *ts = container_of(work, struct nt36523, wake_work);
++	int ret;
++
++	scoped_guard(mutex, &ts->lock) {
++		ret = nt36523_start(ts);
++		ts->bad_reports = 0;
++	}
++	if (ret) {
++		dev_err(&ts->spi->dev, "no firmware after the panel woke: %d\n", ret);
++		return;
++	}
++	ts->asleep = false;
++	enable_irq(ts->spi->irq);
++}
++
++static int nt36523_panel_enabled(struct drm_panel_follower *follower)
++{
++	struct nt36523 *ts = container_of(follower, struct nt36523, follower);
++
++	if (ts->asleep)
++		schedule_work(&ts->wake_work);
++
++	return 0;
++}
++
++static const struct drm_panel_follower_funcs nt36523_follower_funcs = {
++	.panel_disabling = nt36523_panel_disabling,
++	.panel_enabled = nt36523_panel_enabled,
++};
++
++static void nt36523_cancel_wake(void *data)
++{
++	struct nt36523 *ts = data;
++
++	cancel_work_sync(&ts->wake_work);
++}
++
++/* Find out about a missing panel before the firmware download, that is slow. */
++static int nt36523_check_panel(struct device *dev)
++{
++	struct device_node *np __free(device_node) =
++		of_parse_phandle(dev->of_node, "panel", 0);
++	struct drm_panel *panel;
++
++	if (!np)
++		return 0;
++
++	panel = of_drm_find_panel(np);
++	if (IS_ERR(panel))
++		return PTR_ERR(panel);
++	drm_panel_put(panel);
++
++	return 0;
++}
++
++static int nt36523_probe(struct spi_device *spi)
++{
++	struct device *dev = &spi->dev;
++	struct nt36523 *ts;
++	int ret;
++
++	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
++	if (!ts)
++		return -ENOMEM;
++	ts->spi = spi;
++	ts->tx = devm_kzalloc(dev, NT36523_CHUNK + 1, GFP_KERNEL);
++	ts->rx = devm_kzalloc(dev, 256, GFP_KERNEL);
++	if (!ts->tx || !ts->rx)
++		return -ENOMEM;
++	ret = devm_mutex_init(dev, &ts->lock);
++	if (ret)
++		return ret;
++	ret = device_property_read_string(dev, "firmware-name", &ts->fw_name);
++	if (ret)
++		return dev_err_probe(dev, ret, "no firmware-name\n");
++
++	ret = nt36523_check_panel(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "no panel\n");
++
++	spi->mode = SPI_MODE_0;
++	spi->bits_per_word = 8;
++	ret = spi_setup(spi);
++	if (ret)
++		return ret;
++
++	scoped_guard(mutex, &ts->lock) {
++		ret = nt36523_identify(ts);
++		if (!ret)
++			ret = nt36523_start(ts);
++	}
++	if (ret)
++		return ret;
++
++	ts->input = devm_input_allocate_device(dev);
++	if (!ts->input)
++		return -ENOMEM;
++	ts->input->name = "Novatek NT36523 Touchscreen";
++	ts->input->id.bustype = BUS_SPI;
++	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->size_x - 1, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->size_y - 1, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_PRESSURE, 0, NT36523_MAX_PRESSURE, 0, 0);
++	touchscreen_parse_properties(ts->input, true, &ts->prop);
++	ret = input_mt_init_slots(ts->input, NT36523_MAX_FINGERS,
++				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
++	if (ret)
++		return ret;
++	ret = input_register_device(ts->input);
++	if (ret)
++		return ret;
++
++	ret = devm_request_threaded_irq(dev, spi->irq, NULL, nt36523_irq,
++					IRQF_ONESHOT, "nt36523", ts);
++	if (ret)
++		return ret;
++
++	if (!drm_is_panel_follower(dev))
++		return 0;
++
++	INIT_WORK(&ts->wake_work, nt36523_wake_work);
++	ret = devm_add_action_or_reset(dev, nt36523_cancel_wake, ts);
++	if (ret)
++		return ret;
++	ts->follower.funcs = &nt36523_follower_funcs;
++
++	return devm_drm_panel_add_follower(dev, &ts->follower);
++}
++
++static const struct of_device_id nt36523_of_match[] = {
++	{ .compatible = "novatek,nt36523-ts" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, nt36523_of_match);
++
++static const struct spi_device_id nt36523_spi_ids[] = {
++	{ "nt36523-ts" },
++	{ }
++};
++MODULE_DEVICE_TABLE(spi, nt36523_spi_ids);
++
++static struct spi_driver nt36523_driver = {
++	.driver = {
++		.name = "nt36523-ts",
++		.of_match_table = nt36523_of_match,
++	},
++	.probe = nt36523_probe,
++	.id_table = nt36523_spi_ids,
++};
++module_spi_driver(nt36523_driver);
++
++MODULE_DESCRIPTION("Novatek NT36523 SPI touchscreen");
++MODULE_LICENSE("GPL");

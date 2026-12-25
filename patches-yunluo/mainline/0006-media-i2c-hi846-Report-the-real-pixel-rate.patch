@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:28 +0100
+Subject: [PATCH 006/179] media: i2c: hi846: Report the real pixel rate
+
+The driver derives V4L2_CID_PIXEL_RATE from the link frequency and the
+number of lanes. The line length and the frame length count a different
+clock, which is 288 MHz in every mode and does not depend on the MIPI rate.
+User space that computes exposure times and frame rates from the control is
+off by the ratio of the two.
+
+Report the clock that the line length counts as a constant.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): with the full resolution mode of a later
+patch, the measured frame rate of 10.18 Hz is 288 MHz / (line length *
+frame length).
+
+Fixes: e8c0882685f9 ("media: i2c: add driver for the SK Hynix Hi-846 8M pixel camera")
+---
+ drivers/media/i2c/hi846.c | 23 ++++++++---------------
+ 1 file changed, 8 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 5f8cda7d8..eb308cd6e 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -26,6 +26,12 @@
+ #define HI846_REG_LLP			0x0008
+ #define HI846_LINE_LENGTH		3800
+ 
++/*
++ * Clock that LLP counts. It is the same in all modes and does not depend on
++ * the MIPI rate: 288 MHz / (LLP * FLL) gives the frame rate of each mode.
++ */
++#define HI846_PIXEL_RATE		288000000ULL
++
+ #define HI846_REG_BINNING_MODE		0x000c
+ 
+ #define HI846_REG_IMAGE_ORIENTATION	0x000e
+@@ -1204,16 +1210,6 @@ static u64 hi846_get_link_freq(struct hi846 *hi846)
+ 	return hi846_link_freqs[index];
+ }
+ 
+-static u64 hi846_calc_pixel_rate(struct hi846 *hi846)
+-{
+-	u64 link_freq = hi846_get_link_freq(hi846);
+-	u64 pixel_rate = link_freq * 2 * hi846->nr_lanes;
+-
+-	do_div(pixel_rate, HI846_RGB_DEPTH);
+-
+-	return pixel_rate;
+-}
+-
+ static int hi846_read_reg(struct hi846 *hi846, u16 reg, u8 *val)
+ {
+ 	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
+@@ -1437,9 +1433,8 @@ static int hi846_init_controls(struct hi846 *hi846)
+ 
+ 	hi846->pixel_rate =
+ 		v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops,
+-				  V4L2_CID_PIXEL_RATE, 0,
+-				  hi846_calc_pixel_rate(hi846), 1,
+-				  hi846_calc_pixel_rate(hi846));
++				  V4L2_CID_PIXEL_RATE, HI846_PIXEL_RATE,
++				  HI846_PIXEL_RATE, 1, HI846_PIXEL_RATE);
+ 	hi846->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops,
+ 					  V4L2_CID_VBLANK,
+ 					  hi846->cur_mode->frame_len -
+@@ -1752,8 +1747,6 @@ static int hi846_set_format(struct v4l2_subdev *sd,
+ 	mf->field = V4L2_FIELD_NONE;
+ 
+ 	__v4l2_ctrl_s_ctrl(hi846->link_freq, hi846_get_link_freq_index(hi846));
+-	__v4l2_ctrl_s_ctrl_int64(hi846->pixel_rate,
+-				 hi846_calc_pixel_rate(hi846));
+ 
+ 	/* Update limits and set FPS to default */
+ 	vblank_def = hi846->cur_mode->frame_len - hi846->cur_mode->height;

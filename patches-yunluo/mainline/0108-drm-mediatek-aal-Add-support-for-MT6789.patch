@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysretq0 <sysretq0@proton.me>
+Date: Fri, 27 Nov 2026 04:24:50 +0700
+Subject: [PATCH 108/179] drm/mediatek: aal: Add support for MT6789
+
+AAL of MT6789 has no gamma table of its own. It starts with shadow
+registers after its power domain was off. Bypass them, and relay the input.
+
+Signed-off-by: sysretq0 <sysretq0@proton.me>
+[damnms: split from "drm/mediatek: Add MT6789 display pipeline support"
+and its follow-ups by the same author, new text by Claude Code (Anthropic)]
+---
+ drivers/gpu/drm/mediatek/mtk_disp_aal.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_aal.c b/drivers/gpu/drm/mediatek/mtk_disp_aal.c
+index 192c1a7d5..e983835cf 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_aal.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_aal.c
+@@ -24,6 +24,8 @@
+ #define DISP_AAL_SIZE				0x0030
+ #define DISP_AAL_SIZE_HSIZE				GENMASK(28, 16)
+ #define DISP_AAL_SIZE_VSIZE				GENMASK(12, 0)
++#define DISP_AAL_SHADOW_CTRL			0x00f0
++#define AAL_BYPASS_SHADOW				BIT(0)
+ #define DISP_AAL_OUTPUT_SIZE			0x04d8
+ #define DISP_AAL_GAMMA_LUT			0x0700
+ #define DISP_AAL_GAMMA_LUT_R				GENMASK(29, 20)
+@@ -34,6 +36,7 @@
+ 
+ struct mtk_disp_aal_data {
+ 	bool has_gamma;
++	bool bypass_shadow;
+ };
+ 
+  /**
+@@ -71,6 +74,15 @@ void mtk_aal_config(struct device *dev, unsigned int w,
+ 	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
+ 	u32 sz;
+ 
++	if (aal->data && aal->data->bypass_shadow) {
++		mtk_ddp_write_mask(cmdq_pkt, AAL_BYPASS_SHADOW,
++				   &aal->cmdq_reg, aal->regs,
++				   DISP_AAL_SHADOW_CTRL, AAL_BYPASS_SHADOW);
++		mtk_ddp_write_mask(cmdq_pkt, AAL_RELAY_MODE,
++				   &aal->cmdq_reg, aal->regs,
++				   DISP_AAL_CFG, AAL_RELAY_MODE);
++	}
++
+ 	sz = FIELD_PREP(DISP_AAL_SIZE_HSIZE, w);
+ 	sz |= FIELD_PREP(DISP_AAL_SIZE_VSIZE, h);
+ 
+@@ -205,11 +217,16 @@ static void mtk_disp_aal_remove(struct platform_device *pdev)
+ 	component_del(&pdev->dev, &mtk_disp_aal_component_ops);
+ }
+ 
++static const struct mtk_disp_aal_data mt6789_aal_driver_data = {
++	.bypass_shadow = true,
++};
++
+ static const struct mtk_disp_aal_data mt8173_aal_driver_data = {
+ 	.has_gamma = true,
+ };
+ 
+ static const struct of_device_id mtk_disp_aal_driver_dt_match[] = {
++	{ .compatible = "mediatek,mt6789-disp-aal", .data = &mt6789_aal_driver_data },
+ 	{ .compatible = "mediatek,mt8173-disp-aal", .data = &mt8173_aal_driver_data },
+ 	{ .compatible = "mediatek,mt8183-disp-aal" },
+ 	{ /* sentinel */ }

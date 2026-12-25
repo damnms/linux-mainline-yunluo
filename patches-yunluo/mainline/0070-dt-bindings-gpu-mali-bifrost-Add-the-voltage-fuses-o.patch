@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:01:01 +0100
+Subject: [PATCH 070/179] dt-bindings: gpu: mali-bifrost: Add the voltage fuses
+ of MT6789
+
+The voltage the GPU of MT6789 needs differs from chip to chip. Three fuses
+hold it for the rates 1100, 700 and 390 MHz. Allow a cell for them.
+
+They are no speed bin: they hold a voltage and a rate each, and do not
+select operating points.
+
+Claude Code (Anthropic) wrote the binding and this text.
+---
+ .../bindings/gpu/arm,mali-bifrost.yaml        | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml b/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
+index ee5459357..42f6b95a9 100644
+--- a/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
++++ b/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
+@@ -119,7 +119,9 @@ properties:
+ 
+   nvmem-cell-names:
+     items:
+-      - const: speed-bin
++      - enum:
++          - avs # The voltages this chip needs, in three words
++          - speed-bin
+ 
+   nvmem-cells:
+     maxItems: 1
+@@ -248,6 +250,21 @@ allOf:
+       required:
+         - power-domains
+         - power-domain-names
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: mediatek,mt6789-mali
++    then:
++      properties:
++        nvmem-cell-names:
++          items:
++            - const: avs
++    else:
++      properties:
++        nvmem-cell-names:
++          items:
++            - const: speed-bin
+   - if:
+       properties:
+         compatible:

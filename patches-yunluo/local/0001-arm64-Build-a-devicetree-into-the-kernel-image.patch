@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:44:01 +0100
+Subject: [PATCH 01/16] arm64: Build a devicetree into the kernel image
+
+Not for mainline: the bootloader of the Xiaomi Redmi Pad passes the
+devicetree of the vendor kernel. It applies overlays to it and refuses to
+boot when that fails. Use a devicetree that is part of the image instead,
+if the one of the bootloader names the right machine. Nothing is taken over
+from the devicetree of the bootloader. The watchdog can be armed at the
+swap, so that an early hang ends in a reset.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ arch/arm64/Kconfig                    | 21 ++++++
+ arch/arm64/include/asm/setup.h        |  6 ++
+ arch/arm64/kernel/Makefile            |  4 ++
+ arch/arm64/kernel/embedded_dtb.c      | 93 +++++++++++++++++++++++++++
+ arch/arm64/kernel/embedded_dtb_data.S |  9 +++
+ arch/arm64/kernel/setup.c             |  1 +
+ 6 files changed, 134 insertions(+)
+ create mode 100644 arch/arm64/kernel/embedded_dtb.c
+ create mode 100644 arch/arm64/kernel/embedded_dtb_data.S
+
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index dc4292f29..dd207ea3f 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2598,6 +2598,27 @@ config CMDLINE_FORCE
+ 
+ endchoice
+ 
++config ARM64_EMBEDDED_DTB
++	bool "Replace the bootloader's device tree with an embedded one"
++	depends on OF
++	help
++	  Link a device tree into the kernel and use it when the tree passed
++	  by the bootloader names a given machine. Meant for bootloaders that
++	  only accept a vendor device tree. Other machines are not affected.
++
++config ARM64_EMBEDDED_DTB_FILE
++	string "Device tree blob to embed"
++	depends on ARM64_EMBEDDED_DTB
++
++config ARM64_EMBEDDED_DTB_MATCH
++	string "Root compatible string that triggers the swap"
++	depends on ARM64_EMBEDDED_DTB
++
++config ARM64_EMBEDDED_DTB_MTK_WDT
++	hex "MediaTek watchdog to arm at the swap (0 for none)"
++	depends on ARM64_EMBEDDED_DTB
++	default 0x0
++
+ config EFI_STUB
+ 	bool
+ 
+diff --git a/arch/arm64/include/asm/setup.h b/arch/arm64/include/asm/setup.h
+index 3d96dde4d..7e6259176 100644
+--- a/arch/arm64/include/asm/setup.h
++++ b/arch/arm64/include/asm/setup.h
+@@ -11,6 +11,12 @@
+  * These two variables are used in the head.S file.
+  */
+ extern phys_addr_t __fdt_pointer __initdata;
++
++#ifdef CONFIG_ARM64_EMBEDDED_DTB
++void select_embedded_dtb(void);
++#else
++static inline void select_embedded_dtb(void) { }
++#endif
+ extern u64 __cacheline_aligned boot_args[4];
+ 
+ static inline bool arch_parse_debug_rodata(char *arg)
+diff --git a/arch/arm64/kernel/Makefile b/arch/arm64/kernel/Makefile
+index fc5d1a0c3..e8f458a2f 100644
+--- a/arch/arm64/kernel/Makefile
++++ b/arch/arm64/kernel/Makefile
+@@ -80,6 +80,10 @@ obj-$(CONFIG_COMPAT_VDSO)		+= vdso32-wrap.o
+ $(obj)/vdso-wrap.o: $(obj)/vdso/vdso.so
+ $(obj)/vdso32-wrap.o: $(obj)/vdso32/vdso.so
+ 
++obj-$(CONFIG_ARM64_EMBEDDED_DTB)	+= embedded_dtb.o embedded_dtb_data.o
++
++$(obj)/embedded_dtb_data.o: $(CONFIG_ARM64_EMBEDDED_DTB_FILE)
++
+ obj-y					+= probes/
+ obj-y					+= head.o
+ always-$(KBUILD_BUILTIN)		+= vmlinux.lds
+diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
+new file mode 100644
+index 000000000..0fa504828
+--- /dev/null
++++ b/arch/arm64/kernel/embedded_dtb.c
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Use a device tree linked into the kernel instead of the bootloader's.
++ *
++ * Some Android bootloaders apply vendor overlays to the tree they load and
++ * refuse to boot when that fails, so a mainline tree cannot be handed over
++ * the normal way. The swap only happens when the bootloader's tree names
++ * the expected machine. Every other machine keeps its own tree.
++ */
++#define pr_fmt(fmt) "embedded-dtb: " fmt
++
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/libfdt.h>
++#include <linux/printk.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++
++#include <asm/early_ioremap.h>
++#include <asm/sections.h>
++#include <asm/setup.h>
++
++/* The root node's own properties sit at the start of the structure block. */
++#define SCAN_SIZE	SZ_4K
++
++extern const u8 embedded_dtb[], embedded_dtb_end[];
++
++static bool __init boot_fdt_matches(phys_addr_t fdt_phys)
++{
++	static const char want[] __initconst = CONFIG_ARM64_EMBEDDED_DTB_MATCH;
++	bool found = false;
++	const u8 *fdt;
++	size_t i;
++
++	if (!fdt_phys || !IS_ALIGNED(fdt_phys, 8))
++		return false;
++
++	fdt = early_memremap(fdt_phys, SCAN_SIZE);
++	if (!fdt)
++		return false;
++
++	/* Include the terminating NUL, so only whole strings match. */
++	if (fdt_magic(fdt) == FDT_MAGIC)
++		for (i = 0; i + sizeof(want) <= SCAN_SIZE && !found; i++)
++			found = !memcmp(fdt + i, want, sizeof(want));
++
++	early_memunmap((void *)fdt, SCAN_SIZE);
++	return found;
++}
++
++#if CONFIG_ARM64_EMBEDDED_DTB_MTK_WDT
++#define WDT_MODE		0x00
++#define WDT_MODE_EN		BIT(0)
++#define WDT_MODE_IRQ_EN		BIT(3)
++#define WDT_MODE_DUAL_EN	BIT(6)
++#define WDT_MODE_KEY		0x22000000
++#define WDT_LENGTH		0x04
++#define WDT_LENGTH_31S		(((31 << 6) << 5) | 0x8)
++#define WDT_RST			0x08
++#define WDT_RST_RELOAD		0x1971
++
++/* A hang before the watchdog driver probes must still end in a reset. */
++static void __init arm_mtk_wdt(void)
++{
++	void __iomem *base = early_ioremap(CONFIG_ARM64_EMBEDDED_DTB_MTK_WDT,
++					   SZ_256);
++	u32 old;
++
++	if (!base)
++		return;
++
++	writel(WDT_LENGTH_31S, base + WDT_LENGTH);
++	writel(WDT_RST_RELOAD, base + WDT_RST);
++	old = readl(base + WDT_MODE);
++	writel((old & ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN)) | WDT_MODE_EN |
++	       WDT_MODE_KEY, base + WDT_MODE);
++	pr_info("watchdog armed, mode was %#x\n", old);
++	early_iounmap(base, SZ_256);
++}
++#else
++static inline void arm_mtk_wdt(void) { }
++#endif
++
++void __init select_embedded_dtb(void)
++{
++	if (!boot_fdt_matches(__fdt_pointer))
++		return;
++
++	pr_info("bootloader tree at %pa matches, using the embedded one (%zu bytes)\n",
++		&__fdt_pointer, (size_t)(embedded_dtb_end - embedded_dtb));
++	arm_mtk_wdt();
++	__fdt_pointer = __pa_symbol(embedded_dtb);
++}
+diff --git a/arch/arm64/kernel/embedded_dtb_data.S b/arch/arm64/kernel/embedded_dtb_data.S
+new file mode 100644
+index 000000000..ad61e3fc0
+--- /dev/null
++++ b/arch/arm64/kernel/embedded_dtb_data.S
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#include <linux/linkage.h>
++
++	.section .rodata, "a"
++	.balign	4096
++SYM_DATA_START(embedded_dtb)
++	.incbin	CONFIG_ARM64_EMBEDDED_DTB_FILE
++SYM_DATA_END_LABEL(embedded_dtb, SYM_L_GLOBAL, embedded_dtb_end)
++	.balign	4096
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+index a707deba6..54f3e29a6 100644
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -289,6 +289,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	early_fixmap_init();
+ 	early_ioremap_init();
+ 
++	select_embedded_dtb();
+ 	setup_machine_fdt(__fdt_pointer);
+ 
+ 	/*

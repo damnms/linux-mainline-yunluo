@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 05:58:33 +0100
+Subject: [PATCH 009/179] media: i2c: hi846: Only offer modes the board
+ supports
+
+The driver insists on seeing every link frequency it knows in the
+devicetree. A mode with another link frequency can therefore not be added
+without breaking the boards that exist.
+
+The number of lanes has a similar problem. hi846_set_format() checks
+whether the current mode has registers for them, and then selects another
+mode. The first mode has none for four lanes, so on such a board every call
+fails, and nothing keeps other boards from getting a mode without
+registers.
+
+Look at the lanes and link frequencies of the devicetree once and use only
+the modes that fit. Boards with two lanes that name all frequencies see no
+change.
+
+Tested on the Xiaomi Redmi Pad (MT8781) with two lanes: all four sizes
+work. Not tested with four lanes.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/media/i2c/hi846.c | 104 +++++++++++++++++++-------------------
+ 1 file changed, 53 insertions(+), 51 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 283618033..2e778caeb 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1166,6 +1166,7 @@ struct hi846 {
+ 	struct media_pad pad;
+ 	struct v4l2_ctrl_handler ctrl_handler;
+ 	u8 nr_lanes;
++	unsigned long link_freq_bitmap;
+ 
+ 	struct v4l2_ctrl *link_freq;
+ 	struct v4l2_ctrl *pixel_rate;
+@@ -1198,6 +1199,32 @@ static const struct hi846_datafmt *hi846_find_datafmt(u32 code)
+ 	return NULL;
+ }
+ 
++/* The devicetree names the lanes and link frequencies the board can use. */
++static bool hi846_mode_usable(const void *array, size_t index,
++			      const void *context)
++{
++	const struct hi846_mode *mode = array;
++	const struct hi846 *hi846 = context;
++	const struct hi846_reg_list *regs = hi846->nr_lanes == 2 ?
++		&mode->reg_list_2lane : &mode->reg_list_4lane;
++
++	return regs->num_of_regs &&
++	       (hi846->link_freq_bitmap & BIT(mode->link_freq_index));
++}
++
++/* Return the usable mode number @index, or NULL if there are less. */
++static const struct hi846_mode *hi846_get_mode(const struct hi846 *hi846,
++					       unsigned int index)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(supported_modes); i++)
++		if (hi846_mode_usable(&supported_modes[i], i, hi846) && !index--)
++			return &supported_modes[i];
++
++	return NULL;
++}
++
+ static inline u8 hi846_get_link_freq_index(struct hi846 *hi846)
+ {
+ 	return hi846->cur_mode->link_freq_index;
+@@ -1692,20 +1719,6 @@ static int hi846_set_format(struct v4l2_subdev *sd,
+ 		return 0;
+ 	}
+ 
+-	if (hi846->nr_lanes == 2) {
+-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
+-			dev_err(&client->dev,
+-				"this mode is not supported for 2 lanes\n");
+-			return -EINVAL;
+-		}
+-	} else {
+-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
+-			dev_err(&client->dev,
+-				"this mode is not supported for 4 lanes\n");
+-			return -EINVAL;
+-		}
+-	}
+-
+ 	mutex_lock(&hi846->mutex);
+ 
+ 	if (hi846->streaming) {
+@@ -1716,9 +1729,11 @@ static int hi846_set_format(struct v4l2_subdev *sd,
+ 	hi846->fmt = fmt;
+ 
+ 	hi846->cur_mode =
+-		v4l2_find_nearest_size(supported_modes,
+-				       ARRAY_SIZE(supported_modes),
+-				       width, height, mf->width, mf->height);
++		v4l2_find_nearest_size_conditional(supported_modes,
++						   ARRAY_SIZE(supported_modes),
++						   width, height,
++						   mf->width, mf->height,
++						   hi846_mode_usable, hi846);
+ 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
+ 		hi846->cur_mode->width, hi846->cur_mode->height);
+ 
+@@ -1800,8 +1815,9 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
+ 				 struct v4l2_subdev_frame_size_enum *fse)
+ {
+ 	struct i2c_client *client = v4l2_get_subdevdata(sd);
++	const struct hi846_mode *mode;
+ 
+-	if (fse->pad || fse->index >= ARRAY_SIZE(supported_modes))
++	if (fse->pad)
+ 		return -EINVAL;
+ 
+ 	if (fse->code != HI846_MEDIA_BUS_FORMAT) {
+@@ -1809,10 +1825,14 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
+ 		return -EINVAL;
+ 	}
+ 
+-	fse->min_width = supported_modes[fse->index].width;
+-	fse->max_width = supported_modes[fse->index].width;
+-	fse->min_height = supported_modes[fse->index].height;
+-	fse->max_height = supported_modes[fse->index].height;
++	mode = hi846_get_mode(to_hi846(sd), fse->index);
++	if (!mode)
++		return -EINVAL;
++
++	fse->min_width = mode->width;
++	fse->max_width = mode->width;
++	fse->min_height = mode->height;
++	fse->max_height = mode->height;
+ 
+ 	dev_dbg(&client->dev, "%s: max width: %d max height: %d\n", __func__,
+ 		fse->max_width, fse->max_height);
+@@ -1927,24 +1947,6 @@ static int hi846_identify_module(struct hi846 *hi846)
+ 	return 0;
+ }
+ 
+-static s64 hi846_check_link_freqs(struct hi846 *hi846,
+-				  struct v4l2_fwnode_endpoint *ep)
+-{
+-	const s64 *freqs = hi846_link_freqs;
+-	int freqs_count = ARRAY_SIZE(hi846_link_freqs);
+-	int i, j;
+-
+-	for (i = 0; i < freqs_count; i++) {
+-		for (j = 0; j < ep->nr_of_link_frequencies; j++)
+-			if (freqs[i] == ep->link_frequencies[j])
+-				break;
+-		if (j == ep->nr_of_link_frequencies)
+-			return freqs[i];
+-	}
+-
+-	return 0;
+-}
+-
+ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
+ {
+ 	struct fwnode_handle *ep;
+@@ -1953,7 +1955,6 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
+ 		.bus_type = V4L2_MBUS_CSI2_DPHY
+ 	};
+ 	int ret;
+-	s64 fq;
+ 
+ 	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
+ 	if (!ep) {
+@@ -1978,16 +1979,19 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
+ 
+ 	hi846->nr_lanes = bus_cfg.bus.mipi_csi2.num_data_lanes;
+ 
+-	if (!bus_cfg.nr_of_link_frequencies) {
+-		dev_err(dev, "link-frequency property not found in DT\n");
+-		ret = -EINVAL;
++	/* Offer the modes whose link frequency is in the devicetree. */
++	ret = v4l2_link_freq_to_bitmap(dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       hi846_link_freqs,
++				       ARRAY_SIZE(hi846_link_freqs),
++				       &hi846->link_freq_bitmap);
++	if (ret)
+ 		goto check_hwcfg_error;
+-	}
+ 
+-	/* Check that link frequences for all the modes are in device tree */
+-	fq = hi846_check_link_freqs(hi846, &bus_cfg);
+-	if (fq) {
+-		dev_err(dev, "Link frequency of %lld is not supported\n", fq);
++	hi846->cur_mode = hi846_get_mode(hi846, 0);
++	if (!hi846->cur_mode) {
++		dev_err(dev, "no mode for %u lanes and these link frequencies\n",
++			hi846->nr_lanes);
+ 		ret = -EINVAL;
+ 		goto check_hwcfg_error;
+ 	}
+@@ -2067,8 +2071,6 @@ static int hi846_probe(struct i2c_client *client)
+ 	if (ret)
+ 		goto err_power_off;
+ 
+-	hi846->cur_mode = &supported_modes[0];
+-
+ 	ret = hi846_init_controls(hi846);
+ 	if (ret) {
+ 		dev_err(&client->dev, "failed to init controls: %d", ret);
