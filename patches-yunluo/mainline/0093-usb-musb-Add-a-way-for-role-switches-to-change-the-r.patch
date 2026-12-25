@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:57:57 +0100
-Subject: [PATCH 093/181] usb: musb: Add a way for role switches to change the
+Subject: [PATCH 093/193] usb: musb: Add a way for role switches to change the
  role
 
 With a role switch the role comes from outside, not from the ID pin and the

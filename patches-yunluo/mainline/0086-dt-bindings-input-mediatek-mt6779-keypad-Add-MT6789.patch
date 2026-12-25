@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:46:35 +0100
-Subject: [PATCH 086/181] dt-bindings: input: mediatek,mt6779-keypad: Add
+Subject: [PATCH 086/193] dt-bindings: input: mediatek,mt6779-keypad: Add
  MT6789
 
 The keypad controller of the MT6789 has the registers of the MT6779 one,

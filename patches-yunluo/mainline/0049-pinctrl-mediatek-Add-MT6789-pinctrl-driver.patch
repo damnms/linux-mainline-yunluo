@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Mon, 23 Nov 2026 12:54:32 +0000
-Subject: [PATCH 049/181] pinctrl: mediatek: Add MT6789 pinctrl driver
+Subject: [PATCH 049/193] pinctrl: mediatek: Add MT6789 pinctrl driver
 
 Add PARIS pinctrl, GPIO, and EINT driver support for the MediaTek
 MT6789 SoC across its 188 pins and 7 IOCFG register banks.

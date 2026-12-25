@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sat, 28 Nov 2026 14:14:00 +0700
-Subject: [PATCH 126/181] media: mediatek: Add MT6789 stateless H.264 video
+Subject: [PATCH 126/193] media: mediatek: Add MT6789 stateless H.264 video
  decoder driver
 
 Add a firmware-free V4L2 stateless M2M H.264 video decoder driver

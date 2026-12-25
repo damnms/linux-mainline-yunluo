@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 23:43:49 +0100
-Subject: [PATCH 179/181] arm64: dts: mediatek: mt6789: Add the system suspend
+Subject: [PATCH 179/193] arm64: dts: mediatek: mt6789: Add the system suspend
  idle state
 
 Add the deepest state of the vendor kernel, in which the firmware puts the

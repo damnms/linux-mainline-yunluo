@@ -1,10 +1,10 @@
 # Kernel patches for the Xiaomi Redmi Pad (yunluo)
 
-205 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
+217 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
 
 | Series | Patches | Content |
 |---|---|---|
-| `mainline/` | 181 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
+| `mainline/` | 193 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
 | `local/` | 20 | workarounds and test aids that make sense only here |
 | `android/` | 4 | patches of the Android common kernel and one for Android |
 
@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v17-mainline`, `yunluo-7.4-v17-local` and `yunluo-7.4-v17` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v18-mainline`, `yunluo-7.4-v18-local` and `yunluo-7.4-v18` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -37,7 +37,7 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
 
 ## Checks
 
-- Every one of the 205 states builds on its own, with `W=1` and without a new warning in the files it changes (GCC, `bau/yunluo.config` with the drivers of all patches switched on).
+- Every one of the 217 states builds on its own, with `W=1` and without a new warning in the files it changes (GCC, `bau/yunluo.config` with the drivers of all patches switched on).
 - Every group of `mainline/` was applied to v7.4 with nothing but the patches under `Apply first`, and built the same way. For the devicetree that includes the `dtb`.
 - The tests of the project in `qemu/` passed with an earlier state of this series, with GCC and with the hardened Clang kernel. Changed since then: `lvts_thermal.c`, `hi846.c`, the camera receiver (tested again in QEMU) and the open radio drivers. The tests cover drivers with modelled hardware, not the tablet itself.
 - `dt_binding_check` for all changed bindings and `dtbs_check` for both trees of the tablet report nothing.
@@ -299,7 +299,7 @@ Lists: `linux-pm@vger.kernel.org`
 |---|---|---|
 | 0040 | thermal/drivers/mediatek/lvts: Connect to all controllers before starting | damnms |
 
-**Support for the MT6789 and the tablet, 0041–0181**
+**Support for the MT6789 and the tablet, 0041–0193**
 
 ### 0041–0047 clocks
 
@@ -721,7 +721,7 @@ Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 ### 0151–0152 accelerometer
 
-Status: **gaps, see text**. Tested with a variant only, which has no public data sheet. FIFO and events are missing.
+Status: **gaps, see text**. Tested with a variant only, which has no public data sheet. FIFO and events are missing. The step counter of the chip is missing: it needs a configuration file of Bosch, and none with a license is known for the ID `0x10`.
 
 Lists: `devicetree@vger.kernel.org`, `linux-iio@vger.kernel.org`
 
@@ -819,7 +819,7 @@ Lists: `devicetree@vger.kernel.org`, `linux-wireless@vger.kernel.org`
 
 ### 0176–0181 devicetree
 
-Status: **gaps, see text**. Comes last, after all bindings. Split it: a minimal board first, then one patch per function. 0178 and 0179 were measured on the tablet. The states of 0180 saved nothing there, the tablet hardly ever entered them. `local` switches the idle states off by default. The latencies come from the vendor kernel.
+Status: **gaps, see text**. Goes after all bindings. Split it: a minimal board first, then one patch per function. 0178 and 0179 were measured on the tablet. The states of 0180 saved nothing there, the tablet hardly ever entered them. `local` switches the idle states off by default. The latencies come from the vendor kernel.
 
 Apply first: 0041, 0048, 0050, 0065, 0074, 0115, 0116, 0159
 
@@ -833,6 +833,64 @@ Lists: `devicetree@vger.kernel.org`
 | 0179 | arm64: dts: mediatek: mt6789: Add the system suspend idle state | damnms |
 | 0180 | arm64: dts: mediatek: mt6789: Add the system idle states | damnms |
 | 0181 | arm64: dts: mediatek: Add Xiaomi Redmi Pad | damnms |
+
+### 0182–0185 analog audio on USB-C
+
+Status: **gaps, see text**. Tested in QEMU with simulated chips. On the tablet the switch goes to audio and back to USB, not tested with an adapter. The differences of the ET7480 and the DIO4480 come from the vendor kernel, no data sheet is public. The chip on the tablet has the ID 0x49, its maker is unknown.
+
+Apply first: 0039, 0092
+
+Lists: `devicetree@vger.kernel.org`, `linux-usb@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0182 | dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480 | damnms |
+| 0183 | usb: typec: fsa4480: Add support for ET7480 and DIO4480 | damnms |
+| 0184 | usb: typec: wusb3801: Go on without the switches of the connector | damnms |
+| 0185 | usb: typec: wusb3801: Switch the connector for audio adapters | damnms |
+
+### 0186–0188 accessory detection of the PMIC
+
+Status: **gaps, see text**. Tested in QEMU with a simulated PMIC. On the tablet it sees the open line without an adapter, not tested with headphones. Only for boards with the analog audio on USB-C; a 3.5 mm jack needs the plug detection of the unit, which is missing.
+
+Works only with: 0001, 0002
+
+Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0186 | dt-bindings: sound: Add the MediaTek MT6358 accessory detection | damnms |
+| 0187 | ASoC: codecs: Add a driver for the MT6358 accessory detection | damnms |
+| 0188 | mfd: mt6397: Add the accessory detection of the MT6358 | damnms |
+
+### 0189–0190 headset jack of the sound card
+
+Status: **gaps, see text**. On the tablet Android follows a report from a test module, for playback and recording. Not tested with headphones.
+
+Apply first: 0144–0148
+
+Works only with: 0182–0188
+
+Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0189 | ASoC: dt-bindings: mediatek,mt6789-mt6366: Add the accessory detection | damnms |
+| 0190 | ASoC: mediatek: mt6789-mt6366: Add a headset jack | damnms |
+
+### 0191–0193 devicetree for headphones and proximity sensor
+
+Status: **gaps, see text**. Tested on the tablet, the headphones without an adapter. The electrodes of the proximity sensor come from a table in the vendor firmware, each has values of its own; how they change with a hand was not tested. The driver reports the difference to a running average, so a single read gives 0. Nothing uses the values yet.
+
+Apply first: 0176–0181 and what they need, 0182, 0186, 0189
+
+Lists: `devicetree@vger.kernel.org`, `linux-iio@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0191 | arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add headphones | damnms |
+| 0192 | dt-bindings: iio: proximity: semtech,sx9324: Add SX9325 | damnms |
+| 0193 | arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add the proximity sensor | damnms |
 
 ## Series local
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:55 +0100
-Subject: [PATCH 143/181] ASoC: codecs: Add driver for the SI-IN SIA8159
+Subject: [PATCH 143/193] ASoC: codecs: Add driver for the SI-IN SIA8159
  amplifier
 
 Add a driver for the SIA8159 and the SIA8159A, which it tells apart by the

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:51 +0000
-Subject: [PATCH 069/181] dt-bindings: gpu: mali-bifrost: Add MT6789 compatible
+Subject: [PATCH 069/193] dt-bindings: gpu: mali-bifrost: Add MT6789 compatible
 
 Document the mediatek,mt6789-mali Valhall compatible string (2 power
 domains: core0, core1) in arm,mali-bifrost.yaml.

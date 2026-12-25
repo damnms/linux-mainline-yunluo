@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:54 +0000
-Subject: [PATCH 103/181] dt-bindings: display: mediatek: Add MT6789
+Subject: [PATCH 103/193] dt-bindings: display: mediatek: Add MT6789
  compatibles
 
 Document MediaTek MT6789 display pipeline compatibles (OVL, RDMA,

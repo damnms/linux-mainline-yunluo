@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 06:01:01 +0100
-Subject: [PATCH 072/181] drm/panfrost: Use the voltage fuses of MT6789
+Subject: [PATCH 072/193] drm/panfrost: Use the voltage fuses of MT6789
 
 Three fuses tell which voltages the chip needs. Most chips need less than
 the voltages that are enough for every chip.

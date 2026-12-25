@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:58 +0100
-Subject: [PATCH 155/181] dt-bindings: mfd: mediatek,mt6397: Add
+Subject: [PATCH 155/193] dt-bindings: mfd: mediatek,mt6397: Add
  mediatek,base-year to the RTC
 
 The RTC stores seven bits of the year. Linux counts them from 1900, the

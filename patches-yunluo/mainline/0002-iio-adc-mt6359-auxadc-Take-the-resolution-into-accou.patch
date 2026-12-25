@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 06:09:39 +0100
-Subject: [PATCH 002/181] iio: adc: mt6359-auxadc: Take the resolution into
+Subject: [PATCH 002/193] iio: adc: mt6359-auxadc: Take the resolution into
  account in the scale
 
 The scale is the reference voltage times the divider ratio. Raw value times

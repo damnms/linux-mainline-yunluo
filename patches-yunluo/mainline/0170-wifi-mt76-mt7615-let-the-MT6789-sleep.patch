@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 18:57:28 +0100
-Subject: [PATCH 170/181] wifi: mt76: mt7615: let the MT6789 sleep
+Subject: [PATCH 170/193] wifi: mt76: mt7615: let the MT6789 sleep
 
 Hand the registers over to the firmware while no interface is up and
 during a suspend. Only then the chip can sleep. Nothing but the register

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:44 +0100
-Subject: [PATCH 083/181] dt-bindings: timer: mediatek,timer: Add MT6789
+Subject: [PATCH 083/193] dt-bindings: timer: mediatek,timer: Add MT6789
  compatible
 
 Add the compatible of the MT6789 system timer. It works like the one of

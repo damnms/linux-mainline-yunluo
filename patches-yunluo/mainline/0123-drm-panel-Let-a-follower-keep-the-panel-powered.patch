@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 10:41:06 +0100
-Subject: [PATCH 123/181] drm/panel: Let a follower keep the panel powered
+Subject: [PATCH 123/193] drm/panel: Let a follower keep the panel powered
 
 Some touch controllers sit in the display driver chip and lose their power
 together with the panel. If such a controller shall wake the system by

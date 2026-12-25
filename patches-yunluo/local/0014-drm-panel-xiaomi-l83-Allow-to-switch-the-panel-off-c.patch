@@ -18,10 +18,10 @@ Claude Code (Anthropic) wrote the code and this text.
  3 files changed, 344 insertions(+), 4 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index 9dfc71315..856469691 100644
+index 4807e6a3e..4a631fb8a 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -1379,3 +1379,21 @@ reboot-mode {
+@@ -1469,3 +1469,21 @@ reboot-mode {
  		mode-bootloader = <3>;
  	};
  };

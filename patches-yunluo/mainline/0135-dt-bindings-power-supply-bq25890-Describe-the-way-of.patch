@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:50:14 +0100
-Subject: [PATCH 135/181] dt-bindings: power: supply: bq25890: Describe the way
+Subject: [PATCH 135/193] dt-bindings: power: supply: bq25890: Describe the way
  of D+ and D-
 
 The charger can find out the type of the USB port from the data lines, if

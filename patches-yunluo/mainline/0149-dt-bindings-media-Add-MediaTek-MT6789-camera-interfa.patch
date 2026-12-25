@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:56 +0100
-Subject: [PATCH 149/181] dt-bindings: media: Add MediaTek MT6789 camera
+Subject: [PATCH 149/193] dt-bindings: media: Add MediaTek MT6789 camera
  interface
 
 Describe the MIPI CSI-2 receiver of MT6789 (SENINF with its analog PHY) and

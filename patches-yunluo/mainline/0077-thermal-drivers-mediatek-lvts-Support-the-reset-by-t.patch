@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:46 +0000
-Subject: [PATCH 077/181] thermal/drivers/mediatek/lvts: Support the reset by
+Subject: [PATCH 077/193] thermal/drivers/mediatek/lvts: Support the reset by
  the hardware
 
 LVTS can reset the SoC on its own when a sensor gets too hot. That works

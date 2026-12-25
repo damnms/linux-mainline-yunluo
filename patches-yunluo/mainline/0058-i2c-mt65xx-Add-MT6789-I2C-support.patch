@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:40 +0000
-Subject: [PATCH 058/181] i2c: mt65xx: Add MT6789 I2C support
+Subject: [PATCH 058/193] i2c: mt65xx: Add MT6789 I2C support
 
 Add mediatek,mt6789-i2c match entry with a dedicated mt6789_compat.
 

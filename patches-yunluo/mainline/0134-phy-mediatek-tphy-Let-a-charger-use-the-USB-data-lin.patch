@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:49:04 +0100
-Subject: [PATCH 134/181] phy: mediatek: tphy: Let a charger use the USB data
+Subject: [PATCH 134/193] phy: mediatek: tphy: Let a charger use the USB data
  lines
 
 The USB2 PHY has a switch that connects D+ and D- to pins for an external

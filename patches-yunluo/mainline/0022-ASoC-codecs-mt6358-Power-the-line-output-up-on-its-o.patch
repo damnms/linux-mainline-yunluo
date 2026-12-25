@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:32 +0100
-Subject: [PATCH 022/181] ASoC: codecs: mt6358: Power the line output up on its
+Subject: [PATCH 022/193] ASoC: codecs: mt6358: Power the line output up on its
  own
 
 The driver can connect the line output but does not turn on its amplifier.

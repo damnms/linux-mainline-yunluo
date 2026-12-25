@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
-Subject: [PATCH 162/181] serial: 8250_of: Set up the BTIF of the MT6789
+Subject: [PATCH 162/193] serial: 8250_of: Set up the BTIF of the MT6789
 
 The BTIF of the MT6789 has registers besides those of the UART. Set the
 handshake and the interrupt levels to values that fit to the 8250 driver.

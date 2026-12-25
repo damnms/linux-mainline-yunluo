@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 20:48:48 +0100
-Subject: [PATCH 173/181] wifi: mt76: mt7615: use channel contexts for the
+Subject: [PATCH 173/193] wifi: mt76: mt7615: use channel contexts for the
  MT6789
 
 The firmware switches between two channels on its own when two

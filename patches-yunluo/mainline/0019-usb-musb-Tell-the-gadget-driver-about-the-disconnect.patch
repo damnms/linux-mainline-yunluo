@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:31 +0100
-Subject: [PATCH 019/181] usb: musb: Tell the gadget driver about the
+Subject: [PATCH 019/193] usb: musb: Tell the gadget driver about the
  disconnect on suspend
 
 The system suspend switches the pullup off, so the host sees a disconnect.

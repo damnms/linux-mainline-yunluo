@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:53 +0100
-Subject: [PATCH 128/181] media: mediatek: mt6789-vdec: Add VP9
+Subject: [PATCH 128/193] media: mediatek: mt6789-vdec: Add VP9
 
 Decode VP9 profile 0 and 2 through the stateless API. The hardware reads
 the compressed header on its own. The driver loads the saved probabilities,

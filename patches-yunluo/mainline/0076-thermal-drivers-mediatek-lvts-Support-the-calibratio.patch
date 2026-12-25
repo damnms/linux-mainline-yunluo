@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:46 +0000
-Subject: [PATCH 076/181] thermal/drivers/mediatek/lvts: Support the
+Subject: [PATCH 076/193] thermal/drivers/mediatek/lvts: Support the
  calibration with the RC counter
 
 The sensors of MT6789 count with an RC oscillator that differs from chip to

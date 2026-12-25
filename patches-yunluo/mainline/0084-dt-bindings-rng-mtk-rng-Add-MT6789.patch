@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:44 +0100
-Subject: [PATCH 084/181] dt-bindings: rng: mtk-rng: Add MT6789
+Subject: [PATCH 084/193] dt-bindings: rng: mtk-rng: Add MT6789
 
 The random number generator of MT6789 belongs to the secure world. Linux
 asks the firmware for the numbers with an SMC call, so the node has neither

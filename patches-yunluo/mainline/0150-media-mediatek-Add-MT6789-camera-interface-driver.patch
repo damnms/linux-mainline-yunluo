@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:57 +0100
-Subject: [PATCH 150/181] media: mediatek: Add MT6789 camera interface driver
+Subject: [PATCH 150/193] media: mediatek: Add MT6789 camera interface driver
 
 Add a V4L2 driver for the MIPI CSI-2 receiver (SENINF) and the raw DMA
 engines (CAMSV) of MT6789. It writes RAW10 frames to memory, 16 bits per

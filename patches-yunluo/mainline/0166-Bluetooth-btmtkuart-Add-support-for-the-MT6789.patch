@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
-Subject: [PATCH 166/181] Bluetooth: btmtkuart: Add support for the MT6789
+Subject: [PATCH 166/193] Bluetooth: btmtkuart: Add support for the MT6789
 
 The CONNSYS loads the firmware here. The firmware takes WMT commands only
 without HCI around them, and the CONNSYS needs this way for its own

@@ -33,6 +33,9 @@ lader = re.sub(r'interrupts-extended = <[^>]*>', f'interrupts-extended = <{SIM} 
 lader = re.sub(r'(dpdm-switch-gpios = <)\S+ \S+', r'\g<1>' + SIM + ' 5', lader, count=1)
 typec = re.sub(r'interrupts-extended = <[^>]*>', f'interrupts-extended = <{SIM} 1>', block(yun, 'typec@60 {'), count=1)
 typec = re.sub(r'\n\s*pinctrl-\S+ = [^;]*;', '', typec)
+# Umschalter fuer Kopfhoerer und Zubehoererkennung, mit den echten Verbindungen zum USB-C-Anschluss
+schalter = re.sub(r'\n\s*pinctrl-\S+ = [^;]*;', '', block(yun, 'typec-mux@42 {'))
+accdet = re.sub(r'(io-channels = <)\S+', r'\g<1>' + ADC, block(yun, '\taccdet {'), count=1)
 vbus = re.search(r'phandle = <([^>]*)>', block(lader, 'usb-otg-vbus {')).group(1)
 waechter = block(yun, 'battery-supervisor {')
 waechter = re.sub(r'(nvmem-cells = <)\S+(>)', r'\g<1>0x7ffffff4\2', waechter, count=1)
@@ -96,7 +99,7 @@ sim = """
 				phandle = <""" + ADC + """>;
 				#io-channel-cells = <1>;
 			};
-			""" + uhr + """
+			""" + uhr + accdet + """
 		};
 	};
 	i2c-test {
@@ -108,7 +111,7 @@ sim = """
 			#gpio-cells = <2>;
 			phandle = <""" + pio + """>;
 		};
-		""" + ktz + """
+		""" + ktz + schalter + """
 	};
 	lader-test {
 		compatible = "test,i2c-sy6970";

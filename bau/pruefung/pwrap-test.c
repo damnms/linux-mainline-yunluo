@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Nur fuer QEMU: simulierter MT6366, schreibt jeden Schreibzugriff ins Kernel-Log. */
+#include <linux/interrupt.h>
 #include <linux/ktime.h>
+#include <linux/mfd/mt6358/core.h>
 #include <linux/mfd/mt6358/registers.h>
 #include <linux/module.h>
+#include <linux/of_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -88,6 +91,28 @@ static void fg_schreib(unsigned int v)
 	reg[0xd0a / 2] |= 0x8000;
 }
 
+/*
+ * Zubehoererkennung: "leitung" ist der Zustand der Mikrofonleitung (0 an
+ * Masse, 1 Mikrofon, 3 offen). Eine Aenderung meldet der PMIC nur bei
+ * eingeschalteter Einheit. taste_mv: Spannung am ADC
+ */
+static int leitung = 3, taste_mv, pmic_irq;
+
+static int leitung_setzen(const char *text, const struct kernel_param *kp)
+{
+	int ret = param_set_int(text, kp);
+
+	if (ret || !(reg[0x250a / 2] & 1))
+		return ret;
+	reg[0x2520 / 2] |= 1;
+	reg[MT6358_AUD_TOP_INT_STATUS0 / 2] |= BIT(5);
+	reg[MT6358_TOP_INT_STATUS0 / 2] |= BIT(MT6358_AUD_TOP);
+	return irq_set_irqchip_state(pmic_irq, IRQCHIP_STATE_PENDING, true);
+}
+static const struct kernel_param_ops leitung_ops = { .set = leitung_setzen, .get = param_get_int };
+module_param_cb(leitung, &leitung_ops, &leitung, 0644);
+module_param(taste_mv, int, 0644);
+
 static int lies(void *c, unsigned int a, unsigned int *v)
 {
 	*v = reg[a / 2];
@@ -95,6 +120,11 @@ static int lies(void *c, unsigned int a, unsigned int *v)
 		*v = 0x8000 | (akku_mv * 32768 / 5400);
 	if (a == 0x108e && ntc_mv)
 		*v = 0x8000 | (ntc_mv * 4096 / 3600);
+	/* Kanal 5 */
+	if (a == 0x1092 && taste_mv)
+		*v = 0x8000 | (taste_mv * 4096 / 1800);
+	if (a == 0x2524)
+		*v = (reg[0x250a / 2] & 1 ? leitung : 3) << 6;
 	if (adc_stumm && a >= 0x1088 && a < 0x1088 + 96)
 		*v = 0;
 	return 0;
@@ -108,6 +138,14 @@ static int schreib(void *c, unsigned int a, unsigned int v)
 	}
 	pr_info("pmic-test: 0x%04x: 0x%04x -> 0x%04x\n", a, reg[a / 2], v);
 	reg[a / 2] = v;
+	/* Schreiben loescht. Solange die Einheit meldet, bleibt der Status */
+	if (a == 0x2520 && (v & 0x100))
+		reg[a / 2] &= ~1;
+	if (a == MT6358_AUD_TOP_INT_STATUS0) {
+		reg[a / 2] = reg[0x2520 / 2] & 1 ? BIT(5) : 0;
+		if (!reg[a / 2])
+			reg[MT6358_TOP_INT_STATUS0 / 2] &= ~BIT(MT6358_AUD_TOP);
+	}
 	/* Statusregister folgen den Stellregistern */
 	if (a == MT6358_BUCK_VGPU_CON0)
 		reg[MT6358_BUCK_VGPU_DBG1 / 2] = v & 1;
@@ -126,7 +164,7 @@ static const struct regmap_config konf = {
 static int start(struct platform_device *p)
 {
 	struct regmap *m;
-	int i;
+	int i, ret;
 
 	/* Ausgangslage wie unter Android: GPU-Regler aus, 762500 uV eingestellt */
 	reg[MT6358_SWCID / 2] = 0x6610;
@@ -154,7 +192,9 @@ static int start(struct platform_device *p)
 	m = devm_regmap_init(&p->dev, NULL, NULL, &konf);
 	if (IS_ERR(m))
 		return PTR_ERR(m);
-	return devm_of_platform_populate(&p->dev);
+	ret = devm_of_platform_populate(&p->dev);
+	pmic_irq = of_irq_get(p->dev.of_node->child, 0);
+	return ret;
 }
 
 static const struct of_device_id ids[] = { { .compatible = "test,pwrap" }, { } };

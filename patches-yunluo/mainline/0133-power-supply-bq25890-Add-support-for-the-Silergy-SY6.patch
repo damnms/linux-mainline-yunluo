@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:53 +0100
-Subject: [PATCH 133/181] power: supply: bq25890: Add support for the Silergy
+Subject: [PATCH 133/193] power: supply: bq25890: Add support for the Silergy
  SY6970
 
 The SY6970 has the register map of the BQ25890. A register reset would turn

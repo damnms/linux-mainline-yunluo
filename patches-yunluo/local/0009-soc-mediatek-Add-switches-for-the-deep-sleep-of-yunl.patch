@@ -341,7 +341,7 @@ index c5cc0b1b7..58fb9fff1 100644
  	if (ret)
  		return ret;
 diff --git a/drivers/usb/typec/wusb3801.c b/drivers/usb/typec/wusb3801.c
-index 4e1ec0613..a7a990481 100644
+index a4f5abc22..2cc7c5f8b 100644
 --- a/drivers/usb/typec/wusb3801.c
 +++ b/drivers/usb/typec/wusb3801.c
 @@ -13,6 +13,7 @@
@@ -351,8 +351,8 @@ index 4e1ec0613..a7a990481 100644
 +#include <linux/soc/mediatek/yunluo-sleep.h>
  #include <linux/usb/role.h>
  #include <linux/usb/typec.h>
- 
-@@ -377,6 +378,7 @@ static int wusb3801_prepare(struct device *dev)
+ #include <linux/usb/typec_altmode.h>
+@@ -404,6 +405,7 @@ static int wusb3801_prepare(struct device *dev)
  
  	guard(mutex)(&wusb3801->lock);
  	wusb3801->suspended = true;

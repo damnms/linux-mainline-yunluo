@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:24:50 +0700
-Subject: [PATCH 108/181] drm/mediatek: aal: Add support for MT6789
+Subject: [PATCH 108/193] drm/mediatek: aal: Add support for MT6789
 
 AAL of MT6789 has no gamma table of its own. It starts with shadow
 registers after its power domain was off. Bypass them, and relay the input.

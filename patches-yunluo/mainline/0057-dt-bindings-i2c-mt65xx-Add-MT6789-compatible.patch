@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:39 +0000
-Subject: [PATCH 057/181] dt-bindings: i2c: mt65xx: Add MT6789 compatible
+Subject: [PATCH 057/193] dt-bindings: i2c: mt65xx: Add MT6789 compatible
 
 Document the mediatek,mt6789-i2c compatible string in i2c-mt65xx.yaml.
 

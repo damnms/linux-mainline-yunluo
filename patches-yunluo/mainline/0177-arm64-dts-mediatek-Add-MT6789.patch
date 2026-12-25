@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:59 +0100
-Subject: [PATCH 177/181] arm64: dts: mediatek: Add MT6789
+Subject: [PATCH 177/193] arm64: dts: mediatek: Add MT6789
 
 Add the devicetree of the MediaTek MT6789 (Helio G99), which is also sold
 as MT8781: CPUs, performance counters, clocks, pin controller, power

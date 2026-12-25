@@ -320,7 +320,7 @@ static struct gpio_chip pins = {
 static u8 creg[0x20] = { 0, 0x16 };
 static u8 czeiger;
 
-/* Gegenstelle: 0 keine, 1 Geraet, 2 Quelle */
+/* Gegenstelle: 0 keine, 1 Geraet, 2 Quelle, 3 Kopfhoereradapter */
 static int partner_setzen(const char *text, const struct kernel_param *kp)
 {
 	int n, ret = kstrtoint(text, 0, &n);

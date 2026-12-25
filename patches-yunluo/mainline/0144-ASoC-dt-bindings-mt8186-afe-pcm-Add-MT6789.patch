@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:55 +0100
-Subject: [PATCH 144/181] ASoC: dt-bindings: mt8186-afe-pcm: Add MT6789
+Subject: [PATCH 144/193] ASoC: dt-bindings: mt8186-afe-pcm: Add MT6789
 
 MT6789 has the audio front end of MT8186 without some of its clocks and
 without its reset line. Add the compatible and what differs.

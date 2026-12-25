@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 04:24:50 +0700
-Subject: [PATCH 109/181] drm/mediatek: gamma: Add support for MT6789
+Subject: [PATCH 109/193] drm/mediatek: gamma: Add support for MT6789
 
 GAMMA of MT6789 has a table of 1024 entries with 12 bits in banks of 256,
 stored as differences like on MT8195.

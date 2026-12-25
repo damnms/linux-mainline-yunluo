@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 04:29:38 +0000
-Subject: [PATCH 055/181] dt-bindings: spi: mediatek: Add MT6789 compatible
+Subject: [PATCH 055/193] dt-bindings: spi: mediatek: Add MT6789 compatible
 
 Document the mediatek,mt6789-spi compatible string in spi-mt65xx.yaml.
 

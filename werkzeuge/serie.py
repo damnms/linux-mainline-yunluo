@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """serie.py: prueft, ob die drei Reihen in patches-yunluo/ (mainline, local, android, in dieser
 Reihenfolge) auf dem Stand von HEAD genau den Arbeitsbaum bau/linux ergeben.
-serie.py schreiben: schreibt die Reihen vorher neu, mit git format-patch aus den Zweigen yunluo-7.4-v17-mainline,
-    yunluo-7.4-v17-local und yunluo-7.4-v17 (alles) im Kernelordner yunluo-linux neben dem Projektordner.
+serie.py schreiben: schreibt die Reihen vorher neu, mit git format-patch aus den Zweigen yunluo-7.4-v18-mainline,
+    yunluo-7.4-v18-local und yunluo-7.4-v18 (alles) im Kernelordner yunluo-linux neben dem Projektordner.
     ZWEIG=name nimmt name-mainline, name-local und name, KERNEL=ordner einen anderen Kernelordner.
 serie.py holen: bringt bau/linux auf den Stand der Reihen; fasst nur Dateien an, die abweichen.
 Arbeitet mit einem eigenen Index, der echte Index bleibt unberuehrt."""
@@ -11,7 +11,7 @@ import glob, os, shutil, subprocess, sys, tempfile
 os.environ['TMPDIR'] = tempfile.tempdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tmp'); os.makedirs(tempfile.tempdir, exist_ok=True)
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 B = 'bau/linux'; P = os.path.abspath('patches-yunluo'); K = os.environ.get('KERNEL', os.path.abspath('../yunluo-linux'))
-Z = os.environ.get('ZWEIG', 'yunluo-7.4-v17'); REIHEN = {'mainline': Z + '-mainline', 'local': Z + '-local', 'android': Z}
+Z = os.environ.get('ZWEIG', 'yunluo-7.4-v18'); REIHEN = {'mainline': Z + '-mainline', 'local': Z + '-local', 'android': Z}
 ablage = tempfile.TemporaryDirectory(); tmp = ablage.name; env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, 'index'))
 def git(*a, ein=None, e=env, b=B):
     r = subprocess.run(['git', '-C', b, *a], input=ein, capture_output=True, env=e)

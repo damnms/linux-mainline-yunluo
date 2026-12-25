@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:57 +0100
-Subject: [PATCH 153/181] dt-bindings: iio: light: Add ROHM BU27030
+Subject: [PATCH 153/193] dt-bindings: iio: light: Add ROHM BU27030
 
 The BU27030 is an ambient light sensor with two channels and an I2C
 interface.
