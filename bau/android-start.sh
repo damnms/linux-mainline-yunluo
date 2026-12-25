@@ -55,8 +55,8 @@ tausch=; tee=; rpmb=; stufen=; cfi=; dtb=mt8781-xiaomi-yunluo; n=0; for a; do
 	# Ohne SELINUX_DEVELOP gibt es kein "nur melden"
 	permissive) [ -z "$alltag" ] || { echo "permissive geht im Alltag nicht"; exit 1; }
 		sed -i 's/^androidboot.selinux = .*/androidboot.selinux = "permissive"/' "$bc"; grep -q 'selinux = "permissive"' "$bc" ;;
-	# Dazu kein blinkender Strich auf dem leeren Bildschirm
-	ruhig) tausch="$tausch loglevel=7:loglevel=1"; echo 'kernel.vt.global_cursor_default = 0' >>"$bc" ;;
+	# Dazu kein blinkender Strich auf dem leeren Bildschirm und keine Eingabezeile von Androids Shell auf /dev/console
+	ruhig) tausch="$tausch loglevel=7:loglevel=1"; printf '%s\n' 'kernel.vt.global_cursor_default = 0' 'androidboot.serialconsole = "0"' >>"$bc" ;;
 	# Die Seriennummer kommt vom Bootloader. Programme duerfen das Kernel-Log nicht mehr fluten
 	alltag) tausch="$tausch loglevel=7:loglevel=1"; sed -i '/^androidboot.serialno = /d; /^kernel.printk.devkmsg = /d' "$bc"; echo 'kernel.vt.global_cursor_default = 0' >>"$bc" ;;
 	cfi-melden) [ -n "$alltag" ] || { echo "cfi-melden gibt es nur mit alltag"; exit 1; }; cfi=ja ;;

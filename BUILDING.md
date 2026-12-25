@@ -195,7 +195,7 @@ The system offers a serial console and a network over USB. `werkzeuge/seriell.py
 | Image | Use |
 |---|---|
 | `android-6-intern` | normal |
-| `android-6-intern-ruhig` | no text on the screen while booting |
+| `android-6-intern-ruhig` | no text and no shell on the screen while booting |
 | `android-6-intern-mediatek` | MediaTek's radio drivers instead of the open ones |
 | `android-6-intern-permissiv` | SELinux only reports; if a rule keeps Android from starting |
 
