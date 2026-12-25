@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v16-mainline`, `yunluo-7.4-v16-local` and `yunluo-7.4-v16` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v17-mainline`, `yunluo-7.4-v17-local` and `yunluo-7.4-v17` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -850,7 +850,7 @@ Not for mainline.
 | 0008 | drm/mediatek: Add a dry run of the modeset | damnms | Test aid. |
 | 0009 | soc: mediatek: Add switches for the deep sleep of yunluo | damnms | Keeps the untested steps off until each has passed on the tablet. Then drop it. |
 | 0010 | power: supply: xiaomi-yunluo-battery: Add simulated temperatures | damnms | Test aid for the limits of the battery driver. |
-| 0011 | power: supply: bq25890: Add a 9 V input for the SY6970 | damnms | No power supply has been tried yet. Off by default. |
+| 0011 | power: supply: bq25890: Add a 9 V input for the SY6970 | damnms | Tried on the tablet with one power supply. Off by default. |
 | 0012 | power: supply: xiaomi-yunluo-battery: Add a switch for 9 V input | damnms | As above. |
 | 0013 | dt-bindings: display: Describe the switched bias of the Xiaomi Redmi Pad | damnms | For the next patch. |
 | 0014 | drm/panel: xiaomi-l83: Allow to switch the panel off completely | damnms | Off by default. Saves little power. |

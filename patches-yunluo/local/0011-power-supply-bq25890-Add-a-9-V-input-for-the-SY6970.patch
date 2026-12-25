@@ -3,7 +3,7 @@ From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 10:49:32 +0100
 Subject: [PATCH 11/20] power: supply: bq25890: Add a 9 V input for the SY6970
 
-Not for mainline: no power supply has been tried with it yet. Nothing asks
+Not for mainline: only one power supply has been tried with it. Nothing asks
 for 9 V unless the battery driver does.
 
 A dedicated charging port that knows Quick Charge 2.0 raises its voltage
@@ -21,8 +21,10 @@ boost mode. Suspend, remove and shutdown go back to 5 V first.
 The meaning of the bits is the one of the vendor kernel,
 drivers/power/supply/bq2589x_charger.c, GPL-2.0.
 
-Claude Code (Anthropic) wrote the code and this text. It was tested in QEMU
-with a simulated charger only.
+Claude Code (Anthropic) wrote the code and this text. The Xiaomi Redmi Pad
+charged with it for 21 minutes at 8.8 to 9.0 V and went back to 5 V when
+the power supply was unplugged. The faults were tested in QEMU with a
+simulated charger only.
 ---
  drivers/power/supply/bq25890_charger.c | 319 ++++++++++++++++++++++++-
  1 file changed, 311 insertions(+), 8 deletions(-)

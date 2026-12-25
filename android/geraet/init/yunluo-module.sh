@@ -33,7 +33,7 @@ lade mt6359-auxadc
 lade mt6577_auxadc
 lade bq25890_charger
 sleep 0.5
-lade xiaomi-yunluo-battery
+lade xiaomi-yunluo-battery charge_9v=1
 A=/sys/class/power_supply/yunluo-battery
 warte $A
 echo auto >$A/charge_behaviour
