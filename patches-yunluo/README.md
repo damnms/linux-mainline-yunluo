@@ -880,7 +880,7 @@ Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
 
 ### 0191–0193 devicetree for headphones and proximity sensor
 
-Status: **gaps, see text**. Tested on the tablet, the headphones without an adapter. The electrodes of the proximity sensor come from a table in the vendor firmware, each has values of its own; how they change with a hand was not tested. The driver reports the difference to a running average, so a single read gives 0. Nothing uses the values yet.
+Status: **gaps, see text**. Tested on the tablet, the headphones without an adapter. The electrodes of the proximity sensor come from a table in the vendor firmware, each has values of its own; how they change with a hand was not tested. The driver reports the difference to a running average, so a single read gives 0; with an event switched on the chip stays awake and the values move. Nothing uses them yet.
 
 Apply first: 0176–0181 and what they need, 0182, 0186, 0189
 

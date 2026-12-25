@@ -128,11 +128,11 @@ If USB does not come back: unplug everything and hold the power key until the ta
 | Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0192` and `0193` |
 | Purpose | sensors of this kind (SAR) tell the radio to send with less power near a body. That Xiaomi's system does this here was not observed; its firmware for the SCP reads the chip |
 | Works | the three electrodes measure, each with values of its own in the registers. The settings of the electrodes are those of the vendor firmware |
-| A read gives 0 | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. The driver lets the chip sleep between two reads, so the average probably starts anew each time. Channel 3 has no electrode |
+| How to read it | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. A single read gives 0, because the driver lets the chip sleep between two reads and the average starts anew. Write 1 to `events/in_proximity0_thresh_either_en` and the same for `1` and `2`, as root in the folder of the device under `/sys/bus/iio/devices/`: the chip then stays awake and the values move, between -5 and 27 on a tablet that nobody touched. Channel 3 has no electrode |
 | Hidden from Android | on purpose: Android expects a proximity sensor at the screen, and apps would turn the screen off with this one. `iio.sx9324.disable = true` in `android/geraet/sensors.conf` |
 | WiFi | nothing lowers the transmit power. `mt76` has an interface for it (`set_sar_specs`), but the MT6789 variant turns it off (`sar_capa = NULL`), because this radio gets its limits from tables that go to the firmware. **The tablet therefore sends with the same power near a body as away from it** |
 | Unknown | which electrode belongs to which antenna, the thresholds of the vendor, how much less power the vendor uses, whether the interrupt of the chip is connected |
-| First step | keep the chip awake and watch the values while a hand comes near: as root write 1 to `events/in_proximity0_thresh_either_en` in the folder of the device under `/sys/bus/iio/devices/`, then read `in_proximity0_raw` again and again. Not tried yet |
+| First step | keep the chip awake as described, and write down the three values while a hand comes near each edge |
 | After that | reduced limits for the MT6789 in `mt7615`, and a small service that chooses them. Only ever lower the power, never raise it |
 
 ### Step counter
