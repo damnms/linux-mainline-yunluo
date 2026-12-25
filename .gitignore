@@ -1,0 +1,47 @@
+# Mark of the script that creates this repository
+/.export
+# Files of the own tablet and closed files: never commit them
+/privat/
+/original/
+/tablet/
+/touch/
+/wlan/
+*.pem
+*.key
+*.pk8
+*.p12
+*.img
+*.ko
+*.so
+*.apk
+# Sources of others and build output
+/quellen/
+/bau/linux
+/bau/linux/
+/bau/out*
+/bau/android-ramdisk/
+/bau/android-knoten.txt
+/bau/bootconfig-*
+/bau/pruefung/*
+!/bau/pruefung/Kbuild
+!/bau/pruefung/*.c
+/bau/pruefung/*.mod.c
+/treiber/connsys/
+/treiber/out*
+/mini-linux/*
+!/mini-linux/bauen.sh
+!/mini-linux/quelle/
+/images/*
+!/images/bauen.sh
+/grafik/*
+!/grafik/*.py
+!/grafik/quelle/
+/funk/*
+!/funk/paket.py
+/tmp/
+/qemu/*
+!/qemu/*.py
+!/qemu/stand/
+!/qemu/quelle/
+/android/video-hal/test/
+__pycache__/

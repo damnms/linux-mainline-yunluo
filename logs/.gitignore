@@ -1,0 +1,3 @@
+# The scripts write their logs here. Logs can contain addresses and serial numbers
+*
+!.gitignore

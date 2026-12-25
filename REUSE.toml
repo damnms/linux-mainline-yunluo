@@ -1,0 +1,49 @@
+version = 1
+
+# Files that cannot carry a head, and patches: their license is the one of the changed project.
+# New files inside a patch name their own license.
+
+[[annotations]]
+path = ["*.md", "**/*.md", ".gitignore", "logs/.gitignore", "REUSE.toml", "LICENSE"]
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+[[annotations]]
+path = "patches-yunluo/**"
+SPDX-FileCopyrightText = "The authors named in the patches"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+[[annotations]]
+path = "treiber/patches/**"
+SPDX-FileCopyrightText = ["MediaTek Inc.", "2026 damnms"]
+SPDX-License-Identifier = "GPL-2.0-only"
+
+[[annotations]]
+path = "android/f2fs/*.patch"
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+[[annotations]]
+path = ["android/quellen/ffmpeg/**", "android/quellen/libcamera/**"]
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+[[annotations]]
+path = ["android/quellen/ffmpeg_codec2/**", "android/quellen/drm_hwcomposer-upstream/**", "android/quellen/hardware_interfaces/**", "android/quellen/wifi/**"]
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["android/quellen/minigbm-upstream/**", "android/quellen/v4l2_codec2/**"]
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "android/geraet/**/*.json"
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["android/geraet/media_codecs_c2.xml", "android/geraet/overlay/WifiResOverlay/**"]
+SPDX-FileCopyrightText = "See the head of the file"
+SPDX-License-Identifier = "Apache-2.0"
