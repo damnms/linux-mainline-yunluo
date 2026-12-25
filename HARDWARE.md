@@ -72,7 +72,7 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Touchscreen NT36523 | `spi0@1100a000/novatek@0` | works | ten fingers, firmware from the own tablet |
-| Tap to wake | same | works | a double tap, off by default. The touch controller and the panel keep their supplies in standby for it, the current was not measured |
+| Tap to wake | same | works | a double tap, off by default. The touch controller and the panel keep their supplies in standby for it. No higher standby current: 12 mA with it, 14 mA without, one measurement of two minutes each |
 | Power key | `mt6366keys/power` | works | turns the screen on and wakes the tablet from deep sleep with steps A to D |
 | Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
 | Cover switch | `/gpio-keys/hall_key` | untested | |

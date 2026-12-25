@@ -237,7 +237,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 
 ### Daily version
 
-`android/tablet/bauen-alles.sh alltag` builds the variant `user` with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs, no root over adb. The results are `images/android-6-alltag`, `-cfi-melden` for the first start (it reports a wrong call instead of stopping) and `-mediatek`. It overwrites the images of the development version in the LineageOS tree. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file. **This version was not tested on the tablet.**
+`android/tablet/bauen-alles.sh alltag` builds the variant `user` with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs, no root over adb. The results are `images/android-6-alltag`, `-cfi-melden` for the first start (it reports a wrong call instead of stopping) and `-mediatek`. It overwrites the images of the development version in the LineageOS tree. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file. This variant ran on the tablet for a quarter of an hour: its check (`android/tablet/pruefen.sh ohne-root`), a photo, a video, a sleep without a cable and tap to wake passed, and the kernel log has no CFI failure.
 
 ## Install on the internal storage
 

@@ -32,7 +32,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | small, needed for the scaler |
 | Scaler (MDP), JPEG encoder | missing | variants of the mainline drivers, not checked how close they are | medium | small |
 | Encryption in the UFS controller | the CPU encrypts | the crypto support of the UFS core; the way the keys get in is unknown | medium | small |
-| Analog headphones at USB-C | the switch `et7480` is fitted, no driver | compare it with mainline's `fsa4480`, then the Type-C mux, the sound card and the detection of the headphones | medium | medium |
+| Analog headphones at USB-C | the switch `et7480` is fitted, the driver is in work | **a tester** with an analog adapter from USB-C to 3.5 mm, one without a sound chip of its own: sound on both sides, microphone, buttons, unplugging, and USB and charging afterwards | small | medium |
 | Fast charging with 9 V | works with one charger with Quick Charge 2.0: `local/0011`, `0012` | tests with more chargers, then `bq25890`; Pump Express | medium | medium |
 
 `local/0002`, `0003`, `0005` to `0008`, `0010` and `0017` are test aids or belong to this one tablet and stay out. `local/0015` and `0016` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0020` then move into the devicetree of the board.
