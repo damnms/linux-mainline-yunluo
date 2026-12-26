@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:27:28 +0100
+Subject: [PATCH 4/4] ANDROID: dm-inlinecrypt: Add Android's target default-key
+
+Android's vold sets up the metadata encryption of /data with the target
+"default-key". Its table line has the format of dm-inlinecrypt, so
+register dm-inlinecrypt under that name too.
+
+Android's own dm-default-key leaves the contents of files alone that
+fscrypt already encrypted. Do the same: it saves CPU time, and it is
+the format on the disk, so this kernel can use a data partition that a
+kernel based on the Android common kernel wrote, and the other way
+round.
+
+fscrypt marks the bios for the contents of encrypted files with a new
+flag. Clones and the encrypted bios of blk-crypto-fallback inherit it,
+and default-key passes such a bio on as it is. The garbage collector of
+f2fs moves the encrypted blocks without an encryption context, so f2fs
+marks these bios itself. dm-inlinecrypt ignores the flag.
+
+The marks follow the patches for bi_skip_dm_default_key in the Android
+common kernel 5.10.
+
+Tested on the Xiaomi Redmi Pad: LineageOS with the vendor kernel 5.10
+wrote /data, this kernel read it, moved 12403 blocks with
+F2FS_IOC_GARBAGE_COLLECT and wrote more, then the vendor kernel read
+all of it. The checksums stayed the same.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ block/blk-crypto-fallback.c |  1 +
+ drivers/md/Kconfig          | 10 ++++++++
+ drivers/md/dm-inlinecrypt.c | 46 +++++++++++++++++++++++++++++++++++++
+ fs/crypto/block.c           |  4 ++++
+ fs/f2fs/data.c              | 19 ++++++++++++++-
+ include/linux/blk-crypto.h  | 38 ++++++++++++++++++++++++++++++
+ include/linux/blk_types.h   |  1 +
+ 7 files changed, 118 insertions(+), 1 deletion(-)
+
+diff --git a/block/blk-crypto-fallback.c b/block/blk-crypto-fallback.c
+index 12e0b487e..354019592 100644
+--- a/block/blk-crypto-fallback.c
++++ b/block/blk-crypto-fallback.c
+@@ -188,6 +188,7 @@ static struct bio *blk_crypto_alloc_enc_bio(struct bio *bio_src,
+ 	bio->bi_write_stream	= bio_src->bi_write_stream;
+ 	bio->bi_iter.bi_sector	= bio_src->bi_iter.bi_sector;
+ 	bio_clone_blkg_association(bio, bio_src);
++	bio_clone_skip_default_key(bio, bio_src);
+ 
+ 	/*
+ 	 * Move page array up in the allocated memory for the bio vecs as far as
+diff --git a/drivers/md/Kconfig b/drivers/md/Kconfig
+index 9a90e8181..c860e8a3b 100644
+--- a/drivers/md/Kconfig
++++ b/drivers/md/Kconfig
+@@ -326,6 +326,16 @@ config DM_INLINECRYPT
+ 	  take advantage of inline encryption hardware such as that commonly
+ 	  built into UFS host controllers.
+ 
++config DM_INLINECRYPT_DEFAULT_KEY
++	bool "Also register the target as default-key"
++	depends on DM_INLINECRYPT
++	help
++	  Android encrypts the metadata of its data partition with the target
++	  dm-default-key, which only the Android common kernel has. Offer
++	  dm-inlinecrypt under that name too. Like dm-default-key it leaves the
++	  contents of files alone that fscrypt already encrypted, so it can
++	  read a data partition that the Android common kernel wrote.
++
+ config DM_SNAPSHOT
+        tristate "Snapshot target"
+        depends on BLK_DEV_DM
+diff --git a/drivers/md/dm-inlinecrypt.c b/drivers/md/dm-inlinecrypt.c
+index 3479dfe5f..7ad998b67 100644
+--- a/drivers/md/dm-inlinecrypt.c
++++ b/drivers/md/dm-inlinecrypt.c
+@@ -612,7 +612,53 @@ static struct target_type inlinecrypt_target = {
+ 	.io_hints		= inlinecrypt_io_hints,
+ };
+ 
++#ifdef CONFIG_DM_INLINECRYPT_DEFAULT_KEY
++/* Android's vold asks for this name. The table line has the same format. */
++static struct target_type default_key_target;
++
++static int default_key_map(struct dm_target *ti, struct bio *bio)
++{
++	const struct inlinecrypt_ctx *ctx = ti->private;
++
++	if (!bio_should_skip_default_key(bio) || !bio_sectors(bio))
++		return inlinecrypt_map(ti, bio);
++
++	/* The contents of an encrypted file, fscrypt has encrypted them */
++	bio_set_dev(bio, ctx->dev->bdev);
++	bio->bi_iter.bi_sector = ctx->start +
++				 dm_target_offset(ti, bio->bi_iter.bi_sector);
++	return DM_MAPIO_REMAPPED;
++}
++
++static int __init dm_inlinecrypt_init(void)
++{
++	int ret;
++
++	default_key_target = inlinecrypt_target;
++	default_key_target.name = "default-key";
++	default_key_target.map = default_key_map;
++
++	ret = dm_register_target(&inlinecrypt_target);
++	if (ret)
++		return ret;
++
++	ret = dm_register_target(&default_key_target);
++	if (ret)
++		dm_unregister_target(&inlinecrypt_target);
++
++	return ret;
++}
++module_init(dm_inlinecrypt_init);
++
++static void __exit dm_inlinecrypt_exit(void)
++{
++	dm_unregister_target(&default_key_target);
++	dm_unregister_target(&inlinecrypt_target);
++}
++module_exit(dm_inlinecrypt_exit);
++#else
+ module_dm(inlinecrypt);
++#endif
+ 
+ MODULE_AUTHOR("Eric Biggers <ebiggers@google.com>");
+ MODULE_AUTHOR("Linlin Zhang <linlin.zhang@oss.qualcomm.com>");
+diff --git a/fs/crypto/block.c b/fs/crypto/block.c
+index 5193f8ba3..6efa3a86e 100644
+--- a/fs/crypto/block.c
++++ b/fs/crypto/block.c
+@@ -223,6 +223,9 @@ static void fscrypt_generate_dun(const struct fscrypt_inode_info *ci,
+  * otherwise fscrypt_mergeable_bio() won't work as intended.
+  *
+  * The encryption context will be freed automatically when the bio is freed.
++ *
++ * This also keeps the device-mapper target "default-key" from encrypting the
++ * contents a second time.
+  */
+ void fscrypt_set_bio_crypt_ctx(struct bio *bio, const struct inode *inode,
+ 			       loff_t pos, gfp_t gfp_mask)
+@@ -236,6 +239,7 @@ void fscrypt_set_bio_crypt_ctx(struct bio *bio, const struct inode *inode,
+ 
+ 	fscrypt_generate_dun(ci, pos, dun);
+ 	bio_crypt_set_ctx(bio, ci->ci_enc_key.blk_key, dun, gfp_mask);
++	bio_set_skip_default_key(bio);
+ }
+ EXPORT_SYMBOL_GPL(fscrypt_set_bio_crypt_ctx);
+ 
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index 7c5aa95b7..04c1e1208 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -1269,6 +1269,17 @@ static void f2fs_bio_add_cache(struct f2fs_io_info *fio, struct bio *bio)
+ 	fbio->entry = new;
+ }
+ 
++/*
++ * The garbage collector moves the blocks of encrypted files as they are on the
++ * disk.  Such a bio has no encryption context, but it needs the same mark as
++ * one from fscrypt_set_bio_crypt_ctx().
++ */
++static bool f2fs_cache_skips_default_key(const struct f2fs_io_info *fio)
++{
++	return fio->type == DATA && fio->folio &&
++		fscrypt_needs_contents_encryption(fio->folio->mapping->host);
++}
++
+ int f2fs_submit_cache_read(struct f2fs_io_info *fio)
+ {
+ 	struct f2fs_sb_info *sbi = fio->sbi;
+@@ -1283,6 +1294,8 @@ int f2fs_submit_cache_read(struct f2fs_io_info *fio)
+ 		return -EFSCORRUPTED;
+ 
+ 	bio = __bio_alloc(fio, 1);
++	if (f2fs_cache_skips_default_key(fio))
++		bio_set_skip_default_key(bio);
+ 
+ 	bio_add_virt_nofail(bio, cache_address(entry), sbi->blocksize);
+ 	f2fs_bio_add_cache(fio, bio);
+@@ -1326,11 +1339,15 @@ void f2fs_submit_cache_write(struct f2fs_io_info *fio)
+ 
+ 	if (io->bio &&
+ 	    (!io_is_mergeable(sbi, io->bio, io, fio, io->last_block_in_bio,
+-			      fio->new_blkaddr)))
++			      fio->new_blkaddr) ||
++	     bio_should_skip_default_key(io->bio) !=
++			f2fs_cache_skips_default_key(fio)))
+ 		__submit_merged_bio(io);
+ alloc_new:
+ 	if (io->bio == NULL) {
+ 		io->bio = __bio_alloc(fio, BIO_MAX_VECS);
++		if (f2fs_cache_skips_default_key(fio))
++			bio_set_skip_default_key(io->bio);
+ 		io->fio = *fio;
+ 	}
+ 
+diff --git a/include/linux/blk-crypto.h b/include/linux/blk-crypto.h
+index 938ff5368..f475b7edf 100644
+--- a/include/linux/blk-crypto.h
++++ b/include/linux/blk-crypto.h
+@@ -190,6 +190,43 @@ static inline struct bio_crypt_ctx *bio_crypt_ctx(struct bio *bio)
+ 
+ #endif /* CONFIG_BLK_INLINE_ENCRYPTION */
+ 
++#ifdef CONFIG_DM_INLINECRYPT_DEFAULT_KEY
++/*
++ * The contents of files that fscrypt encrypts do not get the second encryption
++ * of the device-mapper target "default-key".  The file system marks the bios.
++ */
++static inline void bio_set_skip_default_key(struct bio *bio)
++{
++	bio_set_flag(bio, BIO_SKIP_DEFAULT_KEY);
++}
++
++static inline bool bio_should_skip_default_key(const struct bio *bio)
++{
++	return bio_flagged(bio, BIO_SKIP_DEFAULT_KEY);
++}
++
++static inline void bio_clone_skip_default_key(struct bio *dst,
++					      const struct bio *src)
++{
++	if (bio_should_skip_default_key(src))
++		bio_set_skip_default_key(dst);
++}
++#else
++static inline void bio_set_skip_default_key(struct bio *bio)
++{
++}
++
++static inline bool bio_should_skip_default_key(const struct bio *bio)
++{
++	return false;
++}
++
++static inline void bio_clone_skip_default_key(struct bio *dst,
++					      const struct bio *src)
++{
++}
++#endif /* !CONFIG_DM_INLINECRYPT_DEFAULT_KEY */
++
+ bool __blk_crypto_submit_bio(struct bio *bio);
+ 
+ /**
+@@ -227,6 +264,7 @@ int __bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask);
+ static inline int bio_crypt_clone(struct bio *dst, struct bio *src,
+ 				  gfp_t gfp_mask)
+ {
++	bio_clone_skip_default_key(dst, src);
+ 	if (bio_has_crypt_ctx(src))
+ 		return __bio_crypt_clone(dst, src, gfp_mask);
+ 	return 0;
+diff --git a/include/linux/blk_types.h b/include/linux/blk_types.h
+index 1a5812fa4..6f79afa0d 100644
+--- a/include/linux/blk_types.h
++++ b/include/linux/blk_types.h
+@@ -329,6 +329,7 @@ enum {
+ 	BIO_EMULATES_ZONE_APPEND, /* bio emulates a zone append operation */
+ 	BIO_COMPLETE_IN_TASK, /* complete bi_end_io() in task context */
+ 	BIO_ERROR_INJECTED, /* error injection rules already applied */
++	BIO_SKIP_DEFAULT_KEY, /* dm "default-key" must not encrypt this again */
+ 	BIO_FLAG_LAST
+ };
+ 

@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v19-mainline`, `yunluo-7.4-v19-local` and `yunluo-7.4-v19` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v20-mainline`, `yunluo-7.4-v20-local` and `yunluo-7.4-v20` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -924,11 +924,11 @@ Not for mainline.
 
 ## Series android
 
-Not for mainline. 0001 to 0003 come from the Android common kernel.
+Not for mainline. 0001 to 0003 come from the Android common kernel. 0004 gives `/data` the format that dm-default-key of the Android common kernel has, its marks for the block layer, fscrypt and f2fs follow the ones there.
 
 | Patch | Subject | Author |
 |---|---|---|
 | 0001 | ANDROID: usb: gadget: configfs: Add Uevent to notify userspace | Lee Jones |
 | 0002 | ANDROID: mm/memfd-ashmem-shim: Introduce shim layer | Isaac J. Manjarres |
 | 0003 | ANDROID: mm: shmem: Use memfd-ashmem-shim ioctl handler | Isaac J. Manjarres |
-| 0004 | ANDROID: dm-inlinecrypt: Also register the target as default-key | damnms |
+| 0004 | ANDROID: dm-inlinecrypt: Add Android's target default-key | damnms |
