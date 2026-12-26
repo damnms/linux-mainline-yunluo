@@ -150,6 +150,29 @@ The accelerometer can count steps by itself, also while the CPU sleeps. It does 
 | First step | ask Bosch which model has the ID `0x10` and for its configuration file under the license of the BMA456, best for linux-firmware |
 | Other ways | an open program for the [SCP](#scp-sensor-hub). Counting on the CPU works without the file, but keeps the tablet awake |
 
+### What the compiler reports
+
+Read from the logs of full builds and from an extra build with `W=1` (Clang, hardened kernel).
+
+| Part | Result |
+|---|---|
+| Our kernel patches | no compiler warning with `W=1` in the 109 C files the series touches. `kernel-doc` reports badly formatted comments in `net/netfilter/xt_quota2.c`, which comes from the Android common kernel |
+| TEE driver `treiber/isee` | no warning with `W=1` |
+| MediaTek's radio driver, built with `treiber/holen.sh` and `treiber/bauen.sh`, not the default | about 1200 with `W=1` and without the switches in its makefile that hide some. Nearly all are missing prototypes, unused variables and its own version of `offsetof` |
+| Android | hundreds, in unchanged code of AOSP and LineageOS: links in comments, deprecated functions, names in interfaces |
+
+Worth a change:
+
+| Place | What is wrong | Effect | Work |
+|---|---|---|---|
+| `connsys/.../wlan_service/agent/agent.c:5808` and `5902` | `kstrtol` writes 8 bytes into a variable of 4 | with the largest number of values, 4 bytes behind the array on the stack are overwritten. Only the factory test commands for bandwidth and channel get there | small: `kstrtou32` |
+| `connsys/.../common/wlan_lib.c:13411` and `13430` | the result of the conversion is ignored, and the index into the structure has no limit | none, nobody calls `wlanGetTRXInfo` | remove the function |
+| `connsys/.../gl_wext_priv.c`, 28 places | functions are cast to another type. The hardened kernel stops at a call through the wrong type (CFI) | the code casts them back before the call, so none is expected | medium: one type for the whole table |
+| `connsys/.../common_main/linux/stp_sdio.c:3582` | flushes the work queue of the whole system | none, the radio is not connected with SDIO | leave out the file |
+| `device.mk`, `TARGET_INITIAL_BRINGUP` | the build asks to remove it | set on purpose, only in the development version | none |
+
+The missing `break` in other places of the radio driver is intended: the cases add up, for example when a failed start is undone step by step.
+
 ## Closed parts
 
 | Part | Runs on | Signed | Effort | Benefit |

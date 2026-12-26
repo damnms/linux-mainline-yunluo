@@ -2,7 +2,7 @@
 
 This describes the kernel alone, the rescue system and Android for the Xiaomi Redmi Pad (`yunluo`). **Flashing is at your own risk.** Read [Save first](#save-first) and [Way back](#way-back) before the first write. **You can lose all data and, with a wrong write, the tablet.** Write only to slot B, slot A is the way back.
 
-Only the maintainer has built this so far, on one PC and for one tablet. On 25 December 2026 the commands of [Kernel only](#kernel-only) and [Rescue system](#rescue-system) and 14 of the 23 QEMU tests ran from a copy of this repository, without access to the maintainer's other files except BusyBox and the files from the tablet. Of the other nine, five need an Android build or files from the tablet, and four are newer (`hotspot`, `kopfhoerer`, `reset`, `tippen`). Android was only built in the maintainer's own folder.
+Only the maintainer has built this so far, on one PC and for one tablet. On 25 December 2026 the commands of [Kernel only](#kernel-only) and [Rescue system](#rescue-system) and 14 of the 24 QEMU tests ran from a copy of this repository, without access to the maintainer's other files except BusyBox and the files from the tablet. Of the other ten, five need an Android build or files from the tablet, and five are newer (`hotspot`, `kopfhoerer`, `modell`, `reset`, `tippen`). Android was only built in the maintainer's own folder.
 
 ## What you need
 
@@ -273,6 +273,22 @@ Before the first write the ZIP checks that the panel is one of the three known o
 
 Back to the old system, with the data: `fastboot set_active a`, `fastboot reboot`. Tested in both directions on one tablet with a PIN, files, a photo and a key in the TEE.
 
+### Updates
+
+`android/ota/bauen.sh` builds a package for the Updater app. It holds a whole system with its boot image and goes to the slot that does not run. The boot image is the one of the install ZIP, it fits both slots.
+
+```
+LINEAGE=SOURCE_TREE android/bauen.sh superimage ramdisk delta_generator signapk aprotoc
+LINEAGE=SOURCE_TREE SCHLUESSEL=KEY android/ota/bauen.sh PACKAGE IMAGES/boot_b.img update.zip https://example.org/update.zip
+```
+
+- `KEY` has to be the key of the running system, and the build has to be newer.
+- With an address the script also writes `update.zip.json`, the entry for the update list. The app reads the list from `lineage.updater.uri` in `android/geraet/system_ext.prop`: put your own address there, or pick the file in the app.
+
+**The first update after the install ZIP overwrites the original system on slot A, and with it the only recovery.** The app says so before it starts. From then on the previous build of this system is in the other slot.
+
+If the new system does not start, the tablet goes back by itself: after three failed starts, or three times 10 minutes without a finished start, the first stage selects the previous slot. `/data` then has the state from before the update.
+
 ### Scripts
 
 **This deletes the data of the system on slot A.** Its system partitions stay. The installation writes `boot_b`, `misc`, `metadata`, `userdata` and slot B in `super`.
@@ -329,7 +345,7 @@ The first installation on the maintainer's tablet copied `/data` from a microSD 
 
 ## Start of a kernel from slot B
 
-Slot A keeps the original system. Write only to slot B.
+Slot A keeps the original system until the first [update](#updates). Write only to slot B.
 
 ```
 adb reboot bootloader
@@ -339,9 +355,9 @@ fastboot set_active b
 fastboot reboot
 ```
 
-- The bootloader gives a slot seven starts that nobody marks as good, then it changes to the other one. `fastboot set_active b` starts the count again. Android from the internal storage marks its slot itself.
+- The bootloader gives a slot seven starts that nobody marks as good, then it changes to the other one. `fastboot set_active b` starts the count again. Android from the internal storage marks its slot when its first start is finished.
 - The kernel arms the watchdog of the SoC with 31 s when it takes its own devicetree. User space has to open `/dev/watchdog0` within 90 s and keep it fed, or the tablet restarts. BusyBox does that with `watchdog -T 30 -t 10 /dev/watchdog0`.
-- After three failed starts of Android, or 15 minutes without a finished start, the tablet goes to the bootloader.
+- After three failed starts of Android, or 15 minutes without a finished start, the tablet goes to the bootloader. If the slot has never finished a start and the other one has, the tablet changes to the other slot instead, see [Updates](#updates).
 
 ## Way back
 
@@ -350,7 +366,8 @@ Hold volume down and power until fastboot appears.
 | Situation | Step |
 |---|---|
 | Only `boot_b` was flashed | `fastboot flash boot_b boot_b-original.img`, `fastboot set_active a`, `fastboot reboot` |
-| Android was installed with the ZIP | `fastboot set_active a`, `fastboot reboot`. The data stays |
+| Android was installed with the ZIP, no update since then | `fastboot set_active a`, `fastboot reboot`. The data stays |
+| An update was installed | `fastboot set_active` with the other slot starts the previous build. The original system is gone and has to be installed again, that was not tested |
 | Android was installed with the scripts | as in the first row. The original system then finds data it cannot read and has to be reset to factory settings |
 | Android does not start | flash the rescue system, or `android-6-intern-permissiv`, to `boot_b` |
 | The slot changed by itself | `fastboot set_active b` |
@@ -364,7 +381,7 @@ The internal storage (UFS) also holds the preloader and the calibration data. A 
 - In the rescue system the UFS driver is a module. Nothing touches the storage as long as it is not loaded, and the command line in the devicetree has `scsi_mod.scan=manual`.
 - `ufshcd_core.bringup_ro=1` refuses all commands that change data.
 - `ufshcd_core.write_lun=2` allows them for LUN 2 only, which holds the Android partitions. The LUNs with the preloader stay closed.
-- `android/vorstufe/intern` locks the partitions of the device. Only `misc`, `metadata`, `super`, `userdata` and `boot_b` stay writable.
+- `android/vorstufe/intern` locks the partitions of the device. Only `misc`, `metadata`, `super` and `userdata` stay writable. For an update Android's `update_engine` opens the boot image of the slot it writes; SELinux allows that to nobody else.
 - The install ZIP runs in the recovery of LineageOS, without these locks.
 
 **The two parameters are off by default.** If you load the driver without the scripts, set one of them and check it in `/sys/module/ufshcd_core/parameters/` before any disk is added.
@@ -395,7 +412,7 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
-- There is no recovery on slot B, the one of slot A stays. "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
+- This system has no recovery. The one of slot A stays until the first [update](#updates). "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
 - When the display turns on, the IOMMU seldom reports one read fault. The picture is right.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.
 - In very low light the cameras are dark, the front one more than the rear.

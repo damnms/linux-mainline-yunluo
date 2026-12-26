@@ -17,7 +17,7 @@ This repository is for three groups:
 - The bootloader has to be unlocked. That deletes all data.
 - The tablet comes with 4 or 6 GB of memory and with one of three panels. The kernel supports all of them, but only 4 GB and the panel of the vendor `0x36` were tested on a tablet. If yours is another one, the screen may stay black: the way back works without a picture.
 - Make your own backup of the partitions named in [BUILDING.md](BUILDING.md#save-first) before the first write, and keep it on another computer. The calibration partitions exist only once, nobody can replace them.
-- Write only to slot B. Slot A keeps the original system, it is the way back.
+- Write only to slot B. Slot A keeps the original system, it is the way back. The first [update](BUILDING.md#updates) with the Updater app overwrites it.
 - Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) for LineageOS 24 keeps it, the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
 - **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system on slot A. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
@@ -86,6 +86,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
+| Updates | with the Updater app to the other slot, back by itself if the new system does not start |
 | Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound |
 | Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service |
 | USB | adb, MTP; standby with USB |
@@ -95,7 +96,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the development version with the open radio drivers, the key store in the TEE and tap to wake switched on, on 25 December 2026, with the kernel `yunluo-7.4-v18`. The test took under three hours and had no crash. After it only the brightness and the dimming changed (`yunluo-7.4-v19`), they were tested alone, see the last rows. `yunluo-7.4-v20` changed the encryption of files and was tested with the change from LineageOS 24 and back and with a short load on the storage:
+**Which state was tested:** the development version with the open radio drivers, the key store in the TEE and tap to wake switched on, on 25 December 2026, with the kernel `yunluo-7.4-v18`. The test took under three hours and had no crash. After it only the brightness and the dimming changed (`yunluo-7.4-v19`), they were tested alone, see the last rows. `yunluo-7.4-v20` changed the encryption of files and was tested with the change from LineageOS 24 and back and with a short load on the storage. `yunluo-7.4-v25` has corrections from a review of all patches. On the tablet it passed a short test: updates, picture, 15 times display off and on, photo and video with both cameras, the three decoders, a WiFi scan and 11 minutes of sleep; the long test was not repeated:
 
 | Test | Result |
 |---|---|
@@ -107,6 +108,9 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | 100 keys in the TEE, right and wrong PIN | as expected; of the RPMB only a block that is allowed has changed, read again with `yunluo-7.4-v19` |
 | Three failed starts | the fourth stops in the bootloader. The rescue system reads the storage, and the tablet goes back to Android with its data |
 | Change from LineageOS 24 and back, `yunluo-7.4-v20` | data, PIN and a key in the TEE stayed in both directions, also with the install ZIP on the way to mainline |
+| Update with the Updater app, `yunluo-7.4-v24` and `v25` | written in 80 s, Android up 33 s after the restart, in both directions between the slots; data and PIN stayed. An update stopped halfway left the running system alone |
+| Update that cannot start | back on the previous system by itself after 2 minutes, with data and PIN |
+| Update that hangs during the start | back after three times 10 minutes, with data and PIN |
 | Four writers on the storage for 35 s, `yunluo-7.4-v20` | no wrong file, 203 MB/s written and 413 MB/s read afterwards |
 | Video at full brightness on battery, 15 minutes | 4.2 W for the whole tablet, case 32 °C, no dimming. The home screen takes 1.0 W at the lowest brightness and 3.3 W at the highest |
 
@@ -114,7 +118,7 @@ Some results under "Works" come from earlier versions; the [patch list](patches-
 
 ### Messages that stay in the kernel log
 
-Photo, video, playback, browser and settings bring no warning. The start brings these, all of them harmless:
+Photo, video, playback, browser and settings bring no warning. The start brings these, standby the last one, all of them harmless:
 
 | Message | Cause |
 |---|---|
@@ -126,6 +130,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | `broken local ext features page 2` | firmware of the Bluetooth chip |
 | `SYS_ID_AA64PFR1_EL1[11:8]: forced to 0` | the bootloader passes `arm64.nomte`, which switches off memory tagging |
 | `usb_phy_generic: dummy supplies not allowed` | the PHY has no supply of its own |
+| `tz_vfs_read ... wait_for_completion was interrupt` | with the TEE only, once for each standby: the service of the TEE waits for work, standby interrupts the waiting |
 
 **Two sets of radio drivers:** the system contains the open drivers (`mt7615e`, `btmtkuart`) and MediaTek's. The boot image picks one of them, the open ones are the default. Both follow the country that Android sets. See [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth).
 
@@ -138,14 +143,14 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | Fixes and small changes, useful without the MT6789 | `0001`–`0048` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
 | Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0049`–`0094` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
 | USB: PHY, host mode, sleep | `0095`–`0106` | host mode ran only with simulated chips |
-| Display and touch | `0107`–`0132` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0133`–`0138` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0139`–`0164` | one driver or property each |
-| Deep sleep of the SoC | `0165`, `0166` | needs the idle states `0186`–`0188` |
-| WiFi and Bluetooth | `0167`–`0183` | start of the radio `0167`–`0172`, Bluetooth `0173`, `0174`, WiFi `0175`–`0183`. Each works only with those before it |
-| Devicetree | `0184`–`0189` | needs all bindings before it |
-| Headphones at USB-C | `0190`–`0199` | not tested with an adapter; `0190` to `0193`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0200`, `0201` | one ID for an existing driver, and its node |
+| Display and touch | `0107`–`0131` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0132`–`0137` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0138`–`0163` | one driver or property each |
+| Deep sleep of the SoC | `0164`, `0165` | needs the idle states `0185`–`0187` |
+| WiFi and Bluetooth | `0166`–`0182` | start of the radio `0166`–`0171`, Bluetooth `0172`, `0173`, WiFi `0174`–`0182`. Each works only with those before it |
+| Devicetree | `0183`–`0188` | needs all bindings before it |
+| Headphones at USB-C | `0189`–`0198` | not tested with an adapter; `0189` to `0192`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0199`, `0200` | one ID for an existing driver, and its node |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
@@ -175,7 +180,7 @@ The project was written in German: names of scripts and options, their messages 
 - **sysretq0** did the MT6789 groundwork for the Advan X1, a tablet with the same SoC: clocks, power domains, pin control, display and more. These patches come from <https://github.com/sysretq0/advan-x1-mainline> and keep author and `Signed-off-by`. MediaTek's WiFi and Bluetooth driver is taken from there, too, and the Android device tree started from sysretq0's `android_device_advan_x1`.
 - **MediaTek, Xiaomi, MICROTRUST and Linaro** wrote the GPL drivers that parts are based on. The patches and files name their sources.
 - **LineageOS** and **raspberry-vanilla** maintain the mainline device tree, ffmpeg, libcamera and Codec2 projects the Android part uses. The H.264, HEVC and VP9 support in ffmpeg follows the V4L2 request work of **Kwiboo**.
-- **Google:** three patches of the Android common kernel.
+- **Google:** five patches of the Android common kernel.
 - **damnms** did the rest, on the own tablet, **mostly with Claude Code** (Anthropic): it wrote most of the code, the patch descriptions and this documentation. The patches say so. No kernel developer has reviewed this code. Treat it accordingly.
 
 Not affiliated with Xiaomi, MediaTek, Google or LineageOS.
