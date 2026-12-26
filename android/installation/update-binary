@@ -20,10 +20,14 @@ case $(getprop ro.boot.slot_suffix) in
 _a) ;;
 *) ende "the running system is in slot B, and this version can only go there" "Install $ALT once more, start it, then try again. It then runs from slot A." ;;
 esac
-# The bootloader names the panel, and only the driver that fits it is bound. Both have to agree
-set -- "$S/bus/mipi-dsi/drivers/$PANEL,lcm/"*.dsi.*
-[ -e "$1" ] && tr ' \0' '\n\n' <$P/device-tree/chosen/bootargs | grep -q "^mediatek_drm.panel_opt=0xc0,$PANEL_ID," ||
-	ende "this tablet has another display panel" "The mainline driver knows only $PANEL. The screen would stay black."
+# The tablet comes with one of three panels. The bootloader names it in the way the mainline kernel looks for, and only
+# the driver that fits it is bound. Both have to agree
+panel=; for x in $PANELS; do
+	n=${x%:*}; set -- "$S/bus/mipi-dsi/drivers/${n}_cphy_vdo,lcm/"*.dsi.*; [ -e "$1" ] || continue
+	tr ' \0' '\n\n' <$P/device-tree/chosen/bootargs >args; k=panel-$(echo $n | tr _ -)-cphy-vdo.
+	grep -qF "$k" args && grep -q "^mediatek_drm.panel_opt=0xc0,${x#*:}," args && panel=$n
+done
+[ -n "$panel" ] || ende "this tablet has a display panel that is not known" "The screen would stay black. Please report it in the thread, with the output of:" "ls /sys/bus/mipi-dsi/drivers/*/*.dsi.*"
 [ "$(cat $S/class/power_supply/battery/capacity)" -ge 30 ] || ende "the battery is below 30 %" "Charge the tablet first."
 for n in boot super misc metadata; do [ -e $B/$n ] || [ -e $B/${n}_b ] || ende "partition $n is missing"; done
 [ "$(./helfer startet $B/misc | cut -d' ' -f1)" = a ] || ende "an update for slot B is waiting" "Start LineageOS once, then try again."
@@ -35,7 +39,8 @@ while read -r n g h; do
 done <firmware
 [ "$(sha256sum <$B/preloader_raw_a)" = "$(sha256sum <$B/preloader_raw_b)" ] || ende "the two slots have different bootloaders" "Install $ALT twice, starting it after each time."
 ./helfer lage $B/super $GROESSEN >lage 2>fehler || ende "$(cat fehler)"
-grep -q "^MemTotal: *3[0-9]\{6\} " $P/meminfo || sag "Note: only the version with 4 GB of memory was tested."
+gb=$(($(sed -n 's/^MemTotal: *\([0-9]*\) .*/\1/p' $P/meminfo) / 1048576 + 1)); sag "Panel $panel, $gb GB of memory"
+[ $gb -le 4 ] && [ "$panel" = l83_36_02_0a ] || sag "Nobody has tested this model yet. Please report whether it works."
 weiter 0.05
 
 stand="The old system is untouched and will start again."

@@ -16,12 +16,13 @@ for n in lk tee gz scp sspm spmfw mcupm dpm pi_img dtbo; do echo "$n $(stat -c %
 cat >"$t/z/yunluo/stand" <<S
 STAND="${STAND:?STAND fehlt}"
 ALT="${ALT:?ALT fehlt}"
-PANEL=l83_36_02_0a_cphy_vdo
-PANEL_ID=0x36
+PANELS="l83_36_02_0a:0x36 l83_44_02_0b:0x44 l83_44_02_0c:0x44"
 GROESSEN="${g# }"
 BOOT=$(stat -L -c %s "$b")
 KOPIEN="vendor_boot vbmeta vbmeta_system vbmeta_vendor"
 S
+# signapk aus dem Bau von android/bauen.sh, sonst aus dem des normalen ROM
+h=$L/out-mainline/host/linux-x86; [ -e "$h/framework/signapk.jar" ] || h=$L/out/host/linux-x86
 rm -f "$t/roh.zip" "$z"; (cd "$t/z" && find . -type f | sed 's,^\./,,' | sort | zip -q -X -1 "$t/roh.zip" -@)
-java -Xmx4096m -Djava.library.path="$L/out/host/linux-x86/lib64" -jar "$L/out/host/linux-x86/framework/signapk.jar" -w "$k.x509.pem" "$k.pk8" "$t/roh.zip" "$z"
+java -Xmx4096m -Djava.library.path="$h/lib64" -jar "$h/framework/signapk.jar" -w "$k.x509.pem" "$k.pk8" "$t/roh.zip" "$z"
 unzip -tq "$z"; (cd "${z%/*}" && sha256sum "${z##*/}" >"${z##*/}.sha256sum"); ls -la "$z"
