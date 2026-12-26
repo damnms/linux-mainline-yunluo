@@ -1,0 +1,67 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# update-binary FASSUNG FD ZIP: installs the mainline system next to a running LineageOS 24, from its recovery.
+# Slot A and the data stay as they are. Everything is checked before the first write, and slot B is chosen last:
+# after an error or a power failure the tablet starts the old system.
+OUT=/proc/self/fd/$2; ZIP=$3; T=/tmp/yunluo; B=${YUNLUO_BLOCK:-/dev/block/by-name}; S=${YUNLUO_SYS:-/sys}; P=${YUNLUO_PROC:-/proc}
+sag() { echo "ui_print $*" >"$OUT"; echo ui_print >"$OUT"; }
+weiter() { echo "set_progress $1" >"$OUT"; }
+ende() { sag " "; sag "STOPPED: $1"; shift; for z; do sag "$z"; done; sag "$stand"; rm -rf $T; exit 1; }
+stand="Nothing was changed."
+summe() { head -c "$2" "$1" | sha256sum | cut -d' ' -f1; }
+rm -rf $T; mkdir -p $T; cd $T || exit 1
+unzip -o -q "$ZIP" 'yunluo/*' -d $T || ende "the ZIP cannot be read"
+cd yunluo; chmod 755 helfer; . ./stand
+
+sag "Redmi Pad, mainline Linux: $STAND"; sag "TEST VERSION"; sag " "; echo "progress 1.0 0" >"$OUT"
+sag "Checking the tablet ..."
+[ "$(getprop ro.product.device)" = yunluo ] || ende "this is not a Redmi Pad (yunluo)"
+case $(getprop ro.boot.slot_suffix) in
+_a) ;;
+*) ende "the running system is in slot B, and this version can only go there" "Install $ALT once more, start it, then try again. It then runs from slot A." ;;
+esac
+# The bootloader names the panel, and only the driver that fits it is bound. Both have to agree
+set -- "$S/bus/mipi-dsi/drivers/$PANEL,lcm/"*.dsi.*
+[ -e "$1" ] && tr ' \0' '\n\n' <$P/device-tree/chosen/bootargs | grep -q "^mediatek_drm.panel_opt=0xc0,$PANEL_ID," ||
+	ende "this tablet has another display panel" "The mainline driver knows only $PANEL. The screen would stay black."
+[ "$(cat $S/class/power_supply/battery/capacity)" -ge 30 ] || ende "the battery is below 30 %" "Charge the tablet first."
+for n in boot super misc metadata; do [ -e $B/$n ] || [ -e $B/${n}_b ] || ende "partition $n is missing"; done
+[ "$(./helfer startet $B/misc | cut -d' ' -f1)" = a ] || ende "an update for slot B is waiting" "Start LineageOS once, then try again."
+mkdir -p m; mount -t ext4 -o ro,noload $B/metadata m || ende "metadata cannot be read"
+offen=$(ls m/ota/snapshots 2>/dev/null | wc -l); umount m
+[ "$offen" = 0 ] || ende "the last update of LineageOS is not finished" "Start LineageOS, wait ten minutes, then try again."
+while read -r n g h; do
+	[ "$(summe $B/${n}_a $g)" = $h ] || ende "the firmware ($n) is not the one of $ALT" "Install $ALT first, start it, then try again."
+done <firmware
+[ "$(sha256sum <$B/preloader_raw_a)" = "$(sha256sum <$B/preloader_raw_b)" ] || ende "the two slots have different bootloaders" "Install $ALT twice, starting it after each time."
+./helfer lage $B/super $GROESSEN >lage 2>fehler || ende "$(cat fehler)"
+grep -q "^MemTotal: *3[0-9]\{6\} " $P/meminfo || sag "Note: only the version with 4 GB of memory was tested."
+weiter 0.05
+
+stand="The old system is untouched and will start again."
+i=0; n=$(wc -l <lage); while read -r p mib bytes; do
+	i=$((i + 1)); sag "Writing $p ($i of $n) ..."
+	unzip -p "$ZIP" $p.img | ./helfer schreibe $B/super $mib 2>fehler || ende "$(cat fehler)"
+	h=$(dd if=$B/super bs=1048576 skip=$mib 2>/dev/null | head -c $bytes | sha256sum | cut -d' ' -f1)
+	[ "$h" = "$(sed -n "s/^$p //p" summen)" ] || ende "$p was not written correctly"
+	weiter 0.$((5 + i * 20))
+done <lage
+sag "Writing the boot image ..."
+# The bootloader needs its own parts in slot B. Take the ones that slot A runs with
+{ cut -d' ' -f1 firmware; echo "$KOPIEN" | tr ' ' '\n'; } >teile
+while read -r n; do
+	[ -e $B/${n}_a ] || ende "partition ${n}_a is missing"
+	g=$(sed -n "s/^$n \([0-9]*\) .*/\1/p" firmware); [ -n "$g" ] || g=$(blockdev --getsize64 $B/${n}_a)
+	h=$(summe $B/${n}_a $g); [ "$(summe $B/${n}_b $g)" != "$h" ] || continue
+	head -c $g $B/${n}_a | ./helfer schreibe $B/${n}_b 0 2>fehler || ende "$(cat fehler)"
+	[ "$(summe $B/${n}_b $g)" = "$h" ] || ende "$n was not written correctly"
+done <teile
+unzip -p "$ZIP" boot.img | ./helfer schreibe $B/boot_b 0 2>fehler || ende "$(cat fehler)"
+[ "$(summe $B/boot_b $BOOT)" = "$(sed -n 's/^boot //p' summen)" ] || ende "the boot image was not written correctly"
+./helfer tabelle $B/super $GROESSEN >lage2 2>fehler && cmp -s lage lage2 || ende "$(cat fehler)"
+./helfer slot $B/misc b 2>fehler || ende "$(cat fehler)"; sync
+weiter 1.0
+sag " "; sag "Done. Your data stays, use the PIN you know."
+sag "The first start takes about a minute."; sag " "
+sag "Back to the old system, with your data:"; sag "  start the bootloader (power + volume down)"; sag "  fastboot set_active a"; sag "  fastboot reboot"
+cd /; rm -rf $T; exit 0
