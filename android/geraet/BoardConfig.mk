@@ -31,7 +31,8 @@ BOARD_FLASH_BLOCK_SIZE := 262144
 BOARD_USES_METADATA_PARTITION := true
 BOARD_SUPER_PARTITION_SIZE := 8589934592
 BOARD_SUPER_PARTITION_GROUPS := main
-BOARD_MAIN_SIZE := 8585740288
+# Beide Slots teilen sich super, ein Update braucht Platz fuer zwei ganze Systeme: die Haelfte ohne 4 MiB
+BOARD_MAIN_SIZE := 4290772992
 BOARD_MAIN_PARTITION_LIST := system system_ext product vendor
 BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
 BOARD_SYSTEM_EXTIMAGE_FILE_SYSTEM_TYPE := ext4
@@ -45,6 +46,7 @@ TARGET_USERIMAGES_USE_F2FS := true
 
 TARGET_SCREEN_DENSITY := 280
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/vendor.prop
+TARGET_SYSTEM_EXT_PROP += $(DEVICE_PATH)/system_ext.prop
 
 BOARD_MESA3D_GALLIUM_DRIVERS := panfrost
 $(call soong_config_set,minigbm_upstream,platform,generic)

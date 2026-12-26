@@ -44,6 +44,11 @@ SPDX-FileCopyrightText = "2026 damnms"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
+path = "android/geraet/system_ext.prop"
+SPDX-FileCopyrightText = "2026 damnms"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
 path = ["android/geraet/media_codecs_c2.xml", "android/geraet/overlay/WifiResOverlay/**"]
 SPDX-FileCopyrightText = "See the head of the file"
 SPDX-License-Identifier = "Apache-2.0"

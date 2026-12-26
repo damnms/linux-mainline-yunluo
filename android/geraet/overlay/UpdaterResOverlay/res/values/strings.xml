@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="menu_changelog_url" translatable="false">https://github.com/damnms/android_releases_yunluo/releases</string>
+    <!-- An update writes the slot that does not run. After the install ZIP the normal LineageOS is there -->
+    <string name="apply_update_dialog_message_ab">You are about to install %1$s.\n\nWarning: The update overwrites the system on the other slot. If your normal LineageOS (without mainline Linux) is still there, it will be deleted, and fastboot can no longer switch back to it.\n\nYour apps and data stay. If the new system does not start, the tablet returns to this one by itself.\n\nIf you press %2$s, the installation begins in the background. Once completed, you will be prompted to reboot.</string>
+</resources>

@@ -21,7 +21,11 @@ nein "Kernel laedt keine Testhilfen" grep -qE '^yunluo_wecker ' /proc/modules
 for p in v4l2-ctl media-ctl h264_request_test; do nein "kein $p" which $p; done
 echo "== Eigenschaften"
 n=$(getprop ro.serialno); ja "Seriennummer vom Bootloader" [ ${#n} -ge 8 -a "$n" != yunluo-mainline ]
-soll "Start fertig, Slot" "$(getprop sys.boot_completed)$(getprop ro.boot.slot_suffix)" 1_b
+soll "Start fertig" "$(getprop sys.boot_completed)" 1
+case $(getprop ro.boot.slot_suffix) in _[ab]) echo "gut    Slot vom Bootloader: $(getprop ro.boot.slot_suffix)" ;; *) echo "FEHLER Slot unbekannt"; s=1 ;; esac
+# Den Zustand von Diensten des Herstellers sieht die Shell der Alltagsversion nicht, den laufenden Dienst schon
+soll "Dienst fuer Updates" "$(getprop init.svc.update_engine)" running
+ja "Dienst fuer den Slot" sh -c 'service check android.hardware.boot.IBootControl/default | grep -q ": found"'
 soll "Daten verschluesselt" "$(getprop ro.crypto.state) $(getprop ro.crypto.type)" "encrypted file"
 soll "Metadaten verschluesselt (/data auf dem Device Mapper)" "$(grep -qE '^/dev/block/(dm-[0-9]+|mapper/userdata) /data f2fs ' /proc/self/mounts && echo ja)" ja
 soll "Fehlstartzaehler zurueckgesetzt (yunluo-slotgut lief)" "$(getprop init.svc.yunluo-slotgut)" stopped

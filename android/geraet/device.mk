@@ -49,6 +49,12 @@ ifeq ($(YUNLUO_THERMAL),true)
 include $(DEVICE_PATH)/thermal/thermal.mk
 endif
 
+# Updates ueber Androids update_engine: Sie schreibt immer den Slot, der nicht laeuft. Beide Systeme passen ganz in super, deshalb
+# ohne Snapshots (Virtual A/B). Das Paket baut android/ota/bauen.sh, das Startbild kommt dort dazu
+AB_OTA_UPDATER := true
+AB_OTA_PARTITIONS := system system_ext product vendor
+TARGET_BOOT_HAL := default
+
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 TARGET_FOLLOWS_LATEST_SHIPPING_API_LEVEL := true
 TARGET_FOLLOWS_LATEST_VINTF_TARGET_LEVEL := true
@@ -73,6 +79,7 @@ TARGET_SCREEN_HEIGHT := 2000
 
 PRODUCT_PACKAGES += \
     TetheringResOverlayYunluoMainline \
+    UpdaterResOverlayYunluoMainline \
     WifiResOverlayYunluoMainline \
     fstab.yunluo \
     fstab.yunluo.ramdisk \

@@ -1,0 +1,2 @@
+# Eigene Liste der Updates, getrennt vom normalen LineageOS fuer dieses Tablet
+lineage.updater.uri=https://raw.githubusercontent.com/damnms/android_releases_yunluo/main/yunluo-mainline.json

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="apply_update_dialog_message_ab">%1$s wird installiert.\n\nAchtung: Das Update überschreibt das System auf dem anderen Slot. Liegt dort noch das normale LineageOS (ohne Mainline-Linux), wird es gelöscht, und fastboot kann nicht mehr dorthin zurückwechseln.\n\nApps und Daten bleiben erhalten. Startet das neue System nicht, kehrt das Tablet von selbst zu diesem zurück.\n\nMit %2$s beginnt die Installation im Hintergrund. Danach wirst du zum Neustart aufgefordert.</string>
+</resources>
