@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:31 +0100
+Subject: [PATCH 020/200] usb: musb: Tell the gadget driver about the
+ disconnect on suspend
+
+The system suspend switches the pullup off, so the host sees a disconnect.
+The gadget driver does not hear of it and keeps its endpoints and requests
+until the bus reset after the resume.
+
+Call musb_g_disconnect() when a gadget was connected.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781) with adb and MTP over many suspend cycles.
+
+Fixes: 550a7375fe72 ("USB: Add MUSB and TUSB support")
+---
+ drivers/usb/musb/musb_core.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/usb/musb/musb_core.c b/drivers/usb/musb/musb_core.c
+index eb29ae476..bbc8db541 100644
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -2834,6 +2834,14 @@ static int musb_suspend(struct device *dev)
+ 
+ 	spin_lock_irqsave(&musb->lock, flags);
+ 
++	/*
++	 * The host sees a disconnect below. Tell the gadget driver now, or it
++	 * keeps its endpoints and requests until the reset after resume.
++	 */
++	if (is_peripheral_active(musb) && musb->gadget_driver &&
++	    musb->g.speed != USB_SPEED_UNKNOWN)
++		musb_g_disconnect(musb);
++
+ 	musb_save_context(musb);
+ 
+ 	if (is_peripheral_active(musb)) {

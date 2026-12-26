@@ -1,0 +1,391 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:16:26 +0100
+Subject: [PATCH 03/21] arm64: Take memory and panel over from the bootloader's
+ tree
+
+Not for mainline: the Xiaomi Redmi Pad comes with 4 or 6 GB of memory and
+with one of three panels, and only the bootloader knows which ones. The
+embedded tree describes one of these tablets.
+
+Take the size of the memory and all areas the bootloader has reserved from
+its tree. The areas at the end of the memory move with its size. The ones
+the embedded tree uses itself keep their nodes and get the new address:
+the framebuffer with its mapping in the IOMMU, the memory of the CONNSYS,
+the buffer of the WiFi and the log of the last kernel.
+
+The command line of the bootloader has the name of the panel. Choose the
+compatible of the panel, the voltage of its bias and the firmware of the
+touchscreen from it. An unknown name leaves the tree as it is, then the
+panel driver compares the vendor before it touches the panel.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
+the tree of a tablet with 4 GB and panel 0x36, and with the same tree
+changed to 6 GB, to moved areas and to the other panels.
+---
+ arch/arm64/Kconfig                    |   9 +
+ arch/arm64/include/asm/setup.h        |   4 +-
+ arch/arm64/kernel/embedded_dtb.c      | 274 +++++++++++++++++++++++++-
+ arch/arm64/kernel/embedded_dtb_data.S |   2 +-
+ 4 files changed, 283 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index 88157b9af..0609525ae 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2630,6 +2630,15 @@ config ARM64_EMBEDDED_DTB_SERIAL
+ 	  tree of the bootloader into the embedded one. Android's init reads
+ 	  it there. The kernel does not log the number.
+ 
++config ARM64_EMBEDDED_DTB_BOARD
++	bool "Take memory and panel over from the bootloader's tree"
++	depends on ARM64_EMBEDDED_DTB
++	help
++	  The Xiaomi Redmi Pad comes with 4 or 6 GB of memory and with one of
++	  three panels. Only the bootloader knows which ones. Take the size of
++	  the memory and the areas it has reserved from its tree, and choose
++	  the panel it names in its command line.
++
+ config EFI_STUB
+ 	bool
+ 
+diff --git a/arch/arm64/include/asm/setup.h b/arch/arm64/include/asm/setup.h
+index 5bdffd3ac..ef0da189b 100644
+--- a/arch/arm64/include/asm/setup.h
++++ b/arch/arm64/include/asm/setup.h
+@@ -5,8 +5,8 @@
+ 
+ #include <uapi/asm/setup.h>
+ 
+-/* Room behind the embedded device tree for properties added at boot */
+-#define EMBEDDED_DTB_ROOM	512
++/* Room behind the embedded device tree for what is added at boot */
++#define EMBEDDED_DTB_ROOM	8192
+ 
+ #ifndef __ASSEMBLER__
+ 
+diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
+index 5f9ad61df..510a3f773 100644
+--- a/arch/arm64/kernel/embedded_dtb.c
++++ b/arch/arm64/kernel/embedded_dtb.c
+@@ -16,6 +16,7 @@
+ #include <linux/printk.h>
+ #include <linux/sizes.h>
+ #include <linux/string.h>
++#include <linux/unaligned.h>
+ 
+ #include <asm/early_ioremap.h>
+ #include <asm/sections.h>
+@@ -24,6 +25,9 @@
+ /* The root node's own properties sit at the start of the structure block. */
+ #define SCAN_SIZE	SZ_4K
+ 
++/* The boot-time ioremap area maps at most 256 KiB, the start may be unaligned. */
++#define BOOT_FDT_MAX	(SZ_256K - PAGE_SIZE)
++
+ static bool __init boot_fdt_matches(phys_addr_t fdt_phys)
+ {
+ 	static const char want[] __initconst = CONFIG_ARM64_EMBEDDED_DTB_MATCH;
+@@ -83,9 +87,6 @@ static inline void arm_mtk_wdt(void) { }
+ #ifdef CONFIG_ARM64_EMBEDDED_DTB_SERIAL
+ #define SERIAL_MAX	32
+ 
+-/* The boot-time ioremap area maps at most 256 KiB, the start may be unaligned. */
+-#define BOOT_FDT_MAX	(SZ_256K - PAGE_SIZE)
+-
+ static bool __init read_serial(phys_addr_t fdt_phys, char *serial)
+ {
+ 	const void *fdt;
+@@ -167,6 +168,272 @@ static void __init copy_serial(phys_addr_t fdt_phys)
+ static inline void copy_serial(phys_addr_t fdt_phys) { }
+ #endif
+ 
++#ifdef CONFIG_ARM64_EMBEDDED_DTB_BOARD
++/* Areas the embedded tree uses. The names in both trees, without a prefix. */
++static const struct {
++	const char *boot;
++	const char *ours;
++} used_areas[] = {
++	{ "framebuffer", "framebuffer" },
++	{ "consys_emi_reserved", "consys" },
++	{ "wifi-reserve-memory_dma", "wifi-dma" },
++	{ "pstore", "ramoops" },
++};
++
++static const struct {
++	const char *name;	/* driver of the vendor kernel */
++	const char *compatible;
++	const char *touch_firmware;
++	u32 bias_microvolt;
++} panels[] = {
++	{ "panel-l83-36-02-0a-cphy-vdo.", "xiaomi,yunluo-nt36523-36",
++	  "novatek_nt36523_L83_fw01.bin", 5600000 },
++	{ "panel-l83-44-02-0b-cphy-vdo.", "xiaomi,yunluo-nt36523-44b",
++	  "novatek_nt36523_L83_fw02.bin", 6000000 },
++	{ "panel-l83-44-02-0c-cphy-vdo.", "xiaomi,yunluo-nt36523-44c",
++	  "novatek_nt36523_L83_fw02.bin", 6000000 },
++};
++
++static const void __init *map_boot_fdt(phys_addr_t fdt_phys, u64 *size)
++{
++	const void *fdt;
++
++	fdt = early_memremap(fdt_phys, SCAN_SIZE);
++	if (!fdt)
++		return NULL;
++	*size = max((u64)fdt_off_dt_struct(fdt) + fdt_size_dt_struct(fdt),
++		    (u64)fdt_off_dt_strings(fdt) + fdt_size_dt_strings(fdt));
++	early_memunmap((void *)fdt, SCAN_SIZE);
++	if (*size > BOOT_FDT_MAX)
++		return NULL;
++
++	fdt = early_memremap(fdt_phys, *size);
++	if (fdt && fdt_check_header(fdt)) {
++		early_memunmap((void *)fdt, *size);
++		return NULL;
++	}
++	return fdt;
++}
++
++static int __init copy_memory(void *fdt, const void *boot)
++{
++	int from = fdt_path_offset(boot, "/memory");
++	int to = fdt_path_offset(fdt, "/memory");
++	const void *reg;
++	int len;
++
++	if (from < 0 || to < 0)
++		return from < 0 ? from : to;
++	reg = fdt_getprop(boot, from, "reg", &len);
++	if (!reg || len < 16 || len % 16)
++		return -FDT_ERR_BADVALUE;
++
++	return fdt_setprop(fdt, to, "reg", reg, len);
++}
++
++/* The display goes on showing the picture of the bootloader from there. */
++static int __init move_framebuffer(void *fdt, int area, u64 old, u64 new, u64 size)
++{
++	const fdt32_t *iommu;
++	const fdt64_t *reg;
++	fdt64_t val[2];
++	fdt32_t map[5];
++	int len, node, ret;
++
++	iommu = fdt_getprop(fdt, area, "iommu-addresses", &len);
++	if (iommu && len == sizeof(map)) {
++		map[0] = iommu[0];
++		map[1] = cpu_to_fdt32(upper_32_bits(new));
++		map[2] = cpu_to_fdt32(lower_32_bits(new));
++		map[3] = cpu_to_fdt32(upper_32_bits(size));
++		map[4] = cpu_to_fdt32(lower_32_bits(size));
++		ret = fdt_setprop_inplace(fdt, area, "iommu-addresses", map, len);
++		if (ret)
++			return ret;
++	}
++
++	node = fdt_node_offset_by_compatible(fdt, -1, "simple-framebuffer");
++	if (node < 0)
++		return node == -FDT_ERR_NOTFOUND ? 0 : node;
++	reg = fdt_getprop(fdt, node, "reg", &len);
++	if (!reg || len != sizeof(val))
++		return -FDT_ERR_BADVALUE;
++	val[0] = cpu_to_fdt64(get_unaligned_be64(&reg[0]) - old + new);
++	val[1] = reg[1];
++	return fdt_setprop_inplace(fdt, node, "reg", val, sizeof(val));
++}
++
++static int __init copy_area(void *fdt, int parent, const char *name,
++			    const void *reg)
++{
++	u64 addr = get_unaligned_be64(reg), size = get_unaligned_be64(reg + 8);
++	const void *old_reg;
++	char new_name[48];
++	u64 old;
++	int i, len, node, ret;
++
++	for (i = 0; i < ARRAY_SIZE(used_areas); i++) {
++		if (!strstr(name, used_areas[i].boot))
++			continue;
++		node = fdt_subnode_offset(fdt, parent, used_areas[i].ours);
++		if (node == -FDT_ERR_NOTFOUND)
++			break;
++		if (node < 0)
++			return node;
++		old_reg = fdt_getprop(fdt, node, "reg", &len);
++		if (!old_reg || len != 16)
++			return -FDT_ERR_BADVALUE;
++		old = get_unaligned_be64(old_reg);
++		ret = fdt_setprop_inplace(fdt, node, "reg", reg, 16);
++		if (!ret && !strcmp(used_areas[i].ours, "framebuffer"))
++			ret = move_framebuffer(fdt, node, old, addr, size);
++		return ret;
++	}
++
++	snprintf(new_name, sizeof(new_name), "mblock-%.23s@%llx", name, addr);
++	node = fdt_add_subnode(fdt, parent, new_name);
++	if (node < 0)
++		return node;
++	ret = fdt_setprop(fdt, node, "reg", reg, 16);
++	return ret ?: fdt_setprop_empty(fdt, node, "no-map");
++}
++
++/*
++ * The bootloader names its areas mblock-<number>-<name>. All of them stay
++ * reserved. The ones without a user in the embedded tree replace the ones it
++ * has: at first add, then delete, so that nothing is missing after an error.
++ */
++static int __init copy_reserved(void *fdt, const void *boot)
++{
++	int from = fdt_path_offset(boot, "/reserved-memory");
++	int to = fdt_path_offset(fdt, "/reserved-memory");
++	int count = 0, last_old = 0, i, len, node, ret;
++	const char *name;
++	const void *reg;
++
++	if (from < 0 || to < 0)
++		return from < 0 ? from : to;
++
++	fdt_for_each_subnode(node, fdt, to)
++		last_old++;
++
++	fdt_for_each_subnode(node, boot, from) {
++		name = fdt_get_name(boot, node, NULL);
++		reg = fdt_getprop(boot, node, "reg", &len);
++		if (!name || strncmp(name, "mblock-", 7) || !reg)
++			continue;
++		if (len != 16)
++			return -FDT_ERR_BADVALUE;
++		name = strchr(name + 7, '-');
++		if (!name)
++			return -FDT_ERR_BADVALUE;
++		ret = copy_area(fdt, to, name + 1, reg);
++		if (ret)
++			return ret;
++		count++;
++	}
++	if (!count)
++		return -FDT_ERR_NOTFOUND;
++
++	/* fdt_add_subnode() puts new ones in front of the old ones */
++	i = 0;
++	fdt_for_each_subnode(node, fdt, to)
++		i++;
++	last_old = i - last_old;
++again:
++	i = 0;
++	fdt_for_each_subnode(node, fdt, to) {
++		if (i++ < last_old || fdt_get_phandle(fdt, node) ||
++		    fdt_getprop(fdt, node, "compatible", NULL))
++			continue;
++		ret = fdt_del_node(fdt, node);
++		if (ret)
++			return ret;
++		goto again;
++	}
++
++	pr_info("%d reserved areas from the bootloader\n", count);
++	return 0;
++}
++
++static int __init choose_panel(void *fdt, const void *boot)
++{
++	int len, i, ret, node = fdt_path_offset(boot, "/chosen");
++	const char *args;
++
++	args = node < 0 ? NULL : fdt_getprop(boot, node, "bootargs", &len);
++	if (!args || len < 1 || args[len - 1])
++		return -FDT_ERR_BADVALUE;
++
++	for (i = 0; i < ARRAY_SIZE(panels); i++)
++		if (strstr(args, panels[i].name))
++			break;
++	if (i == ARRAY_SIZE(panels))
++		return -FDT_ERR_NOTFOUND;
++
++	/* Every change can move what comes after it, so search each time. */
++	node = fdt_node_offset_by_compatible(fdt, -1, "novatek,nt36523-ts");
++	ret = node < 0 ? node : fdt_setprop_string(fdt, node, "firmware-name",
++						   panels[i].touch_firmware);
++	if (ret)
++		return ret;
++
++	node = fdt_node_offset_by_compatible(fdt, -1, "kinetic,ktz8866");
++	node = node < 0 ? node : fdt_subnode_offset(fdt, node, "lcd-bias");
++	if (node < 0)
++		return node;
++	ret = fdt_setprop_inplace_u32(fdt, node, "regulator-min-microvolt",
++				      panels[i].bias_microvolt);
++	if (!ret)
++		ret = fdt_setprop_inplace_u32(fdt, node, "regulator-max-microvolt",
++					      panels[i].bias_microvolt);
++	if (ret)
++		return ret;
++
++	node = fdt_node_offset_by_compatible(fdt, -1, panels[0].compatible);
++	ret = node < 0 ? node : fdt_setprop_string(fdt, node, "compatible",
++						   panels[i].compatible);
++	if (!ret)
++		pr_info("panel %s\n", panels[i].compatible);
++	return ret;
++}
++
++static void __init copy_board(phys_addr_t fdt_phys)
++{
++	void *fdt = embedded_dtb;
++	const void *boot;
++	u64 size;
++	int ret;
++
++	boot = map_boot_fdt(fdt_phys, &size);
++	if (!boot) {
++		pr_err("cannot read the bootloader's tree\n");
++		return;
++	}
++
++	ret = fdt_open_into(fdt, fdt, embedded_dtb_end - embedded_dtb);
++	if (ret) {
++		pr_err("cannot change the embedded tree: %s\n", fdt_strerror(ret));
++		goto out;
++	}
++
++	/* More memory only together with the areas reserved in it */
++	ret = copy_reserved(fdt, boot);
++	if (!ret)
++		ret = copy_memory(fdt, boot);
++	if (ret)
++		pr_err("memory not taken over: %s\n", fdt_strerror(ret));
++
++	ret = choose_panel(fdt, boot);
++	if (ret)
++		pr_err("panel not taken over: %s\n", fdt_strerror(ret));
++out:
++	early_memunmap((void *)boot, size);
++}
++#else
++static inline void copy_board(phys_addr_t fdt_phys) { }
++#endif
++
+ void __init select_embedded_dtb(void)
+ {
+ 	if (!boot_fdt_matches(__fdt_pointer))
+@@ -176,5 +443,6 @@ void __init select_embedded_dtb(void)
+ 		&__fdt_pointer, (size_t)(embedded_dtb_end - embedded_dtb));
+ 	arm_mtk_wdt();
+ 	copy_serial(__fdt_pointer);
++	copy_board(__fdt_pointer);
+ 	__fdt_pointer = __pa_symbol(embedded_dtb);
+ }
+diff --git a/arch/arm64/kernel/embedded_dtb_data.S b/arch/arm64/kernel/embedded_dtb_data.S
+index 3a688279d..4f84e50d4 100644
+--- a/arch/arm64/kernel/embedded_dtb_data.S
++++ b/arch/arm64/kernel/embedded_dtb_data.S
+@@ -7,7 +7,7 @@
+ 	.balign	4096
+ SYM_DATA_START(embedded_dtb)
+ 	.incbin	CONFIG_ARM64_EMBEDDED_DTB_FILE
+-#ifdef CONFIG_ARM64_EMBEDDED_DTB_SERIAL
++#if defined(CONFIG_ARM64_EMBEDDED_DTB_SERIAL) || defined(CONFIG_ARM64_EMBEDDED_DTB_BOARD)
+ 	.space	EMBEDDED_DTB_ROOM
+ #endif
+ SYM_DATA_END_LABEL(embedded_dtb, SYM_L_GLOBAL, embedded_dtb_end)

@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:44:02 +0100
+Subject: [PATCH 14/21] dt-bindings: display: Describe the switched bias of the
+ Xiaomi Redmi Pad
+
+Not for mainline: the interface between the panel and the KTZ8866 is made
+for this one tablet. Describe the GPIOs of the bias pins and the regulator
+that the backlight chip offers, and the supply of the panel.
+
+Claude Code (Anthropic) wrote this text and the code.
+---
+ .../display/panel/xiaomi,yunluo-nt36523-36.yaml       |  3 +++
+ .../bindings/leds/backlight/kinetic,ktz8866.yaml      | 11 +++++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/display/panel/xiaomi,yunluo-nt36523-36.yaml b/Documentation/devicetree/bindings/display/panel/xiaomi,yunluo-nt36523-36.yaml
+index 379e4c408..4c9714101 100644
+--- a/Documentation/devicetree/bindings/display/panel/xiaomi,yunluo-nt36523-36.yaml
++++ b/Documentation/devicetree/bindings/display/panel/xiaomi,yunluo-nt36523-36.yaml
+@@ -32,6 +32,9 @@ properties:
+   reset-gpios:
+     maxItems: 1
+ 
++  bias-supply:
++    description: Positive and negative bias from the KTZ8866.
++
+   backlight: true
+   port: true
+ 
+diff --git a/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml b/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml
+index 59365505a..cc1104603 100644
+--- a/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml
++++ b/Documentation/devicetree/bindings/leds/backlight/kinetic,ktz8866.yaml
+@@ -61,6 +61,17 @@ properties:
+     description: Set if we want to output bias power supply for LCD.
+     type: boolean
+ 
++  xiaomi,bias-gpios:
++    description: GPIOs of the ENP and ENN pins.
++    maxItems: 2
++
++  lcd-bias:
++    description:
++      Positive and negative LCD bias, switched together. The voltage also
++      chooses the LED current of the panel.
++    $ref: /schemas/regulator/regulator.yaml#
++    unevaluatedProperties: false
++
+ required:
+   - compatible
+   - reg

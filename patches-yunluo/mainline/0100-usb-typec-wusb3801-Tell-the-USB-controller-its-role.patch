@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:57:15 +0100
+Subject: [PATCH 100/200] usb: typec: wusb3801: Tell the USB controller its
+ role
+
+The driver told the Type-C class whether the partner is a source or a sink,
+but nobody told the USB controller. Look for a role switch at the other end
+of the connector node. The controller is the host for a sink and a device
+for everything else, also without a partner.
+
+Turn VBUS on after the change to host and off before the change back. If
+VBUS cannot be turned on, go back to device.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
+with simulated chips and registers in memory, not yet on the tablet.
+---
+ drivers/usb/typec/Kconfig    |  1 +
+ drivers/usb/typec/wusb3801.c | 45 ++++++++++++++++++++++++++++++++----
+ 2 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/usb/typec/Kconfig b/drivers/usb/typec/Kconfig
+index 2f80c2792..d6ee40d89 100644
+--- a/drivers/usb/typec/Kconfig
++++ b/drivers/usb/typec/Kconfig
+@@ -103,6 +103,7 @@ config TYPEC_STUSB160X
+ config TYPEC_WUSB3801
+ 	tristate "Willsemi WUSB3801 Type-C port controller driver"
+ 	depends on I2C
++	depends on USB_ROLE_SWITCH || !USB_ROLE_SWITCH
+ 	select REGMAP_I2C
+ 	help
+ 	  Say Y or M here if your system has a WUSB3801 Type-C port controller.
+diff --git a/drivers/usb/typec/wusb3801.c b/drivers/usb/typec/wusb3801.c
+index cfa3fe8f6..4986b6866 100644
+--- a/drivers/usb/typec/wusb3801.c
++++ b/drivers/usb/typec/wusb3801.c
+@@ -10,6 +10,7 @@
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/usb/role.h>
+ #include <linux/usb/typec.h>
+ 
+ #define WUSB3801_REG_DEVICE_ID		0x01
+@@ -91,6 +92,7 @@ struct wusb3801 {
+ 	struct typec_port	*port;
+ 	struct regmap		*regmap;
+ 	struct regulator	*vbus_supply;
++	struct usb_role_switch	*role_sw;
+ 	unsigned int		partner_type;
+ 	enum typec_port_type	port_type;
+ 	enum typec_pwr_opmode	pwr_opmode;
+@@ -241,6 +243,28 @@ static int wusb3801_set_vbus(struct wusb3801 *wusb3801, bool on)
+ 	return ret;
+ }
+ 
++/*
++ * VBUS is only on while the USB controller is the host. Without a partner stay
++ * a device: some cables have no working CC pins but still connect a host.
++ */
++static void wusb3801_set_host(struct wusb3801 *wusb3801, bool host)
++{
++	int ret;
++
++	if (!host)
++		wusb3801_set_vbus(wusb3801, false);
++
++	ret = usb_role_switch_set_role(wusb3801->role_sw,
++				       host ? USB_ROLE_HOST : USB_ROLE_DEVICE);
++	if (ret) {
++		dev_err(wusb3801->dev, "Failed to set the USB role: %d\n", ret);
++		return;
++	}
++
++	if (host && wusb3801_set_vbus(wusb3801, true))
++		usb_role_switch_set_role(wusb3801->role_sw, USB_ROLE_DEVICE);
++}
++
+ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
+ {
+ 	struct typec_port *port = wusb3801->port;
+@@ -257,7 +281,10 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
+ 
+ 	partner_type = status & WUSB3801_STAT_PARTNER;
+ 
+-	wusb3801_set_vbus(wusb3801, partner_type == WUSB3801_STAT_PARTNER_SNK);
++	/* Not again if it failed, the partner has to be connected anew */
++	if (partner_type != WUSB3801_STAT_PARTNER_SNK ||
++	    wusb3801->partner_type != WUSB3801_STAT_PARTNER_SNK)
++		wusb3801_set_host(wusb3801, partner_type == WUSB3801_STAT_PARTNER_SNK);
+ 
+ 	if (partner_type != wusb3801->partner_type) {
+ 		struct typec_partner_desc desc = {};
+@@ -378,10 +405,16 @@ static int wusb3801_probe(struct i2c_client *client)
+ 		goto err_put_connector;
+ 	wusb3801->pwr_opmode = ret;
+ 
++	wusb3801->role_sw = fwnode_usb_role_switch_get(connector);
++	if (IS_ERR(wusb3801->role_sw)) {
++		ret = PTR_ERR(wusb3801->role_sw);
++		goto err_put_connector;
++	}
++
+ 	/* Initialize the hardware with the devicetree settings. */
+ 	ret = wusb3801_hw_init(wusb3801);
+ 	if (ret)
+-		goto err_put_connector;
++		goto err_put_role;
+ 
+ 	wusb3801->cap.revision		= USB_TYPEC_REV_1_2;
+ 	wusb3801->cap.accessory[0]	= TYPEC_ACCESSORY_AUDIO;
+@@ -393,7 +426,7 @@ static int wusb3801_probe(struct i2c_client *client)
+ 	wusb3801->port = typec_register_port(dev, &wusb3801->cap);
+ 	if (IS_ERR(wusb3801->port)) {
+ 		ret = PTR_ERR(wusb3801->port);
+-		goto err_put_connector;
++		goto err_put_role;
+ 	}
+ 
+ 	/* Initialize the port attributes from the hardware state. */
+@@ -409,7 +442,10 @@ static int wusb3801_probe(struct i2c_client *client)
+ 	return 0;
+ 
+ err_unregister_port:
++	wusb3801_set_host(wusb3801, false);
+ 	typec_unregister_port(wusb3801->port);
++err_put_role:
++	usb_role_switch_put(wusb3801->role_sw);
+ err_put_connector:
+ 	fwnode_handle_put(connector);
+ 
+@@ -426,7 +462,8 @@ static void wusb3801_remove(struct i2c_client *client)
+ 		typec_unregister_partner(wusb3801->partner);
+ 	typec_unregister_port(wusb3801->port);
+ 
+-	wusb3801_set_vbus(wusb3801, false);
++	wusb3801_set_host(wusb3801, false);
++	usb_role_switch_put(wusb3801->role_sw);
+ }
+ 
+ static const struct of_device_id wusb3801_of_match[] = {

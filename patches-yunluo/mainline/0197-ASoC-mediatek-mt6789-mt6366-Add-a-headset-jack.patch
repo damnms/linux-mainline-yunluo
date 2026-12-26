@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:34:15 +0100
+Subject: [PATCH 197/200] ASoC: mediatek: mt6789-mt6366: Add a headset jack
+
+Add a jack with pins for the headphones and the microphone of a headset,
+and the keys of its buttons, if the devicetree names the accessory
+detection. Wait for its driver, but go on without it if it does not come:
+the speakers do not depend on it.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad with a report from a test module: Android changes to the
+headphones and the microphone of the headset and back. Not tested with
+headphones.
+---
+ sound/soc/mediatek/mt8186/mt6789-mt6366.c | 100 +++++++++++++++++++++-
+ 1 file changed, 98 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/mediatek/mt8186/mt6789-mt6366.c b/sound/soc/mediatek/mt8186/mt6789-mt6366.c
+index d2d0171fe..88f812cb6 100644
+--- a/sound/soc/mediatek/mt8186/mt6789-mt6366.c
++++ b/sound/soc/mediatek/mt8186/mt6789-mt6366.c
+@@ -15,8 +15,13 @@
+ // Copyright (C) 2026 sysretq0 <sysretq0@proton.me>
+ //
+ 
++#include <linux/device.h>
++#include <linux/input.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <sound/jack.h>
+ #include <sound/soc.h>
+ 
+ #include "../common/mtk-afe-platform-driver.h"
+@@ -26,9 +31,69 @@
+ #include "mt8186-afe-gpio.h"
+ #include "mt8186-mt6366-common.h"
+ 
++enum mt6789_jacks {
++	MT6789_JACK_HEADSET,
++	MT6789_JACK_MAX,
++};
++
++static struct snd_soc_jack_pin mt6789_headset_jack_pins[] = {
++	{
++		.pin = "Headphone",
++		.mask = SND_JACK_HEADPHONE,
++	},
++	{
++		.pin = "Headset Mic",
++		.mask = SND_JACK_MICROPHONE,
++	},
++};
++
++static const struct snd_soc_dapm_widget mt6789_mt6366_widgets[] = {
++	SND_SOC_DAPM_HP("Headphone", NULL),
++	SND_SOC_DAPM_MIC("Headset Mic", NULL),
++};
++
++static int mt6789_mt6366_headset_init(struct snd_soc_pcm_runtime *rtd)
++{
++	struct mtk_soc_card_data *soc_card_data = snd_soc_card_get_drvdata(rtd->card);
++	struct snd_soc_jack *jack = &soc_card_data->card_data->jacks[MT6789_JACK_HEADSET];
++	int ret;
++
++	if (!soc_card_data->accdet)
++		return 0;
++
++	ret = snd_soc_card_jack_new_pins(rtd->card, "Headset Jack",
++					 SND_JACK_HEADSET | SND_JACK_BTN_0 |
++					 SND_JACK_BTN_1 | SND_JACK_BTN_2,
++					 jack, mt6789_headset_jack_pins,
++					 ARRAY_SIZE(mt6789_headset_jack_pins));
++	if (ret)
++		return dev_err_probe(rtd->dev, ret, "failed to create the headset jack\n");
++
++	/* The order of the Android wired headset specification */
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_0, KEY_MEDIA);
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_1, KEY_VOLUMEUP);
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_2, KEY_VOLUMEDOWN);
++
++	return snd_soc_component_set_jack(soc_card_data->accdet, jack, NULL);
++}
++
+ static int mt6789_mt6366_adda_init(struct snd_soc_pcm_runtime *rtd)
+ {
+-	return mt8186_mt6366_init(rtd);
++	int ret;
++
++	ret = mt8186_mt6366_init(rtd);
++	if (ret)
++		return ret;
++
++	return mt6789_mt6366_headset_init(rtd);
++}
++
++static void mt6789_mt6366_adda_exit(struct snd_soc_pcm_runtime *rtd)
++{
++	struct mtk_soc_card_data *soc_card_data = snd_soc_card_get_drvdata(rtd->card);
++
++	if (soc_card_data->accdet)
++		snd_soc_component_set_jack(soc_card_data->accdet, NULL, NULL);
+ }
+ 
+ /* FE */
+@@ -118,6 +183,7 @@ static struct snd_soc_dai_link mt6789_mt6366_dai_links[] = {
+ 		.no_pcm = 1,
+ 		.ignore_suspend = 1,
+ 		.init = mt6789_mt6366_adda_init,
++		.exit = mt6789_mt6366_adda_exit,
+ 		SND_SOC_DAILINK_REG(adda),
+ 	},
+ };
+@@ -127,6 +193,8 @@ static struct snd_soc_card mt6789_mt6366_soc_card = {
+ 	.owner = THIS_MODULE,
+ 	.dai_link = mt6789_mt6366_dai_links,
+ 	.num_links = ARRAY_SIZE(mt6789_mt6366_dai_links),
++	.dapm_widgets = mt6789_mt6366_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(mt6789_mt6366_widgets),
+ };
+ 
+ static int mt6789_mt6366_soc_card_probe(struct mtk_soc_card_data *soc_card_data,
+@@ -179,6 +247,7 @@ static const struct mtk_pcm_constraints_data mt6789_pcm_constraints[MTK_CONSTRAI
+ static const struct mtk_soundcard_pdata mt6789_mt6366_pdata = {
+ 	.card_data = &(struct mtk_platform_card_data) {
+ 		.card = &mt6789_mt6366_soc_card,
++		.num_jacks = MT6789_JACK_MAX,
+ 		.pcm_constraints = mt6789_pcm_constraints,
+ 		.num_pcm_constraints = ARRAY_SIZE(mt6789_pcm_constraints),
+ 	},
+@@ -194,13 +263,40 @@ static const struct of_device_id mt6789_mt6366_dt_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, mt6789_mt6366_dt_match);
+ 
++static bool mt6789_accdet_ready(struct device *dev)
++{
++	struct device_node *np __free(device_node) =
++		of_parse_phandle(dev->of_node, "mediatek,accdet", 0);
++	struct platform_device *pdev;
++	bool ready;
++
++	if (!np)
++		return true;
++
++	pdev = of_find_device_by_node(np);
++	ready = pdev && snd_soc_lookup_component(&pdev->dev, NULL);
++	platform_device_put(pdev);
++
++	return ready;
++}
++
++static int mt6789_mt6366_probe(struct platform_device *pdev)
++{
++	/* Everything but the headphones works without the accessory detection */
++	if (!mt6789_accdet_ready(&pdev->dev) &&
++	    driver_deferred_probe_check_state(&pdev->dev) == -EPROBE_DEFER)
++		return -EPROBE_DEFER;
++
++	return mtk_soundcard_common_probe(pdev);
++}
++
+ static struct platform_driver mt6789_mt6366_driver = {
+ 	.driver = {
+ 		.name = "mt6789_mt6366",
+ 		.of_match_table = mt6789_mt6366_dt_match,
+ 		.pm = &snd_soc_pm_ops,
+ 	},
+-	.probe = mtk_soundcard_common_probe,
++	.probe = mt6789_mt6366_probe,
+ };
+ module_platform_driver(mt6789_mt6366_driver);
+ 

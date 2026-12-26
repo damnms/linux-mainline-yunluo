@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:30 +0100
+Subject: [PATCH 016/200] drm/panfrost: Resume at the rate devfreq chose last
+
+The system resume sets the fastest operating point, whatever devfreq had
+chosen before. That ignores the limits of devfreq, thermal ones included,
+until the governor runs again. It also drops the error when the voltage or
+the rate cannot be set.
+
+Go back to the last rate, and return the error.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+
+Fixes: 889a2b06f823 ("drm/panfrost: Implement ability to turn on/off regulators in suspend")
+---
+ drivers/gpu/drm/panfrost/panfrost_device.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
+index 9b36b0c1c..1009a1563 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -575,14 +575,20 @@ static int panfrost_device_resume(struct device *dev)
+ 	/* Without operating points there is nothing to restore. */
+ 	if ((pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF)) &&
+ 	    pfdev->pfdevfreq.opp_of_table_added) {
+-		unsigned long freq = pfdev->pfdevfreq.fast_rate;
++		/*
++		 * Go back to the rate devfreq chose last. The fastest one
++		 * would ignore its limits, thermal ones included.
++		 */
++		unsigned long freq = pfdev->pfdevfreq.current_frequency;
+ 		struct dev_pm_opp *opp;
+ 
+ 		opp = dev_pm_opp_find_freq_ceil(dev, &freq);
+ 		if (IS_ERR(opp))
+ 			return PTR_ERR(opp);
+-		dev_pm_opp_set_opp(dev, opp);
++		ret = dev_pm_opp_set_opp(dev, opp);
+ 		dev_pm_opp_put(opp);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	if (pfdev->comp->pm_features & BIT(GPU_PM_CLK_DIS)) {

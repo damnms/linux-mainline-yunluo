@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:31 +0100
+Subject: [PATCH 018/200] cpuidle: psci: Wait for an interrupt when the
+ firmware refuses a state
+
+PSCI firmware may refuse a suspend state for a while. The one of MT6789
+does so for about the first 36 seconds after boot. psci_enter_idle_state()
+then returns at once, the idle loop picks the same state again, and the CPU
+spins instead of idling.
+
+Execute a plain WFI when the call fails. The error still goes to the
+caller, so that the statistics show the refusal.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): the CPUs idle from the start, and the deeper
+states work once the firmware allows them.
+---
+ drivers/cpuidle/cpuidle-psci.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpuidle/cpuidle-psci.c b/drivers/cpuidle/cpuidle-psci.c
+index 3c48876ae..be7368698 100644
+--- a/drivers/cpuidle/cpuidle-psci.c
++++ b/drivers/cpuidle/cpuidle-psci.c
+@@ -219,8 +219,22 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
+ 					   struct cpuidle_driver *drv, int idx)
+ {
+ 	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
++	int ret;
++
++	ret = CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
+ 
+-	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
++	/*
++	 * The firmware may refuse a state for a while, on MT6789 for the first
++	 * 36 seconds or so. Wait for an interrupt then, as the idle loop would
++	 * try again at once and keep the CPU busy.
++	 */
++	if (ret < 0) {
++		ct_cpuidle_enter();
++		cpu_do_idle();
++		ct_cpuidle_exit();
++	}
++
++	return ret;
+ }
+ 
+ static const struct of_device_id psci_idle_state_match[] = {

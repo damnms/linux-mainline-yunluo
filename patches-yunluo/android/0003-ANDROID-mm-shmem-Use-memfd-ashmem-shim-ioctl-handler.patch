@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Isaac J. Manjarres" <isaacmanjarres@google.com>
 Date: Tue, 28 Jan 2025 14:59:07 -0800
-Subject: [PATCH 3/4] ANDROID: mm: shmem: Use memfd-ashmem-shim ioctl handler
+Subject: [PATCH 3/6] ANDROID: mm: shmem: Use memfd-ashmem-shim ioctl handler
 
 Allow the memfd-ashmem-shim ioctl handler to run for any shmem file,
 so that memfds can handle ashmem ioctl commands.

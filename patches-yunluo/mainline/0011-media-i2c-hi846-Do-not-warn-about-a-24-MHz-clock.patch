@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:27:49 +0100
+Subject: [PATCH 011/200] media: i2c: hi846: Do not warn about a 24 MHz clock
+
+The Xiaomi Redmi Pad feeds the sensor with 24 MHz, as its vendor kernel
+does. The driver works with that rate, but warns at every start that the
+clock should have 25 MHz.
+
+Accept both rates without a warning.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+---
+ drivers/media/i2c/hi846.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 852c8f189..bed1bceb7 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -2128,9 +2128,9 @@ static int hi846_probe(struct i2c_client *client)
+ 				     hi846->clock);
+ 
+ 	mclk_freq = clk_get_rate(hi846->clock);
+-	if (mclk_freq != 25000000)
++	if (mclk_freq != 24000000 && mclk_freq != 25000000)
+ 		dev_warn(&client->dev,
+-			 "External clock freq should be 25000000, not %u.\n",
++			 "External clock freq should be 24000000 or 25000000, not %u.\n",
+ 			 mclk_freq);
+ 
+ 	for (i = 0; i < HI846_NUM_SUPPLIES; i++)

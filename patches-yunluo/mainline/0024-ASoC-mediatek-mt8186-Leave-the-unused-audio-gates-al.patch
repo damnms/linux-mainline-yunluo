@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:32 +0100
+Subject: [PATCH 024/200] ASoC: mediatek: mt8186: Leave the unused audio gates
+ alone at boot
+
+The audio gates are registers of the audio front end, inside the audio
+power domain. With the driver built in, clk_disable_unused() reads them
+while that domain is off, and the system hangs.
+
+Mark the gates with CLK_IGNORE_UNUSED. The front end driver switches them
+itself.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+---
+ sound/soc/mediatek/mt8186/mt8186-audsys-clk.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/mediatek/mt8186/mt8186-audsys-clk.c b/sound/soc/mediatek/mt8186/mt8186-audsys-clk.c
+index 8af815ac2..250a5cade 100644
+--- a/sound/soc/mediatek/mt8186/mt8186-audsys-clk.c
++++ b/sound/soc/mediatek/mt8186/mt8186-audsys-clk.c
+@@ -34,9 +34,15 @@ struct afe_gate {
+ 		.cg_flags = _cgflags,				\
+ 	}
+ 
++/*
++ * The gates live in the AFE registers, inside the audio power domain. When
++ * the driver is built in, clk_disable_unused() would read them while that
++ * domain is off. The AFE driver switches them itself.
++ */
+ #define GATE_AFE(_id, _name, _parent, _reg, _bit)		\
+ 	GATE_AFE_FLAGS(_id, _name, _parent, _reg, _bit,		\
+-		       CLK_SET_RATE_PARENT, CLK_GATE_SET_TO_DISABLE)
++		       CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,	\
++		       CLK_GATE_SET_TO_DISABLE)
+ 
+ #define GATE_AUD0(_id, _name, _parent, _bit)			\
+ 	GATE_AFE(_id, _name, _parent, AUDIO_TOP_CON0, _bit)

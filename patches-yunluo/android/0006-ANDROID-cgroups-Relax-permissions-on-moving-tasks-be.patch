@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee.jones@linaro.org>
+Date: Mon, 16 Aug 2021 14:50:13 +0100
+Subject: [PATCH 6/6] ANDROID: cgroups: Relax permissions on moving tasks
+ between cgroups
+
+Android's system_server moves the threads of all apps between the cgroups
+for the foreground and the background. It does not run as root, but holds
+CAP_SYS_NICE. Accept that capability as well. Without it Android cannot
+group its tasks, and the log fills with:
+
+  libprocessgroup: AddTidToCgroup failed to write '3138': Permission
+  denied
+
+[Taken from commit eba773ab53d0 of the Android common kernel, a revert of
+ a revert. This text describes the change itself.]
+Change-Id: Ia0f1948b0e94c27e5cecae8691348e044b32f7d6
+Signed-off-by: Lee Jones <lee.jones@linaro.org>
+---
+ kernel/cgroup/cgroup-v1.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+index 7f55a7bc8..8442e2d75 100644
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -523,7 +523,8 @@ static ssize_t __cgroup1_procs_write(struct kernfs_open_file *of,
+ 	tcred = get_task_cred(task);
+ 	if (!uid_eq(cred->euid, GLOBAL_ROOT_UID) &&
+ 	    !uid_eq(cred->euid, tcred->uid) &&
+-	    !uid_eq(cred->euid, tcred->suid))
++	    !uid_eq(cred->euid, tcred->suid) &&
++	    !ns_capable(tcred->user_ns, CAP_SYS_NICE))
+ 		ret = -EACCES;
+ 	put_cred(tcred);
+ 	if (ret)

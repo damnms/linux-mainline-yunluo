@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:45:06 +0100
+Subject: [PATCH 21/21] arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add a
+ variant with mt76
+
+Not for mainline: the board has nodes for the drivers of the vendor. Add a
+second tree with nodes for mtk-connsys, mt7615 and btmtkuart instead. The
+choice of the tree selects the drivers, the modules stay the same.
+
+The WMAC may only access its reserved memory, so make it a restricted DMA
+pool.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
+Redmi Pad (MT8781).
+---
+ arch/arm64/boot/dts/mediatek/Makefile         |   1 +
+ .../mediatek/mt8781-xiaomi-yunluo-mt76.dts    | 113 ++++++++++++++++++
+ 2 files changed, 114 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts
+
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index 2ab1d3eb3..6fb958df8 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -180,6 +180,7 @@ mt8395-radxa-nio-12l-8-hd-panel-dtbs := mt8395-radxa-nio-12l.dtb mt8395-radxa-ni
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8395-radxa-nio-12l-8-hd-panel.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8516-pumpkin.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8781-xiaomi-yunluo.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt8781-xiaomi-yunluo-mt76.dtb
+ 
+ # Device tree overlays support
+ DTC_FLAGS_mt7986a-bananapi-bpi-r3 := -@
+diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts
+new file mode 100644
+index 000000000..0388baff6
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Xiaomi Redmi Pad with the mainline drivers for WLAN and Bluetooth
++ *
++ * The other tree has the nodes for the drivers of the vendor. Both sets drive
++ * the same hardware, so only one of them can be in a tree.
++ */
++
++#include "mt8781-xiaomi-yunluo.dts"
++
++&consys_mem {
++	/delete-property/ compatible;
++};
++
++&pio {
++	/* Clocks, data, reset and antenna control of the MT6631 */
++	connsys_pins: connsys-pins {
++		pins-data {
++			pinmux = <PINMUX_GPIO177__FUNC_CONN_TOP_CLK>,
++				 <PINMUX_GPIO178__FUNC_CONN_TOP_DATA>,
++				 <PINMUX_GPIO179__FUNC_CONN_BT_CLK>,
++				 <PINMUX_GPIO180__FUNC_CONN_BT_DATA>;
++			drive-strength = <4>;
++		};
++
++		pins-ctrl {
++			pinmux = <PINMUX_GPIO181__FUNC_CONN_HRST_B>,
++				 <PINMUX_GPIO182__FUNC_CONN_WB_PTA>,
++				 <PINMUX_GPIO183__FUNC_CONN_WF_CTRL0>,
++				 <PINMUX_GPIO184__FUNC_CONN_WF_CTRL1>,
++				 <PINMUX_GPIO185__FUNC_CONN_WF_CTRL2>;
++			drive-strength = <2>;
++		};
++	};
++
++	connsys_sleep_pins: connsys-sleep-pins {
++		pins {
++			pinmux = <PINMUX_GPIO177__FUNC_GPIO177>,
++				 <PINMUX_GPIO178__FUNC_GPIO178>,
++				 <PINMUX_GPIO179__FUNC_GPIO179>,
++				 <PINMUX_GPIO180__FUNC_GPIO180>,
++				 <PINMUX_GPIO181__FUNC_GPIO181>,
++				 <PINMUX_GPIO182__FUNC_GPIO182>,
++				 <PINMUX_GPIO183__FUNC_GPIO183>,
++				 <PINMUX_GPIO184__FUNC_GPIO184>,
++				 <PINMUX_GPIO185__FUNC_GPIO185>;
++		};
++	};
++};
++
++&wifi_dma_mem {
++	/*
++	 * The bootloader opens this area only for the DMA of the WLAN core. The
++	 * kernel copies the packets, so it needs the area in its mapping.
++	 */
++	compatible = "restricted-dma-pool";
++	/delete-property/ no-map;
++};
++
++&{/soc} {
++	/delete-node/ btif@1100c000;
++	/delete-node/ consys@18002000;
++	/delete-node/ wifi@18000000;
++
++	btif: serial@1100c000 {
++		compatible = "mediatek,mt6789-btif", "mediatek,mtk-btif";
++		reg = <0x0 0x1100c000 0x0 0x1000>;
++		interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&infracfg_ao CLK_IFRAO_BTIF>;
++		reg-shift = <2>;
++		reg-io-width = <4>;
++
++		bluetooth {
++			compatible = "mediatek,mt6789-bluetooth";
++			mediatek,connsys = <&connsys>;
++		};
++	};
++
++	wifi@18000000 {
++		compatible = "mediatek,mt6789-wmac";
++		reg = <0x0 0x18000000 0x0 0x100000>;
++		interrupts = <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH>;
++		memory-region = <&wifi_dma_mem>;
++		mediatek,connsys = <&connsys>;
++	};
++
++	connsys: connectivity@18002000 {
++		compatible = "mediatek,mt6789-connsys";
++		reg = <0x0 0x18002000 0x0 0x1000>,
++		      <0x0 0x18007000 0x0 0x1000>,
++		      <0x0 0x180b1000 0x0 0x1000>,
++		      <0x0 0x180c0000 0x0 0x7000>,
++		      <0x0 0x1024c000 0x0 0x40>,
++		      <0x0 0x180a2000 0x0 0x100>;
++		reg-names = "mcu", "host", "top-off", "top-on", "ccif",
++			    "mcu-btif";
++		interrupts = <GIC_SPI 410 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&infracfg_ao CLK_IFRAO_CCIF4_AP>;
++		clock-names = "ccif";
++		power-domains = <&spm MT6789_POWER_DOMAIN_CONN>;
++		resets = <&watchdog MT6789_TOPRGU_CONN_MCU_SW_RST>;
++		memory-region = <&consys_mem>;
++		pinctrl-names = "default", "sleep";
++		pinctrl-0 = <&connsys_pins>;
++		pinctrl-1 = <&connsys_sleep_pins>;
++		vcn18-supply = <&vcn18_reg>;
++		vcn28-supply = <&vcn28_reg>;
++		vcn33-supply = <&vcn33_reg>;
++		mediatek,infracfg = <&infracfg_ao>;
++		mediatek,pmic = <&pmic>;
++		mediatek,bt-tssi-target = /bits/ 16 <3776>;
++	};
++};

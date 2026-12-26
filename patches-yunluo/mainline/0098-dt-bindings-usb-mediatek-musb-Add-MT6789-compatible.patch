@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysretq0 <sysretq0@proton.me>
+Date: Mon, 23 Nov 2026 18:00:00 +0000
+Subject: [PATCH 098/200] dt-bindings: usb: mediatek,musb: Add MT6789
+ compatible
+
+The MUSB controller of MT6789 works with the generic compatible
+mediatek,mtk-musb as a fallback.
+
+Signed-off-by: sysretq0 <sysretq0@proton.me>
+[damnms: split by subsystem, this is one of three parts, new text]
+---
+ Documentation/devicetree/bindings/usb/mediatek,musb.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/usb/mediatek,musb.yaml b/Documentation/devicetree/bindings/usb/mediatek,musb.yaml
+index a39d38db7..8ac573ff5 100644
+--- a/Documentation/devicetree/bindings/usb/mediatek,musb.yaml
++++ b/Documentation/devicetree/bindings/usb/mediatek,musb.yaml
+@@ -19,6 +19,7 @@ properties:
+       - enum:
+           - mediatek,mt8516-musb
+           - mediatek,mt2701-musb
++          - mediatek,mt6789-musb
+           - mediatek,mt7623-musb
+       - const: mediatek,mtk-musb
+ 

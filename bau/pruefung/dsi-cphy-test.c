@@ -86,7 +86,32 @@ static void ungueltig(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, mtk_dsi_cphy_calc(&e, &w), -EINVAL);
 }
 
+/*
+ * Panels 0x44: 1096 Msym/s, schmalere Raender. Kein Abzug vorhanden, die Sollwerte sind von Hand mit
+ * Xiaomis Formel gerechnet: Takt 7000/1096 = 6 ns, LPX 75/6 = 13, Vorlauf 64/6 = 11, Null 336/6 = 56
+ */
+static void panel_44(struct kunit *test)
+{
+	struct mtk_dsi_cphy_params e = panel36;
+	struct mtk_dsi_cphy_regs w;
+
+	e.rate_mhz = 1096;
+	e.hbp = 32;
+	e.hfp = 32;
+	e.vsa = 2;
+	e.vbp = 10;
+	e.vfp = 294;
+	KUNIT_ASSERT_EQ(test, mtk_dsi_cphy_calc(&e, &w), 0);
+	KUNIT_EXPECT_EQ(test, w.timcon0, 0x20380c0e);
+	KUNIT_EXPECT_EQ(test, w.timcon1, 0x15411334);
+	KUNIT_EXPECT_EQ(test, w.hsa_byte, 4);
+	KUNIT_EXPECT_EQ(test, w.hbp_byte, 34);
+	KUNIT_EXPECT_EQ(test, w.hfp_byte, 8);
+	KUNIT_EXPECT_EQ(test, w.vfp, 294);
+}
+
 static struct kunit_case dsi_cphy_faelle[] = {
+	KUNIT_CASE(panel_44),
 	KUNIT_CASE(abzug_90hz),
 	KUNIT_CASE(hs_trail_formel),
 	KUNIT_CASE(abzug_60hz),

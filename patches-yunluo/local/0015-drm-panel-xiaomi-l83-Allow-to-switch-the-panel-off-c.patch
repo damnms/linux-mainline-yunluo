@@ -1,0 +1,541 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:44:02 +0100
+Subject: [PATCH 15/21] drm/panel: xiaomi-l83: Allow to switch the panel off
+ completely
+
+Not for mainline: the interface between the panel and the ktz8866 is made
+for this one tablet. With the module parameters power_off and hwen_off the
+panel loses its reset, its bias and the supply of the bias when it goes
+off. Both are off by default, as the gain is small and the vendor kernel
+does it only when double tap to wake is disabled.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../dts/mediatek/mt8781-xiaomi-yunluo.dts     |  18 ++
+ .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 100 ++++++-
+ drivers/video/backlight/ktz8866.c             | 262 +++++++++++++++++-
+ 3 files changed, 375 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+index dfec0a0e4..1cff28635 100644
+--- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+@@ -1727,3 +1727,21 @@ reboot-mode {
+ 		mode-bootloader = <3>;
+ 	};
+ };
++
++&dsi_panel {
++	bias-supply = <&lcd_bias>;
++};
++
++&ktz8866 {
++	enable-gpios = <&pio 12 GPIO_ACTIVE_HIGH>;
++	/* ENP and ENN */
++	xiaomi,bias-gpios = <&pio 150 GPIO_ACTIVE_HIGH>,
++			    <&pio 151 GPIO_ACTIVE_HIGH>;
++
++	/* +5.6 V and -5.6 V for panel 0x36, 6.0 V for the other two */
++	lcd_bias: lcd-bias {
++		regulator-name = "lcd-bias";
++		regulator-min-microvolt = <5600000>;
++		regulator-max-microvolt = <5600000>;
++	};
++};
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
+index c6d674f1c..3d7c23ace 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
+@@ -29,6 +29,7 @@
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/regulator/consumer.h>
+ 
+ #include <drm/drm_connector.h>
+ #include <drm/drm_mipi_dsi.h>
+@@ -37,6 +38,10 @@
+ 
+ #include <video/mipi_display.h>
+ 
++static bool power_off;
++module_param(power_off, bool, 0644);
++MODULE_PARM_DESC(power_off, "Also hold the reset and switch the bias off when the panel goes off (default 0)");
++
+ struct l83_desc {
+ 	u8 vendor;
+ 	unsigned long hs_rate;	/* C-PHY: symbol rate of each trio */
+@@ -50,6 +55,8 @@ struct l83 {
+ 	struct mipi_dsi_device *dsi;
+ 	const struct l83_desc *desc;
+ 	struct gpio_desc *reset_gpio;
++	struct regulator *bias;	/* NULL: always on */
++	bool bias_held;	/* we count as a user */
+ 	bool from_bootloader;
+ 	bool asleep;
+ 	u8 vendor;	/* 0: not read yet */
+@@ -312,13 +319,93 @@ static void l83_check_power_mode(struct l83 *l83)
+ 		dev_err(&l83->dsi->dev, "panel does not answer: power mode 0x%02x\n", mode);
+ }
+ 
++/* drm_panel_unprepare() holds the lock of the list. */
++static bool l83_follower_needs_power(struct l83 *l83)
++{
++	struct drm_panel_follower *follower;
++
++	list_for_each_entry(follower, &l83->panel.followers, list)
++		if (follower->keep_power)
++			return true;
++
++	return false;
++}
++
++/* Count as a user of the regulator that the bootloader has switched on */
++static bool l83_bias_hold(struct l83 *l83)
++{
++	int ret;
++
++	if (!l83->bias || l83->bias_held)
++		return true;
++
++	ret = regulator_enable(l83->bias);
++	if (ret) {
++		dev_err(&l83->dsi->dev, "cannot take over the bias: %d\n", ret);
++		return false;
++	}
++	l83->bias_held = true;
++
++	return true;
++}
++
++/*
++ * As the vendor's lcm_unprepare(): hold the reset, then switch the bias off,
++ * unless the touch controller waits for a double tap. Only for the vendor read
++ * from the panel, otherwise the voltage would be a guess when it comes back.
++ */
++static void l83_bias_off(struct l83 *l83)
++{
++	struct device *dev = &l83->dsi->dev;
++	int ret;
++
++	if (!l83->bias || !power_off || l83->vendor != l83->desc->vendor ||
++	    l83_follower_needs_power(l83))
++		return;
++
++	if (!l83_bias_hold(l83))
++		return;
++
++	gpiod_direction_output(l83->reset_gpio, 1);
++	ret = regulator_disable(l83->bias);
++	if (ret) {
++		dev_err(dev, "bias off failed: %d\n", ret);
++		return;
++	}
++	l83->bias_held = false;
++	dev_info(dev, "panel unpowered (reset, bias off)\n");
++}
++
++static int l83_bias_on(struct l83 *l83)
++{
++	int ret;
++
++	ret = regulator_enable(l83->bias);
++	if (ret) {
++		dev_err(&l83->dsi->dev, "bias on failed: %d, panel stays off\n", ret);
++		return ret;
++	}
++	l83->bias_held = true;
++	usleep_range(10000, 15000);
++	return 0;
++}
++
+ static int l83_prepare(struct drm_panel *panel)
+ {
+ 	struct l83 *l83 = to_l83(panel);
+ 	int ret;
+ 
+-	if (l83->from_bootloader)
++	/* The regulator core would switch the bias off if it had no user */
++	if (l83->from_bootloader) {
++		l83_bias_hold(l83);
+ 		return 0;
++	}
++
++	if (l83->bias && !l83->bias_held) {
++		ret = l83_bias_on(l83);
++		if (ret)
++			return ret;
++	}
+ 
+ 	if (!l83->vendor) {
+ 		/* In reset the panel does not answer */
+@@ -376,6 +463,7 @@ static int l83_unprepare(struct drm_panel *panel)
+ 		return ctx.accum_err;
+ 	}
+ 
++	l83_bias_off(l83);
+ 	return 0;
+ }
+ 
+@@ -428,6 +516,14 @@ static int l83_probe(struct mipi_dsi_device *dsi)
+ 				     "failed to get the reset GPIO\n");
+ 	l83->from_bootloader = gpiod_get_value_cansleep(l83->reset_gpio) == 0;
+ 
++	l83->bias = devm_regulator_get_optional(dev, "bias");
++	if (IS_ERR(l83->bias)) {
++		if (PTR_ERR(l83->bias) != -ENODEV)
++			return dev_err_probe(dev, PTR_ERR(l83->bias),
++					     "failed to get the bias supply\n");
++		l83->bias = NULL;
++	}
++
+ 	mipi_dsi_set_drvdata(dsi, l83);
+ 
+ 	dsi->lanes = 3;
+@@ -464,6 +560,8 @@ static void l83_remove(struct mipi_dsi_device *dsi)
+ 	/* Tell the next probe that the panel is not on. */
+ 	if (l83->asleep)
+ 		gpiod_direction_output(l83->reset_gpio, 1);
++	if (l83->bias_held)
++		regulator_disable(l83->bias);
+ }
+ 
+ /* The vendor lowers the refresh rate with a longer vertical front porch only. */
+diff --git a/drivers/video/backlight/ktz8866.c b/drivers/video/backlight/ktz8866.c
+index 7422abc1a..55297c9d2 100644
+--- a/drivers/video/backlight/ktz8866.c
++++ b/drivers/video/backlight/ktz8866.c
+@@ -10,9 +10,12 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
+ #include <linux/thermal.h>
+ 
+ #define DEFAULT_BRIGHTNESS 1500
+@@ -48,23 +51,70 @@
+ /* The cooling state is the share of the brightness taken away, in percent */
+ #define MAX_COOLING_STATE 90
+ 
++/* LCD_BIAS_CFG1, bias switched by register, not by the ENP and ENN pins */
++#define BIAS_OFF	0x18
++#define BIAS_SUPPLY	0x98
++#define BIAS_POS	0x9c
++#define BIAS_POS_NEG	0x9e
++#define BIAS_OUTPUTS	0x06
++
++/*
++ * The two sets of values in the vendor kernel, ktz8866_regs_conf_36 and
++ * ktz8866_regs_conf_44. The voltages are the ones the bootloader programs for
++ * the panel. The voltage of lcd-bias in the devicetree chooses the set, other
++ * voltages are refused.
++ */
++struct ktz8866_conf {
++	unsigned int uV;	/* positive and negative output */
++	u8 current_reg;		/* LED full-scale current */
++	u8 boost;
++	u8 out;
++};
++
++static const struct ktz8866_conf ktz8866_confs[] = {
++	{ 5600000, 0xac, 0x26, 0x20 },	/* 22.0 mA, boost 5.9 V */
++	{ 6000000, 0xa4, 0x2e, 0x28 },	/* 21.2 mA, boost 6.3 V */
++};
++
++static bool hwen_off;
++module_param(hwen_off, bool, 0644);
++MODULE_PARM_DESC(hwen_off,
++		 "Also pull HWEN low when the LCD bias goes off; the chip loses its registers and they are written again (default: off)");
++
+ struct ktz8866 {
+ 	struct i2c_client *client;
+ 	struct regmap *regmap;
++	struct backlight_device *backlight;
+ 	bool led_on;
+ 	struct gpio_desc *enable_gpio;
+ 	u32 *levels;			/* chip value for each brightness */
+ 	unsigned long cooling_state;
++	struct gpio_descs *bias_gpios;	/* ENP, ENN */
++	struct mutex lock;		/* chip power against register access */
++	bool hwen_low;
++	const struct ktz8866_conf *conf;
++	struct regulator_desc bias_desc;
++	bool conf_open;			/* the values of conf may be written */
++	bool restore_dimming;
+ };
+ 
+ /*
+  * Only the registers this driver programs are writable. The LCD bias
+  * voltages (LCD_BOOST_CFG, OUTP_CFG, OUTN_CFG) and the LED full-scale
+- * current depend on the panel and are left as the bootloader set them.
++ * current depend on the panel and are left as the bootloader set them,
++ * except after HWEN was low and the chip lost them.
+  */
+ static bool ktz8866_writeable_reg(struct device *dev, unsigned int reg)
+ {
++	struct ktz8866 *ktz = dev_get_drvdata(dev);
++
+ 	switch (reg) {
++	case BL_CFG1:
++	case LCD_BOOST_CFG:
++	case OUTP_CFG:
++	case OUTN_CFG:
++	case PWM_RAMP_TIME:
++		return ktz && ktz->conf_open;
+ 	case BL_CFG2:
+ 	case BL_BRT_LSB:
+ 	case BL_BRT_MSB:
+@@ -101,6 +151,17 @@ static int ktz8866_backlight_update_status(struct backlight_device *backlight_de
+ 	struct ktz8866 *ktz = bl_get_data(backlight_dev);
+ 	unsigned int brightness = backlight_get_brightness(backlight_dev);
+ 
++	guard(mutex)(&ktz->lock);
++
++	/* The chip does not answer. The panel sets the brightness when it is back. */
++	if (ktz->hwen_low)
++		return 0;
++
++	if (brightness > 0 && ktz->restore_dimming) {
++		ktz8866_write(ktz, BL_CFG2, 0xcd);	/* as Xiaomi */
++		ktz->restore_dimming = false;
++	}
++
+ 	if (!ktz->led_on && brightness > 0) {
+ 		ktz8866_update_bits(ktz, BL_EN, BL_EN_BIT, BL_EN_BIT);
+ 		ktz->led_on = true;
+@@ -172,6 +233,193 @@ static int ktz8866_cooling_register(struct backlight_device *backlight_dev, stru
+ 	return PTR_ERR_OR_ZERO(cdev);
+ }
+ 
++/* Never switch the outputs on with other voltages than the ones for this panel. */
++static int ktz8866_bias_check(struct ktz8866 *ktz)
++{
++	unsigned int boost, pos, neg;
++	int ret;
++
++	ret = regmap_read(ktz->regmap, LCD_BOOST_CFG, &boost);
++	if (!ret)
++		ret = regmap_read(ktz->regmap, OUTP_CFG, &pos);
++	if (!ret)
++		ret = regmap_read(ktz->regmap, OUTN_CFG, &neg);
++	if (ret)
++		return ret;
++	if (boost != ktz->conf->boost || pos != ktz->conf->out || neg != ktz->conf->out) {
++		dev_err(&ktz->client->dev, "LCD bias stays off: boost 0x%02x, pos 0x%02x, neg 0x%02x\n",
++			boost, pos, neg);
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static void ktz8866_hwen(struct ktz8866 *ktz, int on)
++{
++	int i;
++
++	if (on) {
++		gpiod_direction_output(ktz->enable_gpio, 1);
++		usleep_range(1000, 2000);
++	}
++	for (i = 0; i < ktz->bias_gpios->ndescs; i++)
++		gpiod_direction_output(ktz->bias_gpios->desc[i], on);
++	if (!on)
++		gpiod_direction_output(ktz->enable_gpio, 0);
++	ktz->hwen_low = !on;
++}
++
++static int ktz8866_conf(struct ktz8866 *ktz)
++{
++	const struct reg_sequence seq[] = {
++		{ BL_CFG1, 0x70 },	/* no PWM */
++		{ BL_CFG2, 0x85 },	/* no dimming */
++		{ PWM_RAMP_TIME, ktz->conf->current_reg },
++		{ LCD_BIAS_CFG1, BIAS_SUPPLY },
++		{ LCD_BOOST_CFG, ktz->conf->boost },
++		{ OUTP_CFG, ktz->conf->out },
++		{ OUTN_CFG, ktz->conf->out },
++	};
++	u32 sinks = 6;
++	int ret;
++
++	ktz->conf_open = true;
++	ret = regmap_multi_reg_write(ktz->regmap, seq, ARRAY_SIZE(seq));
++	ktz->conf_open = false;
++	if (ret)
++		return ret;
++
++	of_property_read_u32(ktz->client->dev.of_node, "current-num-sinks", &sinks);
++	ktz->led_on = false;
++	ktz->restore_dimming = true;
++	return ktz8866_write(ktz, BL_EN, BIT(sinks) - 1);
++}
++
++static int ktz8866_bias_enable(struct regulator_dev *rdev)
++{
++	struct ktz8866 *ktz = rdev_get_drvdata(rdev);
++	bool conf;
++	int ret;
++
++	guard(mutex)(&ktz->lock);
++
++	conf = ktz->hwen_low;
++	if (conf) {
++		ktz8866_hwen(ktz, 1);
++		ret = ktz8866_conf(ktz);
++		if (ret)
++			goto off;
++	}
++	ret = ktz8866_bias_check(ktz);
++	if (!ret)
++		ret = ktz8866_write(ktz, LCD_BIAS_CFG1, BIAS_SUPPLY);
++	if (ret)
++		goto off;
++	usleep_range(1000, 2000);
++	ret = ktz8866_write(ktz, LCD_BIAS_CFG1, BIAS_POS);
++	if (ret)
++		goto off;
++	usleep_range(1000, 2000);
++	ret = ktz8866_write(ktz, LCD_BIAS_CFG1, BIAS_POS_NEG);
++	if (ret)
++		goto off;
++	dev_info(&ktz->client->dev, "LCD bias on%s\n", conf ? ", chip configured again" : "");
++	return 0;
++
++off:
++	dev_err(&ktz->client->dev, "LCD bias on: %d\n", ret);
++	ktz8866_write(ktz, LCD_BIAS_CFG1, BIAS_OFF);
++	if (conf)
++		ktz8866_hwen(ktz, 0);
++	return ret;
++}
++
++static int ktz8866_bias_disable(struct regulator_dev *rdev)
++{
++	static const u8 steps[] = { BIAS_POS, BIAS_SUPPLY, BIAS_OFF };
++	struct ktz8866 *ktz = rdev_get_drvdata(rdev);
++	int i, ret;
++
++	guard(mutex)(&ktz->lock);
++
++	if (ktz->led_on)
++		return -EBUSY;
++
++	for (i = 0; i < ARRAY_SIZE(steps); i++) {
++		ret = ktz8866_write(ktz, LCD_BIAS_CFG1, steps[i]);
++		if (ret)
++			return ret;
++		usleep_range(5000, 6000);
++	}
++	if (hwen_off && ktz->enable_gpio && ktz->bias_gpios)
++		ktz8866_hwen(ktz, 0);
++	dev_info(&ktz->client->dev, "LCD bias off%s\n", ktz->hwen_low ? ", HWEN low" : "");
++	return 0;
++}
++
++static int ktz8866_bias_is_enabled(struct regulator_dev *rdev)
++{
++	struct ktz8866 *ktz = rdev_get_drvdata(rdev);
++	unsigned int val;
++	int ret;
++
++	guard(mutex)(&ktz->lock);
++
++	if (ktz->hwen_low)
++		return 0;
++	ret = regmap_read(ktz->regmap, LCD_BIAS_CFG1, &val);
++	return ret ?: (val & BIAS_OUTPUTS) == BIAS_OUTPUTS;
++}
++
++static const struct regulator_ops ktz8866_bias_ops = {
++	.enable = ktz8866_bias_enable,
++	.disable = ktz8866_bias_disable,
++	.is_enabled = ktz8866_bias_is_enabled,
++};
++
++static const struct regulator_desc ktz8866_bias_desc = {
++	.name = "lcd-bias",
++	.of_match = "lcd-bias",
++	.type = REGULATOR_VOLTAGE,
++	.owner = THIS_MODULE,
++	.ops = &ktz8866_bias_ops,
++	.n_voltages = 1,
++};
++
++/* The LCD bias as a regulator for the panel. Registering it changes nothing. */
++static int ktz8866_bias_register(struct ktz8866 *ktz)
++{
++	struct device *dev = &ktz->client->dev;
++	struct device_node *np __free(device_node) = of_get_child_by_name(dev->of_node, "lcd-bias");
++	struct regulator_config cfg = { .dev = dev, .driver_data = ktz };
++	struct regulator_dev *rdev;
++	u32 min = 0, max = 0;
++	int i;
++
++	if (!np)
++		return 0;
++
++	of_property_read_u32(np, "regulator-min-microvolt", &min);
++	of_property_read_u32(np, "regulator-max-microvolt", &max);
++	for (i = 0; i < ARRAY_SIZE(ktz8866_confs); i++)
++		if (min == ktz8866_confs[i].uV && max == ktz8866_confs[i].uV)
++			ktz->conf = &ktz8866_confs[i];
++	if (!ktz->conf)
++		return dev_err_probe(dev, -EINVAL, "LCD bias: no values for %u to %u uV\n",
++				     min, max);
++
++	ktz->bias_desc = ktz8866_bias_desc;
++	ktz->bias_desc.fixed_uV = ktz->conf->uV;
++
++	ktz->bias_gpios = devm_gpiod_get_array_optional(dev, "xiaomi,bias", GPIOD_ASIS);
++	if (IS_ERR(ktz->bias_gpios))
++		return dev_err_probe(dev, PTR_ERR(ktz->bias_gpios), "bias gpios\n");
++
++	cfg.of_node = np;
++	rdev = devm_regulator_register(dev, &ktz->bias_desc, &cfg);
++	return PTR_ERR_OR_ZERO(rdev);
++}
++
+ static void ktz8866_init(struct ktz8866 *ktz)
+ {
+ 	unsigned int val = 0, en = 0;
+@@ -253,6 +501,10 @@ static int ktz8866_probe(struct i2c_client *client)
+ 		return -ENOMEM;
+ 
+ 	ktz->client = client;
++	ret = devm_mutex_init(&client->dev, &ktz->lock);
++	if (ret)
++		return ret;
++	i2c_set_clientdata(client, ktz);
+ 	ktz->regmap = devm_regmap_init_i2c(client, &ktz8866_regmap_config);
+ 	if (IS_ERR(ktz->regmap))
+ 		return dev_err_probe(&client->dev, PTR_ERR(ktz->regmap), "failed to init regmap\n");
+@@ -295,19 +547,21 @@ static int ktz8866_probe(struct i2c_client *client)
+ 
+ 	ktz8866_init(ktz);
+ 
+-	i2c_set_clientdata(client, backlight_dev);
++	ktz->backlight = backlight_dev;
+ 	backlight_update_status(backlight_dev);
+ 
+ 	ret = ktz8866_cooling_register(backlight_dev, &client->dev);
+ 	if (ret)
+ 		return dev_err_probe(&client->dev, ret, "failed to register cooling device\n");
+ 
+-	return 0;
++	return ktz8866_bias_register(ktz);
+ }
+ 
+ static void ktz8866_remove(struct i2c_client *client)
+ {
+-	struct backlight_device *backlight_dev = i2c_get_clientdata(client);
++	struct ktz8866 *ktz = i2c_get_clientdata(client);
++	struct backlight_device *backlight_dev = ktz->backlight;
++
+ 	backlight_dev->props.brightness = 0;
+ 	backlight_update_status(backlight_dev);
+ }

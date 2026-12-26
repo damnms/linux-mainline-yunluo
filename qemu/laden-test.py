@@ -124,7 +124,7 @@ kabel = neu() + [
     ('chiphebt', 22, f'echo 4 >{LT}/befehl'), ('werk', 22, f'echo 3 >{LT}/befehl'),
 ]
 sysfs = neu() + [
-    ('sysfs', 0, f'for p in constant_charge_current constant_charge_voltage input_current_limit; do for v in 9999999 -1; do echo $v >{L}/$p; done; echo "$p $(cat {L}/$p)"; done',
+    ('sysfs', 0, f'for p in constant_charge_current constant_charge_voltage input_current_limit; do for v in 9999999 -1; do echo $v >{L}/$p || echo "$p gesperrt"; done; echo "$p $(cat {L}/$p)"; done',
         f'echo auto >{L}/charge_behaviour; echo "direkt rc=$?"', f'echo 3000000 >{L}/input_current_limit; cat {L}/input_current_limit'),
     ('sysfsdanach', 16, 'true'),
     ('falschewerte', 0, f'for v in 0 101 -5; do echo $v >{A}/charge_control_end_threshold; echo "rc=$?"; done; echo 100 >{A}/charge_control_start_threshold; echo "rc=$?"'),
@@ -343,8 +343,8 @@ pruef = {
     'Kabel weg und wieder da': 'Halt: no-input' in f['kabelweg'] and laedt(f['kabelda']) and 'erkennt 1' in kern(f['kabelda']),
     'Chip hebt Eingangsgrenze: zurueckgesetzt': 'schreibt 0x00 = 0x08' in kern(f['chiphebt']) and laedt(f['chiphebt']),
     'Chip faellt auf Einschaltwerte: erst Stopp, dann Grenzen': '/CE = 1' in reihe(f['werk'])[:3] and laedt(f['werk']),
-    'sysfs: zu hohe und negative Werte wirken nicht': all(x in f['sysfs'] for x in ('constant_charge_current 1984000', 'constant_charge_voltage 4416000', 'input_current_limit 500000')),
-    'sysfs: der Waechter setzt den Ladestrom zurueck': 'schreibt 0x04 = 0x08' in kern(f['sysfs']) and laedt(f['sysfsdanach']),
+    'sysfs: zu hohe und negative Werte wirken nicht': all(x in f['sysfs'] for x in ('constant_charge_current 512000', 'constant_charge_voltage 4416000', 'input_current_limit 500000')),
+    'sysfs: Strom und Spannung nur lesbar': all(f['sysfs'].count(p + ' gesperrt') == 2 for p in ('constant_charge_current', 'constant_charge_voltage', 'input_current_limit')) and laedt(f['sysfsdanach']),
     'sysfs: Lader laesst sich nicht am Waechter vorbei freigeben': re.search(r'direkt rc=[1-9]', f['sysfs']) is not None,
     'falsche Grenzen abgelehnt': len(re.findall(r'^rc=[1-9]', f['falschewerte'], re.M)) == 4,
     'Waechter entladen: Stopp': 'laedt nicht' in reihe(f['waechterweg']) and 'Laden gesperrt' in f['waechterweg'],
@@ -358,7 +358,7 @@ pruef = {
     'Start: erst gesperrt, dann freigegeben': z['selbst'].index('laden: fertig bis Stufe 2') < z['selbst'].index('laden: freigegeben'),
     'Start: Lichttreiber da, Licht noch an': 'licht: fertig' in z['selbst'] and re.search(r'^1\d\d\d$', z['selbst'], re.M) is not None,
     'Licht geht von selbst aus': 'Helligkeit im Chip 0, Licht aus' in z['dunkel2'],
-    'licht dauer 0: Licht bleibt an': 'Helligkeit im Chip 1100, Licht an' in z['bleibthell'],
+    'licht dauer 0: Licht bleibt an': 'Helligkeit im Chip 1822, Licht an' in z['bleibthell'],
     'Start mit stummem Chip: meldet nicht gesperrt': 'rc=1' in z['startstumm'] and 'FEHLT, LADEN NICHT GESPERRT' in z['startstumm'],
     'danach laesst sich der Schutz nachholen': 'rc=0' in z['startgut'] and 'Schutz an' in z['startgut'] and laedt(z['startgut']),
     'Start ohne Waechter: Laden bleibt gesperrt': 'rc=1' in z['ohnewaechter'] and 'FEHLT, Laden im Chip gesperrt' in z['ohnewaechter'] and 'Laden gesperrt' in z['ohnewaechter'],

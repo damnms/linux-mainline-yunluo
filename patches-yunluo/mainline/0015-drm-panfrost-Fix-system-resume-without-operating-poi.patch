@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:30 +0100
+Subject: [PATCH 015/200] drm/panfrost: Fix system resume without operating
+ points
+
+On SoCs with GPU_PM_VREG_OFF the system resume looks up an operating point
+to switch the regulators on again. A devicetree without an OPP table is
+valid and panfrost runs with it, but the lookup fails then, and the GPU
+stays unusable after the first system sleep.
+
+Touch the operating point only when there is a table.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781) with and without an OPP table.
+
+Fixes: 889a2b06f823 ("drm/panfrost: Implement ability to turn on/off regulators in suspend")
+---
+ drivers/gpu/drm/panfrost/panfrost_device.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
+index 40eda3612..9b36b0c1c 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -572,7 +572,9 @@ static int panfrost_device_resume(struct device *dev)
+ 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+ 	int ret;
+ 
+-	if (pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF)) {
++	/* Without operating points there is nothing to restore. */
++	if ((pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF)) &&
++	    pfdev->pfdevfreq.opp_of_table_added) {
+ 		unsigned long freq = pfdev->pfdevfreq.fast_rate;
+ 		struct dev_pm_opp *opp;
+ 
+@@ -599,7 +601,8 @@ static int panfrost_device_resume(struct device *dev)
+ 	if (pfdev->comp->pm_features & BIT(GPU_PM_CLK_DIS))
+ 		panfrost_clks_disable(pfdev, false);
+ err_clk:
+-	if (pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF))
++	if ((pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF)) &&
++	    pfdev->pfdevfreq.opp_of_table_added)
+ 		dev_pm_opp_set_opp(dev, NULL);
+ 	return ret;
+ }
+@@ -616,7 +619,8 @@ static int panfrost_device_suspend(struct device *dev)
+ 	if (pfdev->comp->pm_features & BIT(GPU_PM_CLK_DIS))
+ 		panfrost_clks_disable(pfdev, false);
+ 
+-	if (pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF))
++	if ((pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF)) &&
++	    pfdev->pfdevfreq.opp_of_table_added)
+ 		dev_pm_opp_set_opp(dev, NULL);
+ 
+ 	return 0;

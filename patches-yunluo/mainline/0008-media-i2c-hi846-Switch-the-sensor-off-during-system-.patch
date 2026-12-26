@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 06:46:07 +0100
-Subject: [PATCH 008/196] media: i2c: hi846: Switch the sensor off during
+Subject: [PATCH 008/200] media: i2c: hi846: Switch the sensor off during
  system sleep
 
 The driver has functions for runtime PM only. When the system goes to sleep

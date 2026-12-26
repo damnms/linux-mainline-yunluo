@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:45:05 +0100
+Subject: [PATCH 169/200] serial: 8250_of: Set up the BTIF of the MT6789
+
+The BTIF of the MT6789 has registers besides those of the UART. Set the
+handshake and the interrupt levels to values that fit to the 8250 driver.
+With a transmit level of 0 the BTIF never reports an empty FIFO, and the
+driver would wait for that forever.
+
+The microcontroller behind the BTIF does not listen while it sleeps. A line
+of its own wakes it up. Use the break for that, so that the driver of the
+device behind the interface can do it. Unlike the lines for the modem
+control, the break stays as it is during suspend.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
+Redmi Pad (MT8781) with the commands for the CONNSYS and a scan for
+Bluetooth devices.
+---
+ drivers/tty/serial/8250/8250_of.c | 48 +++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/drivers/tty/serial/8250/8250_of.c b/drivers/tty/serial/8250/8250_of.c
+index b41ca6040..12c77a51b 100644
+--- a/drivers/tty/serial/8250/8250_of.c
++++ b/drivers/tty/serial/8250/8250_of.c
+@@ -6,9 +6,11 @@
+  */
+ 
+ #include <linux/align.h>
++#include <linux/bitfield.h>
+ #include <linux/bits.h>
+ #include <linux/console.h>
+ #include <linux/err.h>
++#include <linux/io.h>
+ #include <linux/math.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
+@@ -116,6 +118,47 @@ static int lpc32xx_handle_irq(struct uart_port *port)
+ 	return 1;
+ }
+ 
++#define MTK_BTIF_DMA_EN			0x4c
++#define   MTK_BTIF_DMA_EN_AUTORST	BIT(2)
++#define MTK_BTIF_TRI_LVL		0x60
++#define   MTK_BTIF_TRI_LVL_RX		GENMASK(6, 4)
++#define   MTK_BTIF_TRI_LVL_TX		GENMASK(3, 0)
++#define MTK_BTIF_WAK			0x64
++#define   MTK_BTIF_WAK_HIGH		BIT(0)
++#define MTK_BTIF_HANDSHAKE		0x6c
++#define   MTK_BTIF_HANDSHAKE_EN		BIT(0)
++
++/* The BTIF has a line of its own for the break, it wakes up the CONNSYS */
++static void mt6789_btif_break_ctl(struct uart_port *port, int break_state)
++{
++	writel(break_state ? 0 : MTK_BTIF_WAK_HIGH,
++	       port->membase + MTK_BTIF_WAK);
++}
++
++/* The BTIF of the MT6789 has registers besides those of the UART */
++static int mt6789_btif_setup(struct uart_port *port)
++{
++	void __iomem *base = ioremap(port->mapbase, port->mapsize);
++
++	if (!base)
++		return -ENOMEM;
++
++	writel(MTK_BTIF_WAK_HIGH, base + MTK_BTIF_WAK);
++	writel(MTK_BTIF_HANDSHAKE_EN, base + MTK_BTIF_HANDSHAKE);
++	/*
++	 * Interrupts for one received byte and for an empty transmit FIFO. With
++	 * a transmit level of 0 the BTIF never reports an empty FIFO.
++	 */
++	writel(FIELD_PREP(MTK_BTIF_TRI_LVL_RX, 1) |
++	       FIELD_PREP(MTK_BTIF_TRI_LVL_TX, 1), base + MTK_BTIF_TRI_LVL);
++	/* No DMA, but the timeout for the last bytes needs the reset */
++	writel(MTK_BTIF_DMA_EN_AUTORST, base + MTK_BTIF_DMA_EN);
++	iounmap(base);
++	port->break_ctl = mt6789_btif_break_ctl;
++
++	return 0;
++}
++
+ /*
+  * Fill a struct uart_port for a given device node
+  */
+@@ -219,6 +262,11 @@ static int of_platform_serial_setup(struct platform_device *ofdev,
+ 	case PORT_NPCM:
+ 		ret = npcm_setup(port);
+ 		break;
++	case PORT_MTK_BTIF:
++		ret = 0;
++		if (of_device_is_compatible(np, "mediatek,mt6789-btif"))
++			ret = mt6789_btif_setup(port);
++		break;
+ 	case PORT_LPC3220:
+ 		port->handle_irq = lpc32xx_handle_irq;
+ 		break;

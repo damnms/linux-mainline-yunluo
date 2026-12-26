@@ -1,0 +1,801 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:45:05 +0100
+Subject: [PATCH 173/200] Bluetooth: btmtkuart: Add support for the MT6789
+
+The CONNSYS loads the firmware here. The firmware takes WMT commands only
+without HCI around them, and the CONNSYS needs this way for its own
+commands, also while Bluetooth is off. For the same reason the flush of HCI
+leaves the receiver of the MT6789 alone.
+
+The microcontroller of the CONNSYS only sleeps after a WMT command.
+Without it the CONNSYS requests the 26 MHz oscillator all the time, and the
+SoC cannot switch it off during suspend, even with both radios off. Send
+the command after 100 ms without traffic, and before suspend. Wake up the
+microcontroller with the break of the serial port before the next command,
+and answer when it wakes up by itself. The order of the steps follows the
+driver of the vendor.
+
+Rarely only the first byte of the answer to the command for the sleep
+arrives, seen shortly after boot. The receiver would take the next answers
+for the rest of it. Drop the incomplete packet, report it, wake up the
+microcontroller and send the command again, up to three times. Why the rest
+of the answer is missing is not known.
+
+Set the address, the settings of the radio and the offsets of the transmit
+power from the factory data of the board. Without them the chip may
+transmit with too much power, so refuse to start then.
+
+The features claim a synchronization train, but the firmware does not know
+the command to read its parameters, so ignore page 2 of the features.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
+Redmi Pad (MT8781): setup, scan for devices, off, suspend, and the
+incomplete answer, after which Bluetooth works again. Measured once each
+during suspend, before the handling of the incomplete answer was added, the
+time with the oscillator off: 0 % without the command for the sleep, 100 %
+with both radios off, 97 % with WLAN connected and 91 % with Bluetooth on
+as well. Not tested: pairing and audio.
+---
+ drivers/bluetooth/Kconfig     |   1 +
+ drivers/bluetooth/btmtkuart.c | 570 +++++++++++++++++++++++++++++++++-
+ 2 files changed, 565 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/bluetooth/Kconfig b/drivers/bluetooth/Kconfig
+index 0dca5e43e..44ee606a6 100644
+--- a/drivers/bluetooth/Kconfig
++++ b/drivers/bluetooth/Kconfig
+@@ -417,6 +417,7 @@ config BT_MTKUART
+ 	depends on BT_HCIUART
+ 	depends on SERIAL_DEV_BUS
+ 	depends on USB || !BT_HCIBTUSB_MTK
++	depends on MTK_CONNSYS || !MTK_CONNSYS
+ 	select BT_HCIUART_H4
+ 	select BT_MTK
+ 	help
+diff --git a/drivers/bluetooth/btmtkuart.c b/drivers/bluetooth/btmtkuart.c
+index 00c43cb6a..5200bdc0f 100644
+--- a/drivers/bluetooth/btmtkuart.c
++++ b/drivers/bluetooth/btmtkuart.c
+@@ -10,19 +10,26 @@
+ 
+ #include <linux/unaligned.h>
+ #include <linux/atomic.h>
++#include <linux/bitfield.h>
+ #include <linux/clk.h>
++#include <linux/completion.h>
++#include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/iopoll.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/serdev.h>
+ #include <linux/skbuff.h>
++#include <linux/soc/mediatek/mtk-connsys.h>
++#include <linux/string_choices.h>
+ #include <linux/usb.h>
++#include <linux/workqueue.h>
+ 
+ #include <net/bluetooth/bluetooth.h>
+ #include <net/bluetooth/hci_core.h>
+@@ -40,6 +47,29 @@
+ #define BTMTKUART_REQUIRED_WAKEUP	4
+ 
+ #define BTMTKUART_FLAG_STANDALONE_HW	 BIT(0)
++#define BTMTKUART_FLAG_CONNSYS		 BIT(1)
++
++/* STP carries several protocols, HCI is number 0 */
++#define MTK_STP_TYPE		GENMASK(14, 12)
++#define MTK_STP_TYPE_WMT	4
++
++/* WMT commands around the sleep of the MCU of the MT6789, and their events */
++#define MT6789_WMT_OP_PM	3
++#define MT6789_PM_SLEEP		1
++#define MT6789_PM_HOST_AWAKE	2
++#define MT6789_PM_WAKEUP	3
++#define MT6789_PM_IDLE_MS	100
++#define MT6789_PM_RETRIES	3
++
++/* Factory data of a board with the MT6789, a record of the NVRAM */
++#define MT6789_NVRAM_NAME	"BT_Addr"
++#define MT6789_NVRAM_SIZE	440
++#define MT6789_NVRAM_RADIO	12
++#define MT6789_NVRAM_RADIO_EXT	36
++#define MT6789_NVRAM_OFFSETS	88
++#define MT6789_OFFSETS_SIZE	96
++#define MT6789_OP_SET_RADIO	0xfc79
++#define MT6789_OP_SET_OFFSETS	0xfc93
+ 
+ struct mtk_stp_hdr {
+ 	u8	prefix;
+@@ -77,6 +107,28 @@ struct btmtkuart_dev {
+ 	u8	stp_pad[6];
+ 	u8	stp_cursor;
+ 	u16	stp_dlen;
++	u8	stp_type;
++
++	/* The firmware of the MT6789 knows WMT commands only without HCI */
++	struct mtk_connsys *connsys;
++	struct completion wmt_done;
++	u8	wmt_buf[64];
++	unsigned int wmt_len;
++
++	/* The MCU of the MT6789 only sleeps when the host allows it */
++	struct mutex pm_lock;	/* protects the state and orders the writes */
++	struct delayed_work sleep_work;
++	struct work_struct wake_work;
++	struct mutex rx_lock;	/* protects the state of the receiver */
++	u8	rx_last[8];	/* the beginning of the last data, for errors */
++	unsigned int rx_last_len;
++	unsigned long rx_time;
++	struct completion pm_done;
++	u8	pm_event;
++	u8	sleep_errors;
++	bool	asleep;
++	bool	keep_awake;
++	bool	wmt_busy;
+ 
+ 	const struct btmtkuart_data *data;
+ 	struct hci_uart hu;
+@@ -84,8 +136,11 @@ struct btmtkuart_dev {
+ 
+ #define btmtkuart_is_standalone(bdev)	\
+ 	((bdev)->data->flags & BTMTKUART_FLAG_STANDALONE_HW)
++#define btmtkuart_is_connsys(bdev)	\
++	((bdev)->data->flags & BTMTKUART_FLAG_CONNSYS)
+ #define btmtkuart_is_builtin_soc(bdev)	\
+-	!((bdev)->data->flags & BTMTKUART_FLAG_STANDALONE_HW)
++	!((bdev)->data->flags & (BTMTKUART_FLAG_STANDALONE_HW | \
++				 BTMTKUART_FLAG_CONNSYS))
+ 
+ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
+ 			    struct btmtk_hci_wmt_params *wmt_params)
+@@ -332,6 +387,8 @@ mtk_stp_split(struct btmtkuart_dev *bdev, const unsigned char *data, int count,
+ 	if (!bdev->stp_dlen && bdev->stp_cursor >= 6) {
+ 		shdr = (struct mtk_stp_hdr *)&bdev->stp_pad[2];
+ 		bdev->stp_dlen = be16_to_cpu(shdr->dlen) & 0x0fff;
++		bdev->stp_type = FIELD_GET(MTK_STP_TYPE,
++					   be16_to_cpu(shdr->dlen));
+ 
+ 		/* Resync STP when unexpected data is being read */
+ 		if (shdr->prefix != 0x80 || bdev->stp_dlen > 2048) {
+@@ -356,6 +413,30 @@ mtk_stp_split(struct btmtkuart_dev *bdev, const unsigned char *data, int count,
+ 	return data;
+ }
+ 
++static void btmtkuart_recv_wmt(struct btmtkuart_dev *bdev, const u8 *data,
++			       int count)
++{
++	/* The driver only looks at the beginning, the calibration is longer */
++	if (bdev->wmt_len < sizeof(bdev->wmt_buf))
++		memcpy(bdev->wmt_buf + bdev->wmt_len, data,
++		       min_t(int, count, sizeof(bdev->wmt_buf) -
++					 bdev->wmt_len));
++	bdev->wmt_len += count;
++
++	/* The last part of the packet */
++	if (bdev->stp_dlen)
++		return;
++
++	if (bdev->wmt_len == 6 && bdev->wmt_buf[1] == MT6789_WMT_OP_PM) {
++		/* May come before the answer to a command */
++		bdev->pm_event = bdev->wmt_buf[4] ? 0 : bdev->wmt_buf[5];
++		bdev->wmt_len = 0;
++		complete(&bdev->pm_done);
++	} else {
++		complete(&bdev->wmt_done);
++	}
++}
++
+ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
+ {
+ 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
+@@ -387,6 +468,18 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
+ 		sz_left -= adv;
+ 		p_left += adv;
+ 
++		if (btmtkuart_is_connsys(bdev) && bdev->stp_type) {
++			if (bdev->stp_type == MTK_STP_TYPE_WMT)
++				btmtkuart_recv_wmt(bdev, p_h4, sz_h4);
++			else
++				bt_dev_info(hdev, "STP type %u: %*ph",
++					    bdev->stp_type, min(sz_h4, 32),
++					    p_h4);
++			sz_left -= sz_h4;
++			p_left += sz_h4;
++			continue;
++		}
++
+ 		bdev->rx_skb = h4_recv_buf(&bdev->hu, bdev->rx_skb, p_h4,
+ 					   sz_h4, mtk_recv_pkts,
+ 					   ARRAY_SIZE(mtk_recv_pkts));
+@@ -403,12 +496,29 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
+ 	}
+ }
+ 
++/* The MCU has something to do, it may sleep some time after that */
++static void mt6789_pm_busy(struct btmtkuart_dev *bdev)
++{
++	mod_delayed_work(system_percpu_wq, &bdev->sleep_work,
++			 msecs_to_jiffies(MT6789_PM_IDLE_MS));
++}
++
+ static size_t btmtkuart_receive_buf(struct serdev_device *serdev,
+ 				    const u8 *data, size_t count)
+ {
+ 	struct btmtkuart_dev *bdev = serdev_device_get_drvdata(serdev);
+ 
+-	btmtkuart_recv(bdev->hdev, data, count);
++	bt_dev_dbg(bdev->hdev, "rx %*ph", (int)count, data);
++	if (btmtkuart_is_connsys(bdev)) {
++		guard(mutex)(&bdev->rx_lock);
++		bdev->rx_time = jiffies;
++		bdev->rx_last_len = count;
++		memcpy(bdev->rx_last, data, min(count, sizeof(bdev->rx_last)));
++		btmtkuart_recv(bdev->hdev, data, count);
++		mt6789_pm_busy(bdev);
++	} else {
++		btmtkuart_recv(bdev->hdev, data, count);
++	}
+ 
+ 	bdev->hdev->stat.byte_rx += count;
+ 
+@@ -433,6 +543,10 @@ static int btmtkuart_open(struct hci_dev *hdev)
+ 	struct device *dev;
+ 	int err;
+ 
++	/* This opens the UART device, too: mt6789_wmt_open() */
++	if (btmtkuart_is_connsys(bdev))
++		return mtk_connsys_power_on(bdev->connsys);
++
+ 	err = serdev_device_open(bdev->serdev);
+ 	if (err) {
+ 		bt_dev_err(hdev, "Unable to open UART device %s",
+@@ -489,6 +603,11 @@ static int btmtkuart_close(struct hci_dev *hdev)
+ 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
+ 	struct device *dev = &bdev->serdev->dev;
+ 
++	if (btmtkuart_is_connsys(bdev)) {
++		mtk_connsys_power_off(bdev->connsys);
++		return 0;
++	}
++
+ 	/* Shutdown the clock and power domain the device requires */
+ 	clk_disable_unprepare(bdev->clk);
+ 	pm_runtime_put_sync(dev);
+@@ -503,12 +622,18 @@ static int btmtkuart_flush(struct hci_dev *hdev)
+ {
+ 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
+ 
+-	/* Flush any pending characters */
++	/* Flush any pending characters, but no command for the sleep */
++	mutex_lock(&bdev->pm_lock);
+ 	serdev_device_write_flush(bdev->serdev);
++	mutex_unlock(&bdev->pm_lock);
+ 	skb_queue_purge(&bdev->txq);
+ 
+ 	cancel_work_sync(&bdev->tx_work);
+ 
++	/* The MCU still sends to us while Bluetooth is off */
++	if (btmtkuart_is_connsys(bdev))
++		return 0;
++
+ 	kfree_skb(bdev->rx_skb);
+ 	bdev->rx_skb = NULL;
+ 
+@@ -604,6 +729,402 @@ static int btmtkuart_change_baudrate(struct hci_dev *hdev)
+ 	return 0;
+ }
+ 
++/*
++ * Drop an incomplete packet, otherwise the receiver takes the next ones for
++ * the rest of it. Rarely only the first byte of the answer to the command for
++ * the sleep arrives. Not if there was something to receive just now.
++ */
++static void mt6789_rx_drop(struct btmtkuart_dev *bdev)
++{
++	guard(mutex)(&bdev->rx_lock);
++
++	if (time_before(jiffies, bdev->rx_time +
++				 msecs_to_jiffies(MT6789_PM_IDLE_MS / 2)))
++		return;
++
++	/* The end of the last packet leaves the cursor behind the tailer */
++	if (bdev->stp_dlen || bdev->stp_cursor != 2 || bdev->rx_skb)
++		dev_warn_ratelimited(&bdev->serdev->dev,
++				     "incomplete packet: %u bytes missing, header %*ph, cursor %u, last %u bytes %*ph\n",
++				     bdev->stp_dlen, 6, bdev->stp_pad,
++				     bdev->stp_cursor, bdev->rx_last_len,
++				     (int)min(bdev->rx_last_len,
++					      sizeof(bdev->rx_last)),
++				     bdev->rx_last);
++
++	kfree_skb(bdev->rx_skb);
++	bdev->rx_skb = NULL;
++	bdev->stp_cursor = 2;
++	bdev->stp_dlen = 0;
++}
++
++/* Called with bdev->pm_lock held */
++static int mt6789_pm_cmd(struct btmtkuart_dev *bdev, u8 action)
++{
++	const u8 cmd[] = { 0x80, MTK_STP_TYPE_WMT << 4, 5, 0,
++			   1, MT6789_WMT_OP_PM, 1, 0, action, 0, 0 };
++	struct serdev_device *serdev = bdev->serdev;
++
++	bdev->wmt_len = 0;
++	bdev->pm_event = 0;
++	reinit_completion(&bdev->pm_done);
++
++	if (action == MT6789_PM_WAKEUP) {
++		/* A sleeping MCU does not listen, but it sees this line */
++		serdev_device_break_ctl(serdev, -1);
++		usleep_range(128, 160);
++		serdev_device_break_ctl(serdev, 0);
++	} else if (serdev_device_write_buf(serdev, cmd, sizeof(cmd)) !=
++		   sizeof(cmd)) {
++		return -EIO;
++	}
++
++	if (!wait_for_completion_timeout(&bdev->pm_done, HZ)) {
++		mt6789_rx_drop(bdev);
++		return -ETIMEDOUT;
++	}
++
++	return bdev->pm_event == action ? 0 : -EPROTO;
++}
++
++/* Called with bdev->pm_lock held */
++static void mt6789_pm_wake(struct btmtkuart_dev *bdev, u8 action)
++{
++	int err, i;
++
++	if (!bdev->asleep)
++		return;
++
++	mtk_connsys_set_wake_irq(bdev->connsys, false);
++	for (i = 0; i < MT6789_PM_RETRIES; i++) {
++		err = mt6789_pm_cmd(bdev, action);
++		if (!err)
++			break;
++		action = MT6789_PM_WAKEUP;
++	}
++	if (err)
++		dev_err(&bdev->serdev->dev, "MCU does not wake up (%d)\n", err);
++
++	bdev->asleep = false;
++	mt6789_pm_busy(bdev);
++}
++
++static void mt6789_sleep_work(struct work_struct *work)
++{
++	struct btmtkuart_dev *bdev = container_of(work, struct btmtkuart_dev,
++						  sleep_work.work);
++	int err;
++
++	guard(mutex)(&bdev->pm_lock);
++
++	if (bdev->asleep || bdev->keep_awake)
++		return;
++
++	if (bdev->wmt_busy || !skb_queue_empty(&bdev->txq)) {
++		mt6789_pm_busy(bdev);
++		return;
++	}
++
++	mt6789_rx_drop(bdev);
++	err = mt6789_pm_cmd(bdev, MT6789_PM_SLEEP);
++	/* Also after an error: waking it up is right in both cases */
++	bdev->asleep = true;
++	if (err) {
++		dev_err(&bdev->serdev->dev, "MCU does not sleep (%d)\n", err);
++		if (++bdev->sleep_errors < MT6789_PM_RETRIES) {
++			/* This also starts the next try */
++			mt6789_pm_wake(bdev, MT6789_PM_WAKEUP);
++			return;
++		}
++	}
++
++	bdev->sleep_errors = 0;
++	mtk_connsys_set_wake_irq(bdev->connsys, true);
++}
++
++static void mt6789_wake_work(struct work_struct *work)
++{
++	struct btmtkuart_dev *bdev = container_of(work, struct btmtkuart_dev,
++						  wake_work);
++
++	guard(mutex)(&bdev->pm_lock);
++	mt6789_pm_wake(bdev, MT6789_PM_HOST_AWAKE);
++}
++
++static void mt6789_tx_work(struct work_struct *work)
++{
++	struct btmtkuart_dev *bdev = container_of(work, struct btmtkuart_dev,
++						  tx_work);
++
++	guard(mutex)(&bdev->pm_lock);
++
++	/* The end of every write brings us here, too */
++	if (!skb_queue_empty(&bdev->txq)) {
++		mt6789_pm_wake(bdev, MT6789_PM_WAKEUP);
++		mt6789_pm_busy(bdev);
++	}
++	btmtkuart_tx_work(work);
++}
++
++/* Called from the interrupt handler */
++static void mt6789_wmt_wake(void *priv)
++{
++	struct btmtkuart_dev *bdev = priv;
++
++	schedule_work(&bdev->wake_work);
++}
++
++static void mt6789_wmt_keep_awake(void *priv, bool on)
++{
++	struct btmtkuart_dev *bdev = priv;
++
++	guard(mutex)(&bdev->pm_lock);
++
++	bdev->keep_awake = on;
++	if (on)
++		mt6789_pm_wake(bdev, MT6789_PM_WAKEUP);
++	else
++		mt6789_pm_busy(bdev);
++}
++
++/*
++ * The CONNSYS needs WMT commands before it can start WLAN or Bluetooth, and
++ * only this interface carries them. They have no HCI around them.
++ */
++static int mt6789_wmt_open(void *priv)
++{
++	struct btmtkuart_dev *bdev = priv;
++	int err;
++
++	err = serdev_device_open(bdev->serdev);
++	if (err)
++		return err;
++
++	/* The BTIF has no CTS, waiting for it would stop everything */
++	serdev_device_set_flow_control(bdev->serdev, false);
++	bdev->stp_cursor = 2;
++	bdev->stp_dlen = 0;
++	bdev->sleep_errors = 0;
++	bdev->rx_time = jiffies;
++	bdev->asleep = false;
++	bdev->keep_awake = true;
++	enable_work(&bdev->wake_work);
++	enable_delayed_work(&bdev->sleep_work);
++
++	return 0;
++}
++
++static void mt6789_wmt_close(void *priv)
++{
++	struct btmtkuart_dev *bdev = priv;
++
++	disable_work_sync(&bdev->wake_work);
++	disable_delayed_work_sync(&bdev->sleep_work);
++	cancel_work_sync(&bdev->tx_work);
++
++	/* The resume must not listen for an MCU which is off */
++	mutex_lock(&bdev->pm_lock);
++	bdev->asleep = false;
++	mutex_unlock(&bdev->pm_lock);
++
++	serdev_device_close(bdev->serdev);
++	skb_queue_purge(&bdev->txq);
++	kfree_skb(bdev->rx_skb);
++	bdev->rx_skb = NULL;
++}
++
++static int mt6789_wmt_send(void *priv, const u8 *cmd, size_t len, u8 *evt,
++			   size_t evt_len)
++{
++	struct btmtkuart_dev *bdev = priv;
++	struct device *dev = &bdev->serdev->dev;
++	struct mtk_stp_hdr *shdr;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = bt_skb_alloc(sizeof(*shdr) + len + MTK_STP_TLR_SIZE, GFP_KERNEL);
++	if (!skb)
++		return -ENOMEM;
++
++	shdr = skb_put(skb, sizeof(*shdr));
++	shdr->prefix = 0x80;
++	shdr->dlen = cpu_to_be16(FIELD_PREP(MTK_STP_TYPE, MTK_STP_TYPE_WMT) |
++				 len);
++	shdr->cs = 0;
++	skb_put_data(skb, cmd, len);
++	skb_put_zero(skb, MTK_STP_TLR_SIZE);
++	hci_skb_pkt_type(skb) = HCI_VENDOR_PKT;
++
++	mutex_lock(&bdev->pm_lock);
++	bdev->wmt_busy = true;
++	bdev->wmt_len = 0;
++	reinit_completion(&bdev->wmt_done);
++	mutex_unlock(&bdev->pm_lock);
++
++	skb_queue_tail(&bdev->txq, skb);
++	btmtkuart_tx_wakeup(bdev);
++
++	if (!wait_for_completion_timeout(&bdev->wmt_done, HCI_INIT_TIMEOUT)) {
++		dev_err(dev, "WMT %*ph: no answer, %u bytes\n", (int)len, cmd,
++			bdev->wmt_len);
++		ret = -ETIMEDOUT;
++		goto out;
++	}
++
++	dev_dbg(dev, "WMT %*ph: answer %*ph, %u bytes\n", (int)len, cmd,
++		min_t(int, bdev->wmt_len, sizeof(bdev->wmt_buf)),
++		bdev->wmt_buf, bdev->wmt_len);
++
++	memcpy(evt, bdev->wmt_buf,
++	       min3(evt_len, sizeof(bdev->wmt_buf), (size_t)bdev->wmt_len));
++	ret = bdev->wmt_len;
++out:
++	mutex_lock(&bdev->pm_lock);
++	bdev->wmt_busy = false;
++	mutex_unlock(&bdev->pm_lock);
++
++	return ret;
++}
++
++static const struct mtk_connsys_wmt_ops mt6789_wmt_ops = {
++	.open = mt6789_wmt_open,
++	.close = mt6789_wmt_close,
++	.send = mt6789_wmt_send,
++	.keep_awake = mt6789_wmt_keep_awake,
++	.wake = mt6789_wmt_wake,
++};
++
++static int btmtkuart_suspend(struct device *dev)
++{
++	struct btmtkuart_dev *bdev = dev_get_drvdata(dev);
++	int i;
++
++	if (!btmtkuart_is_connsys(bdev))
++		return 0;
++
++	/* Without the sleep of the MCU the oscillator of the SoC stays on */
++	for (i = 0; i < MT6789_PM_RETRIES; i++)
++		if (!flush_delayed_work(&bdev->sleep_work))
++			break;
++
++	/* Its data can wait until the serial interface works again */
++	mtk_connsys_set_wake_irq(bdev->connsys, false);
++	flush_work(&bdev->wake_work);
++
++	return 0;
++}
++
++static int btmtkuart_resume(struct device *dev)
++{
++	struct btmtkuart_dev *bdev = dev_get_drvdata(dev);
++
++	if (!btmtkuart_is_connsys(bdev))
++		return 0;
++
++	guard(mutex)(&bdev->pm_lock);
++	if (bdev->asleep)
++		mtk_connsys_set_wake_irq(bdev->connsys, true);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(btmtkuart_pm_ops, btmtkuart_suspend,
++				btmtkuart_resume);
++
++static int mt6789_func_ctrl(struct hci_dev *hdev, bool on)
++{
++	const u8 cmd[] = { 0x01, 0x06, 0x02, 0x00, 0x00, on };
++	u8 evt[5] = {};
++	int len;
++
++	len = mt6789_wmt_send(hci_get_drvdata(hdev), cmd, sizeof(cmd), evt,
++			      sizeof(evt));
++	if (len < 0)
++		return len;
++
++	if (len < sizeof(evt) || evt[0] != 0x02 || evt[1] != cmd[1] ||
++	    evt[4]) {
++		bt_dev_err(hdev, "Failed to switch Bluetooth %s: %*ph",
++			   str_on_off(on), (int)sizeof(evt), evt);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int mt6789_cmd(struct hci_dev *hdev, u16 op, u32 len, const void *data)
++{
++	struct sk_buff *skb;
++
++	skb = __hci_cmd_sync(hdev, op, len, data, HCI_INIT_TIMEOUT);
++	if (IS_ERR(skb)) {
++		bt_dev_err(hdev, "Command 0x%04x failed (%ld)", op,
++			   PTR_ERR(skb));
++		return PTR_ERR(skb);
++	}
++	kfree_skb(skb);
++
++	return 0;
++}
++
++/*
++ * The factory data has the address, the settings of the radio and an offset of
++ * the power for every channel. Most offsets are negative: without them the chip
++ * may transmit with too much power. So there is no Bluetooth without the data.
++ */
++static int mt6789_set_factory_data(struct hci_dev *hdev)
++{
++	const struct firmware *fw;
++	bdaddr_t bdaddr;
++	u8 radio[8];
++	int err;
++
++	err = request_firmware(&fw, MT6789_NVRAM_NAME, &hdev->dev);
++	if (err)
++		return err;
++
++	if (fw->size != MT6789_NVRAM_SIZE) {
++		bt_dev_err(hdev, "Factory data has %zu bytes", fw->size);
++		err = -EINVAL;
++		goto out;
++	}
++
++	baswap(&bdaddr, (const bdaddr_t *)fw->data);
++	err = btmtk_set_bdaddr(hdev, &bdaddr);
++	if (err)
++		goto out;
++
++	memcpy(radio, fw->data + MT6789_NVRAM_RADIO, 6);
++	memcpy(radio + 6, fw->data + MT6789_NVRAM_RADIO_EXT, 2);
++	err = mt6789_cmd(hdev, MT6789_OP_SET_RADIO, sizeof(radio), radio);
++	if (err)
++		goto out;
++
++	err = mt6789_cmd(hdev, MT6789_OP_SET_OFFSETS, MT6789_OFFSETS_SIZE,
++			 fw->data + MT6789_NVRAM_OFFSETS);
++	if (!err)
++		bt_dev_info(hdev, "factory address, radio settings and power offsets set");
++out:
++	release_firmware(fw);
++	return err;
++}
++
++static int mt6789_setup(struct hci_dev *hdev)
++{
++	int err;
++
++	err = mt6789_func_ctrl(hdev, true);
++	if (err)
++		return err;
++
++	return mt6789_set_factory_data(hdev);
++}
++
++static int mt6789_shutdown(struct hci_dev *hdev)
++{
++	return mt6789_func_ctrl(hdev, false);
++}
++
+ static int btmtkuart_setup(struct hci_dev *hdev)
+ {
+ 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
+@@ -838,6 +1359,10 @@ static int btmtkuart_parse_dt(struct serdev_device *serdev)
+ 		bdev->clk = devm_clk_get(&serdev->dev, "ref");
+ 		if (IS_ERR(bdev->clk))
+ 			return PTR_ERR(bdev->clk);
++	} else if (btmtkuart_is_connsys(bdev)) {
++		bdev->connsys = devm_mtk_connsys_get(&serdev->dev);
++		if (IS_ERR(bdev->connsys))
++			return PTR_ERR(bdev->connsys);
+ 	}
+ 
+ 	return 0;
+@@ -866,8 +1391,18 @@ static int btmtkuart_probe(struct serdev_device *serdev)
+ 	if (err < 0)
+ 		return err;
+ 
+-	INIT_WORK(&bdev->tx_work, btmtkuart_tx_work);
++	INIT_WORK(&bdev->tx_work, btmtkuart_is_connsys(bdev) ? mt6789_tx_work :
++							       btmtkuart_tx_work);
+ 	skb_queue_head_init(&bdev->txq);
++	init_completion(&bdev->wmt_done);
++	mutex_init(&bdev->pm_lock);
++	mutex_init(&bdev->rx_lock);
++	init_completion(&bdev->pm_done);
++	/* Both are only on while the MCU runs */
++	INIT_WORK(&bdev->wake_work, mt6789_wake_work);
++	disable_work(&bdev->wake_work);
++	INIT_DELAYED_WORK(&bdev->sleep_work, mt6789_sleep_work);
++	disable_delayed_work(&bdev->sleep_work);
+ 
+ 	/* Initialize and register HCI device */
+ 	hdev = hci_alloc_dev();
+@@ -889,6 +1424,15 @@ static int btmtkuart_probe(struct serdev_device *serdev)
+ 	hdev->shutdown = btmtkuart_shutdown;
+ 	hdev->send     = btmtkuart_send_frame;
+ 	hdev->set_bdaddr = btmtk_set_bdaddr;
++	if (btmtkuart_is_connsys(bdev)) {
++		hdev->setup = mt6789_setup;
++		hdev->shutdown = mt6789_shutdown;
++		/*
++		 * The features have the synchronization train, but the firmware
++		 * does not know the command to read its parameters.
++		 */
++		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LOCAL_EXT_FEATURES_PAGE_2);
++	}
+ 	SET_HCIDEV_DEV(hdev, &serdev->dev);
+ 
+ 	hdev->manufacturer = 70;
+@@ -940,15 +1484,21 @@ static int btmtkuart_probe(struct serdev_device *serdev)
+ 		set_bit(BTMTKUART_REQUIRED_WAKEUP, &bdev->tx_state);
+ 	}
+ 
++	if (btmtkuart_is_connsys(bdev))
++		mtk_connsys_set_wmt(bdev->connsys, &mt6789_wmt_ops, bdev);
++
+ 	err = hci_register_dev(hdev);
+ 	if (err < 0) {
+ 		dev_err(&serdev->dev, "Can't register HCI device\n");
+-		goto err_regulator_disable;
++		goto err_unset_wmt;
+ 	}
+ 
+ 	return 0;
+ 
+-err_regulator_disable:
++err_unset_wmt:
++	if (btmtkuart_is_connsys(bdev))
++		mtk_connsys_set_wmt(bdev->connsys, NULL, NULL);
++
+ 	if (btmtkuart_is_standalone(bdev))
+ 		regulator_disable(bdev->vcc);
+ err_clk_disable_unprepare:
+@@ -971,6 +1521,8 @@ static void btmtkuart_remove(struct serdev_device *serdev)
+ 	}
+ 
+ 	hci_unregister_dev(hdev);
++	if (btmtkuart_is_connsys(bdev))
++		mtk_connsys_set_wmt(bdev->connsys, NULL, NULL);
+ 	hci_free_dev(hdev);
+ }
+ 
+@@ -978,6 +1530,10 @@ static const struct btmtkuart_data mt7622_data __maybe_unused = {
+ 	.fwname = FIRMWARE_MT7622,
+ };
+ 
++static const struct btmtkuart_data mt6789_data __maybe_unused = {
++	.flags = BTMTKUART_FLAG_CONNSYS,
++};
++
+ static const struct btmtkuart_data mt7663_data __maybe_unused = {
+ 	.flags = BTMTKUART_FLAG_STANDALONE_HW,
+ 	.fwname = FIRMWARE_MT7663,
+@@ -990,6 +1546,7 @@ static const struct btmtkuart_data mt7668_data __maybe_unused = {
+ 
+ #ifdef CONFIG_OF
+ static const struct of_device_id mtk_of_match_table[] = {
++	{ .compatible = "mediatek,mt6789-bluetooth", .data = &mt6789_data},
+ 	{ .compatible = "mediatek,mt7622-bluetooth", .data = &mt7622_data},
+ 	{ .compatible = "mediatek,mt7663u-bluetooth", .data = &mt7663_data},
+ 	{ .compatible = "mediatek,mt7668u-bluetooth", .data = &mt7668_data},
+@@ -1004,6 +1561,7 @@ static struct serdev_device_driver btmtkuart_driver = {
+ 	.driver = {
+ 		.name = "btmtkuart",
+ 		.of_match_table = of_match_ptr(mtk_of_match_table),
++		.pm = pm_sleep_ptr(&btmtkuart_pm_ops),
+ 	},
+ };
+ 

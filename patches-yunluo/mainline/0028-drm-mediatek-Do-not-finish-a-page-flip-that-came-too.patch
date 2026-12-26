@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:44:31 +0100
+Subject: [PATCH 028/200] drm/mediatek: Do not finish a page flip that came too
+ late
+
+Without shadow registers and CMDQ, the interrupt at the end of a frame
+writes the new buffer address and finishes the page flip. The address
+counts from the start of the next frame. If the interrupt comes after
+that start, the overlay reads the old buffer for one more frame, while
+user space already draws into it or has freed it.
+
+On the Xiaomi Redmi Pad (MT8781, 1200x2000 at 90 Hz) there are only
+186 us between two frames. With load on CPU 0, the interrupt was up to
+5 ms late. Turning the display off and on 40 times under this load gave
+12000 IOMMU translation faults, because the old buffer was unmapped
+while it was still being read.
+
+Check after writing whether the overlay is reading a frame, and finish
+the flip one frame later in that case.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+
+Fixes: 119f5173628a ("drm/mediatek: Add DRM Driver for Mediatek SoC MT8173.")
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c     | 28 ++++++++++++++++++++-----
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c |  1 +
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.h |  9 ++++++++
+ drivers/gpu/drm/mediatek/mtk_disp_drv.h |  1 +
+ drivers/gpu/drm/mediatek/mtk_disp_ovl.c | 10 +++++++++
+ 5 files changed, 44 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 4ec74da66..7ddf6817b 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -108,7 +108,7 @@ static void mtk_crtc_finish_page_flip(struct mtk_crtc *mtk_crtc)
+ 	}
+ }
+ 
+-static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc)
++static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc, bool late)
+ {
+ 	unsigned long flags;
+ 
+@@ -120,7 +120,8 @@ static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc)
+ #endif
+ 
+ 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+-	if (!mtk_crtc->config_updating && mtk_crtc->pending_needs_vblank) {
++	/* When late, the old buffers are free after the next frame */
++	if (!late && !mtk_crtc->config_updating && mtk_crtc->pending_needs_vblank) {
+ 		mtk_crtc_finish_page_flip(mtk_crtc);
+ 		mtk_crtc->pending_needs_vblank = false;
+ 	}
+@@ -646,24 +647,41 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
+ 	mutex_unlock(&mtk_crtc->hw_lock);
+ }
+ 
++/*
++ * Write the pending configuration between two frames. Returns true if the
++ * next frame has already begun: it still reads the old buffers.
++ */
++static bool mtk_crtc_ddp_config_irq(struct drm_crtc *crtc)
++{
++	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
++	struct mtk_crtc_state *state = to_mtk_crtc_state(crtc->state);
++	bool pending = state->pending_config || mtk_crtc->pending_planes ||
++		       mtk_crtc->pending_async_planes;
++
++	mtk_crtc_ddp_config(crtc, NULL);
++
++	return pending && mtk_ddp_comp_is_running(mtk_crtc->ddp_comp[0]);
++}
++
+ static void mtk_crtc_ddp_irq(void *data)
+ {
+ 	struct drm_crtc *crtc = data;
+ 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+ 	struct mtk_drm_private *priv = crtc->dev->dev_private;
++	bool late = false;
+ 
+ #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+ 	struct drm_device *dev = mtk_crtc->base.dev;
+ 	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
+-		mtk_crtc_ddp_config(crtc, NULL);
++		late = mtk_crtc_ddp_config_irq(crtc);
+ 	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
+ 		drm_err(dev, "mtk_crtc %d CMDQ execute command timeout!\n",
+ 			drm_crtc_index(&mtk_crtc->base));
+ #else
+ 	if (!priv->data->shadow_register)
+-		mtk_crtc_ddp_config(crtc, NULL);
++		late = mtk_crtc_ddp_config_irq(crtc);
+ #endif
+-	mtk_drm_finish_page_flip(mtk_crtc);
++	mtk_drm_finish_page_flip(mtk_crtc, late);
+ }
+ 
+ static int mtk_crtc_enable_vblank(struct drm_crtc *crtc)
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index 282614507..2a66d9dce 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -357,6 +357,7 @@ static const struct mtk_ddp_comp_funcs ddp_ovl = {
+ 	.unregister_vblank_cb = mtk_ovl_unregister_vblank_cb,
+ 	.enable_vblank = mtk_ovl_enable_vblank,
+ 	.disable_vblank = mtk_ovl_disable_vblank,
++	.is_running = mtk_ovl_is_running,
+ 	.supported_rotations = mtk_ovl_supported_rotations,
+ 	.layer_nr = mtk_ovl_layer_nr,
+ 	.layer_check = mtk_ovl_layer_check,
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+index 3f3d43f43..b967a0725 100644
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+@@ -64,6 +64,7 @@ struct mtk_ddp_comp_funcs {
+ 	void (*unregister_vblank_cb)(struct device *dev);
+ 	void (*enable_vblank)(struct device *dev);
+ 	void (*disable_vblank)(struct device *dev);
++	bool (*is_running)(struct device *dev);
+ 	unsigned int (*supported_rotations)(struct device *dev);
+ 	unsigned int (*layer_nr)(struct device *dev);
+ 	int (*layer_check)(struct device *dev,
+@@ -188,6 +189,14 @@ static inline void mtk_ddp_comp_disable_vblank(struct mtk_ddp_comp *comp)
+ 		comp->funcs->disable_vblank(comp->dev);
+ }
+ 
++static inline bool mtk_ddp_comp_is_running(struct mtk_ddp_comp *comp)
++{
++	if (comp->funcs && comp->funcs->is_running)
++		return comp->funcs->is_running(comp->dev);
++
++	return false;
++}
++
+ static inline
+ unsigned int mtk_ddp_comp_supported_rotations(struct mtk_ddp_comp *comp)
+ {
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_drv.h b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+index 679d413bf..2ac86a849 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+@@ -103,6 +103,7 @@ void mtk_ovl_register_vblank_cb(struct device *dev,
+ void mtk_ovl_unregister_vblank_cb(struct device *dev);
+ void mtk_ovl_enable_vblank(struct device *dev);
+ void mtk_ovl_disable_vblank(struct device *dev);
++bool mtk_ovl_is_running(struct device *dev);
+ u32 mtk_ovl_get_blend_modes(struct device *dev);
+ const u32 *mtk_ovl_get_formats(struct device *dev);
+ size_t mtk_ovl_get_num_formats(struct device *dev);
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index efa19d02c..415c36aed 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -20,6 +20,8 @@
+ #include "mtk_disp_drv.h"
+ #include "mtk_drm_drv.h"
+ 
++#define DISP_REG_OVL_STA			0x0000
++#define OVL_RUN						BIT(0)
+ #define DISP_REG_OVL_INTEN			0x0004
+ #define OVL_FME_CPL_INT					BIT(1)
+ #define DISP_REG_OVL_INTSTA			0x0008
+@@ -215,6 +217,14 @@ void mtk_ovl_disable_vblank(struct device *dev)
+ 	writel_relaxed(0x0, ovl->regs + DISP_REG_OVL_INTEN);
+ }
+ 
++/* Whether a frame is being read, false between two frames */
++bool mtk_ovl_is_running(struct device *dev)
++{
++	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
++
++	return readl(ovl->regs + DISP_REG_OVL_STA) & OVL_RUN;
++}
++
+ u32 mtk_ovl_get_blend_modes(struct device *dev)
+ {
+ 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);

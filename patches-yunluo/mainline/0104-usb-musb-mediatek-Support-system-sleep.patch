@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:43:01 +0100
+Subject: [PATCH 104/200] usb: musb: mediatek: Support system sleep
+
+The driver has no suspend functions, so the USB PLL, the bus clock and the
+PHY stay on while the system sleeps. The MCU clock also keeps univpll on.
+As long as that one runs, the firmware of MT6789 does not switch off the
+26 MHz oscillator.
+
+Turn them off in the noirq phase. The interrupt handler and a role change
+by the Type-C controller access the registers and can run until then. A
+host sees a disconnect during the sleep.
+
+After a sleep without the oscillator the controller and its PHY probably
+have lost their registers. The musb core restores the ones it knows. The
+interrupt mask USB_L1INTM, the DMA interrupt mask and the toggle registers
+belong to the MediaTek part. With their reset values the controller would
+raise no interrupt and not answer the host. Write these registers again
+after the resume and run the PHY initialization again. The vendor kernel
+restores the masks, too.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): USB works after 50 sleeps with the oscillator
+off.
+---
+ drivers/usb/musb/mediatek.c | 86 ++++++++++++++++++++++++++++++++-----
+ 1 file changed, 75 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/usb/musb/mediatek.c b/drivers/usb/musb/mediatek.c
+index a735316ab..b1dc4ddde 100644
+--- a/drivers/usb/musb/mediatek.c
++++ b/drivers/usb/musb/mediatek.c
+@@ -242,6 +242,21 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
+ 	return mode == MUSB_OTG ? mtk_otg_switch_init(glue) : 0;
+ }
+ 
++/* Registers of this controller that the musb core does not know */
++static void mtk_musb_init_regs(struct musb *musb)
++{
++	/* Set TX/RX toggle enable */
++	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
++	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
++
++#if defined(CONFIG_USB_INVENTRA_DMA)
++	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
++		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
++#endif
++	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
++		    USBCOM_INT_STATUS | DMA_INT_STATUS);
++}
++
+ static int mtk_musb_init(struct musb *musb)
+ {
+ 	struct device *dev = musb->controller;
+@@ -254,13 +269,11 @@ static int mtk_musb_init(struct musb *musb)
+ 	musb->is_host = false;
+ 	musb->isr = mtk_musb_interrupt;
+ 
+-	/* Set TX/RX toggle enable */
+-	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
+-	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
+-
+ 	ret = phy_init(glue->phy);
+-	if (ret)
++	if (ret) {
++		glue->musb = NULL;
+ 		return ret;
++	}
+ 
+ 	ret = mtk_musb_phy_power(glue, true);
+ 	if (ret)
+@@ -268,16 +281,12 @@ static int mtk_musb_init(struct musb *musb)
+ 
+ 	phy_set_mode(glue->phy, glue->phy_mode);
+ 
+-#if defined(CONFIG_USB_INVENTRA_DMA)
+-	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
+-		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
+-#endif
+-	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
+-		    USBCOM_INT_STATUS | DMA_INT_STATUS);
++	mtk_musb_init_regs(musb);
+ 	return 0;
+ 
+ err_phy_power_on:
+ 	phy_exit(glue->phy);
++	glue->musb = NULL;
+ 	return ret;
+ }
+ 
+@@ -321,6 +330,7 @@ static int mtk_musb_exit(struct musb *musb)
+ 	mtk_musb_phy_power(glue, false);
+ 	phy_exit(glue->phy);
+ 	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
++	glue->musb = NULL;
+ 
+ 	pm_runtime_put_sync(dev);
+ 	pm_runtime_disable(dev);
+@@ -499,6 +509,59 @@ static void mtk_musb_remove(struct platform_device *pdev)
+ 	usb_phy_generic_unregister(usb_phy);
+ }
+ 
++/*
++ * No interrupt handler and no role switch may touch the controller while its
++ * clocks are off, so do this after the interrupts are off.
++ */
++static int mtk_musb_suspend_noirq(struct device *dev)
++{
++	struct mtk_glue *glue = dev_get_drvdata(dev);
++
++	/* Without the controller the clocks and the PHY are off already */
++	if (!glue->musb)
++		return 0;
++
++	if (glue->phy_on)
++		phy_power_off(glue->phy);
++	phy_exit(glue->phy);
++	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
++
++	return 0;
++}
++
++static int mtk_musb_resume_noirq(struct device *dev)
++{
++	struct mtk_glue *glue = dev_get_drvdata(dev);
++	int ret;
++
++	if (!glue->musb)
++		return 0;
++
++	ret = clk_bulk_prepare_enable(MTK_MUSB_CLKS_NUM, glue->clks);
++	if (ret)
++		return ret;
++
++	/* The controller and the PHY lose their registers in deep system sleep */
++	mtk_musb_init_regs(glue->musb);
++
++	ret = phy_init(glue->phy);
++	if (ret)
++		return ret;
++
++	ret = phy_power_on(glue->phy);
++	if (ret)
++		return ret;
++
++	/* phy_init() leaves the PHY awake, but it was off before */
++	if (!glue->phy_on)
++		return phy_power_off(glue->phy);
++
++	return phy_set_mode(glue->phy, glue->phy_mode);
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(mtk_musb_pm_ops, mtk_musb_suspend_noirq,
++			       mtk_musb_resume_noirq);
++
+ #ifdef CONFIG_OF
+ static const struct of_device_id mtk_musb_match[] = {
+ 	{.compatible = "mediatek,mtk-musb",},
+@@ -513,6 +576,7 @@ static struct platform_driver mtk_musb_driver = {
+ 	.driver = {
+ 		   .name = "musb-mtk",
+ 		   .of_match_table = of_match_ptr(mtk_musb_match),
++		   .pm = pm_sleep_ptr(&mtk_musb_pm_ops),
+ 	},
+ };
+ 

@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:56:29 +0100
+Subject: [PATCH 145/200] power: supply: bq25890: Allow the boost mode of the
+ SY6970
+
+The chip can put 5 V on VBUS for devices on the USB port. Turn it on only
+if nothing else is there: no power good, no detection of a port type, and
+at most 2.6 V measured on VBUS. While it is on, check every second and
+turn it off if the chip reports a fault or if more than 5.3 V arrive. This
+does not find a second source of exactly the same voltage.
+
+Turn it off on shutdown even if there is a USB PHY, and refuse to suspend
+as long as it is on.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
+with simulated chips and registers in memory, not yet on the tablet.
+---
+ drivers/power/supply/bq25890_charger.c | 135 ++++++++++++++++++++++++-
+ 1 file changed, 131 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
+index 00d1f7f4c..f49858495 100644
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -45,6 +45,9 @@
+ #define BQ25890_DETECT_TIMEOUT_US	2000000
+ /* Below this input voltage the charger takes less current: 4.5 V */
+ #define BQ25890_VINDPM_4V5		19
++/* Boost mode, SY6970 only: more than this on VBUS comes from outside */
++#define BQ25890_BOOST_MAX_uV		5300000
++#define BQ25890_BOOST_CHECK_MS		1000
+ 
+ enum bq25890_chip_version {
+ 	BQ25890,
+@@ -165,6 +168,11 @@ struct bq25890_device {
+ 	enum power_supply_usb_type lost_type;	/* source before it went away */
+ 	ktime_t lost_time;
+ 
++	/* Boost mode of the SY6970 */
++	struct delayed_work boost_work;
++	bool boost;
++	bool boost_failed;	/* the chip clears the fault when it is read */
++
+ 	struct mutex lock; /* protect state data */
+ };
+ 
+@@ -916,6 +924,15 @@ static int bq25890_get_chip_state(struct bq25890_device *bq,
+ 		*state_fields[i].data = ret;
+ 	}
+ 
++	/* The own output is no source to charge from */
++	if (bq->chip_version == SY6970) {
++		ret = bq25890_field_read(bq, F_OTG_CFG);
++		if (ret < 0)
++			return ret;
++		if (ret)
++			state->online = 0;
++	}
++
+ 	dev_dbg(bq->dev, "S:CHG/PG/HIZ/VSYS=%d/%d/%d/%d, F:CHG/BOOST/BAT/NTC=%d/%d/%d/%d\n",
+ 		state->chrg_status, state->online,
+ 		state->hiz, state->vsys_status,
+@@ -1123,6 +1140,10 @@ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
+ 		return IRQ_NONE;
+ 
+ 	bq25890_detect_update(bq, new_state.online);
++	if (bq->boost && new_state.boost_fault) {
++		bq->boost_failed = true;
++		mod_delayed_work(system_freezable_wq, &bq->boost_work, 0);
++	}
+ 
+ 	if (!memcmp(&bq->state, &new_state, sizeof(new_state)))
+ 		return IRQ_NONE;
+@@ -1423,13 +1444,113 @@ static int bq25890_power_supply_init(struct bq25890_device *bq)
+ 	return PTR_ERR_OR_ZERO(bq->charger);
+ }
+ 
++static int bq25890_sy6970_boost_off(struct bq25890_device *bq)
++{
++	int ret, ret2 = 0;
++
++	ret = bq25890_field_write(bq, F_OTG_CFG, 0);
++	/* With the boost mode off already, the ADC may run for a source */
++	if (bq->boost)
++		ret2 = bq25890_field_write(bq, F_CONV_RATE, 0);
++	if (!ret)
++		bq->boost = false;
++
++	return ret ?: ret2;
++}
++
++/*
++ * Two sources on VBUS would work against each other, and the charger could
++ * feed a power supply. So look for a voltage from outside first.
++ */
++static int bq25890_sy6970_boost_on(struct bq25890_device *bq)
++{
++	struct bq25890_state state;
++	int ret, busy, good, idx;
++
++	ret = bq25890_get_chip_state(bq, &state);
++	if (ret)
++		return ret;
++	if (state.online || state.hiz || bq->port_online)
++		return -EBUSY;
++
++	/* Without an input the ADC runs only on demand */
++	ret = bq25890_field_write(bq, F_CONV_START, 1);
++	if (!ret)
++		ret = regmap_field_read_poll_timeout(bq->rmap_fields[F_CONV_START],
++						     busy, !busy, 25000, 1000000);
++	if (ret)
++		return ret;
++
++	good = bq25890_field_read(bq, F_VBUS_GD);
++	if (good < 0)
++		return good;
++	/* 0 is everything up to 2.6 V */
++	idx = bq25890_field_read(bq, F_VBUSV);
++	if (idx < 0)
++		return idx;
++	if (good || idx)
++		return -EBUSY;
++
++	ret = bq25890_field_write(bq, F_CHG_CFG, 0);
++	if (ret)
++		return ret;
++	ret = bq25890_field_write(bq, F_CONV_RATE, 1);
++	if (ret)
++		return ret;
++
++	bq->boost = true;
++	bq->boost_failed = false;
++	ret = bq25890_field_write(bq, F_OTG_CFG, 1);
++	if (ret) {
++		bq25890_sy6970_boost_off(bq);
++		return ret;
++	}
++	mod_delayed_work(system_freezable_wq, &bq->boost_work,
++			 msecs_to_jiffies(BQ25890_BOOST_CHECK_MS));
++
++	return 0;
++}
++
++/* Turn the output off for good if the chip or the voltage is not as expected */
++static void bq25890_boost_work(struct work_struct *work)
++{
++	struct bq25890_device *bq = container_of(work, struct bq25890_device,
++						 boost_work.work);
++	int on, fault, uv;
++
++	guard(mutex)(&bq->lock);
++	if (!bq->boost)
++		return;
++
++	on = bq25890_field_read(bq, F_OTG_CFG);
++	fault = bq25890_field_read(bq, F_BOOST_FAULT) || bq->boost_failed;
++	uv = bq25890_get_vbus_voltage(bq);
++
++	if (on != 1 || fault || uv < 0 || uv > BQ25890_BOOST_MAX_uV) {
++		dev_err(bq->dev, "VBUS output off: enabled %d, fault %d, %d uV\n",
++			on, fault, uv);
++		if (!bq25890_sy6970_boost_off(bq))
++			return;
++		dev_err(bq->dev, "VBUS output does not turn off\n");
++	}
++
++	queue_delayed_work(system_freezable_wq, &bq->boost_work,
++			   msecs_to_jiffies(BQ25890_BOOST_CHECK_MS));
++}
++
+ static int bq25890_set_otg_cfg(struct bq25890_device *bq, u8 val)
+ {
+ 	int ret;
+ 
+-	/* Nobody has checked the boost mode of this chip yet */
+-	if (val && bq->chip_version == SY6970)
+-		return -EOPNOTSUPP;
++	if (bq->chip_version == SY6970) {
++		guard(mutex)(&bq->lock);
++		ret = val ? bq25890_sy6970_boost_on(bq) :
++			    bq25890_sy6970_boost_off(bq);
++		if (ret)
++			dev_err(bq->dev, "Cannot switch VBUS output %s: %pe\n",
++				val ? "on" : "off", ERR_PTR(ret));
++		return ret;
++	}
+ 
+ 	ret = bq25890_field_write(bq, F_OTG_CFG, val);
+ 	if (ret < 0)
+@@ -1884,6 +2005,7 @@ static int bq25890_probe(struct i2c_client *client)
+ 	mutex_init(&bq->lock);
+ 	INIT_DELAYED_WORK(&bq->pump_express_work, bq25890_pump_express_work);
+ 	INIT_DELAYED_WORK(&bq->detect_work, bq25890_detect_work);
++	INIT_DELAYED_WORK(&bq->boost_work, bq25890_boost_work);
+ 
+ 	bq->rmap = devm_regmap_init_i2c(client, &bq25890_regmap_config);
+ 	if (IS_ERR(bq->rmap))
+@@ -1981,8 +2103,10 @@ static void bq25890_remove(struct i2c_client *client)
+ 		scoped_guard(mutex, &bq->lock) {
+ 			bq->detect_ready = false;
+ 			bq25890_detect_stop(bq);
++			bq25890_sy6970_boost_off(bq);
+ 		}
+ 		cancel_delayed_work_sync(&bq->detect_work);
++		cancel_delayed_work_sync(&bq->boost_work);
+ 		bq25890_field_write(bq, F_CHG_CFG, 0);
+ 	}
+ }
+@@ -1996,7 +2120,7 @@ static void bq25890_shutdown(struct i2c_client *client)
+ 	 * introduce a function change for boards using the usb-phy framework.
+ 	 * This needs to be tested on such a board before making this change.
+ 	 */
+-	if (!IS_ERR_OR_NULL(bq->usb_phy))
++	if (!IS_ERR_OR_NULL(bq->usb_phy) && bq->chip_version != SY6970)
+ 		return;
+ 
+ 	/*
+@@ -2018,6 +2142,9 @@ static int bq25890_suspend(struct device *dev)
+ 	/* Nobody notices another source from here on, so back to 500 mA */
+ 	if (bq->chip_version == SY6970) {
+ 		scoped_guard(mutex, &bq->lock) {
++			/* Nobody would watch the output either */
++			if (bq->boost)
++				return -EBUSY;
+ 			bq->detect_ready = false;
+ 			bq25890_detect_stop(bq);
+ 		}

@@ -8,7 +8,7 @@ kanaele, kanaele2  jeder Kanal, auf dem ein WLAN ohne Radarpruefung laufen kann
 radar    WLAN auf Radarkanal 100, Hotspot auf den Kanaelen, die er selbst waehlt
 wechsel  WLAN wechselt vom gemeinsamen Kanal 36 auf 100, der Hotspot bleibt; danach auf 149, der Hotspot startet dort neu
 dfs      Hotspot auf einem Radarkanal startet nicht, das WLAN bleibt verbunden
-land     Wechsel in ein Land ohne Leistungstabelle beendet Hotspot und WLAN
+land     Wechsel in ein Land, dessen Grenzen die Firmware nicht nimmt, beendet Hotspot und WLAN
 gruppe   Wi-Fi Direct neben dem WLAN geht mit ungenutztem wlan1 wie ohne
 standby  zweimal schlafen mit ungenutztem wlan1, ein Ping weckt
 wlan1 entsteht mit dem Befehl aus android/geraet/init/yunluo-funk.sh.
@@ -49,7 +49,7 @@ FAELLE = {
     'radar': (B + 'for k in 36 6; do an $k; klient; daneben; aus; daneben; done; for k in 44 149 157; do an $k; daneben; aus; done', 'funk-offen trennen aus'),
     'wechsel': (B + 'an 36; klient; router 100; daneben; ping -c 3 -W 5 10.9.8.2 >/run/ping.txt; sag "Klient danach: $(grep received /run/ping.txt)"; router 149; daneben; aus; an 149; daneben; aus', 'funk-offen trennen aus'),
     'dfs': (B + 'an 52 20; daneben; aus; daneben', 'funk-offen trennen aus'),
-    'land': (B + 'an 36; klient; $F iw reg set JP; sleep 12; zeig land; aus', 'funk-offen trennen aus'),
+    'land': (B + 'an 36; klient; $F iw reg set GL; sleep 12; zeig land; aus', 'funk-offen trennen aus'),
     'gruppe': (B + 'export BLEIB=1 MHZ=2437; funk-offen gruppe; zeig gruppe', 'funk-offen trennen aus'),
     'standby': ('funk-offen wlan; wlan1; STANDBY=1 funk-offen verbinden; zeig standby', 'funk-offen aus'),
 }

@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysretq0 <sysretq0@proton.me>
+Date: Tue, 24 Nov 2026 09:30:01 +0000
+Subject: [PATCH 033/200] drm/mediatek: Defer probe until disp-mutex device is
+ bound
+
+mtk_drm_bind() only checked whether of_find_device_by_node() returned a
+platform_device for disp-mutex, not whether mtk-mutex had actually
+probed and set drvdata. When the SPM power-domain controller defers
+(e.g. waiting for a domain-supply regulator), all display components and
+disp-mutex are deferred together; if the DSI/DRM components wake up and
+bind before disp-mutex probes, mtk_crtc_create() -> mtk_mutex_get()
+dereferences NULL drvdata inside deferred_probe_work_func().
+
+Defer mtk_drm_probe() until disp-mutex has bound (drvdata is non-NULL)
+so the component master only binds once disp-mutex is ready, and guard
+mtk_drm_bind() the same way without dropping private->mutex_node on
+-EPROBE_DEFER.
+
+Signed-off-by: sysretq0 <sysretq0@proton.me>
+[damnms: look for all disp-mutex devices before registering anything. The
+probe had registered the device for ovl_adaptor before it returned
+-EPROBE_DEFER, and could run in a loop on MT8188 and MT8195. Found by
+reading the code. Claude Code (Anthropic) wrote these changes. Built only.]
+---
+ drivers/gpu/drm/mediatek/mtk_drm_drv.c | 44 ++++++++++++++++++++++++--
+ 1 file changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+index a171cd7e0..f2d8e09e6 100644
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -627,8 +627,10 @@ static int mtk_drm_bind(struct device *dev)
+ 	int ret, i;
+ 
+ 	pdev = of_find_device_by_node(private->mutex_node);
+-	if (!pdev) {
+-		dev_err(dev, "Waiting for disp-mutex device %pOF\n",
++	if (!pdev || !dev_get_drvdata(&pdev->dev)) {
++		if (pdev)
++			put_device(&pdev->dev);
++		dev_dbg(dev, "Waiting for disp-mutex device %pOF\n",
+ 			private->mutex_node);
+ 		return -EPROBE_DEFER;
+ 	}
+@@ -1052,6 +1054,37 @@ static int mtk_drm_of_ddp_path_build(struct device *dev, struct device_node *nod
+ 	return 0;
+ }
+ 
++/* Whether every disp-mutex this MMSYS could use has been probed. */
++static bool mtk_drm_mutex_ready(struct device_node *parent, int mmsys_id)
++{
++	enum mtk_ddp_comp_type comp_type;
++
++	for_each_available_child_of_node_scoped(parent, node) {
++		struct platform_device *pdev;
++		bool ready;
++		int id;
++
++		if (mtk_drm_of_get_ddp_comp_type(node, &comp_type) ||
++		    comp_type != MTK_DISP_MUTEX)
++			continue;
++
++		id = of_alias_get_id(node, "mutex");
++		if (id >= 0 && id != mmsys_id)
++			continue;
++
++		pdev = of_find_device_by_node(node);
++		if (!pdev)
++			return false;
++
++		ready = dev_get_drvdata(&pdev->dev);
++		put_device(&pdev->dev);
++		if (!ready)
++			return false;
++	}
++
++	return true;
++}
++
+ static int mtk_drm_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1101,6 +1134,13 @@ static int mtk_drm_probe(struct platform_device *pdev)
+ 		private->data = mtk_drm_data;
+ 	}
+ 
++	/*
++	 * Check this before registering ovl_adaptor. Its probe would trigger
++	 * the deferred ones again, over and over.
++	 */
++	if (!mtk_drm_mutex_ready(phandle->parent, private->data->mmsys_id))
++		return -EPROBE_DEFER;
++
+ 	private->all_drm_private = devm_kmalloc_objs(dev,
+ 						     *private->all_drm_private,
+ 						     private->data->mmsys_dev_num);

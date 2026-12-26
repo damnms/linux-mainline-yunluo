@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:46:35 +0100
+Subject: [PATCH 094/200] dt-bindings: input: mediatek,mt6779-keypad: Add
+ MT6789
+
+The keypad controller of the MT6789 has the registers of the MT6779 one,
+the driver needs no change.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../devicetree/bindings/input/mediatek,mt6779-keypad.yaml        | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/input/mediatek,mt6779-keypad.yaml b/Documentation/devicetree/bindings/input/mediatek,mt6779-keypad.yaml
+index f10bd0f1d..ec380de09 100644
+--- a/Documentation/devicetree/bindings/input/mediatek,mt6779-keypad.yaml
++++ b/Documentation/devicetree/bindings/input/mediatek,mt6779-keypad.yaml
+@@ -27,6 +27,7 @@ properties:
+       - items:
+           - enum:
+               - mediatek,mt6572-keypad
++              - mediatek,mt6789-keypad
+               - mediatek,mt6873-keypad
+               - mediatek,mt8183-keypad
+               - mediatek,mt8365-keypad

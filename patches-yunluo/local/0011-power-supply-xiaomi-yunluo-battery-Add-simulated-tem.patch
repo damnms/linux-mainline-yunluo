@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:10:16 +0100
+Subject: [PATCH 11/21] power: supply: xiaomi-yunluo-battery: Add simulated
+ temperatures
+
+For tests only, not for mainline: the module parameters test_temp and
+test_board add a simulated temperature of the battery and of the board.
+They can stop the charging or lower the current, but never allow more.
+Print the changes of the state, too.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/power/supply/xiaomi-yunluo-battery.c | 78 +++++++++++++-------
+ 1 file changed, 53 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/power/supply/xiaomi-yunluo-battery.c b/drivers/power/supply/xiaomi-yunluo-battery.c
+index af233036d..0ed607097 100644
+--- a/drivers/power/supply/xiaomi-yunluo-battery.c
++++ b/drivers/power/supply/xiaomi-yunluo-battery.c
+@@ -108,6 +108,22 @@
+ #define YB_STORED_VALID		BIT(7)
+ #define YB_STORED_MASK		GENMASK(6, 0)
+ 
++#define YB_TEST_OFF		INT_MIN
++
++/*
++ * Test aid: a second temperature that has to allow charging, too. It can stop
++ * charging but never start it. Values outside of the thermistor table count
++ * as unreadable.
++ */
++static int test_temp = YB_TEST_OFF;
++module_param(test_temp, int, 0644);
++MODULE_PARM_DESC(test_temp, "additional simulated temperature in 0.1 degrees Celsius");
++
++/* The same for the sensors on the board. Only the higher value counts. */
++static int test_board = YB_TEST_OFF;
++module_param(test_board, int, 0644);
++MODULE_PARM_DESC(test_board, "additional simulated board temperature in 0.1 degrees Celsius");
++
+ enum yb_reason {
+ 	YB_CHARGING,
+ 	YB_OFF,
+@@ -220,7 +236,8 @@ struct yb {
+ 	int start;
+ 	int end;
+ 	enum yb_reason reason;
+-	struct yb_zone zone;
++	struct yb_zone real;
++	struct yb_zone test;
+ 	struct yb_gauge gauge;
+ 	struct ys soc;
+ };
+@@ -234,6 +251,8 @@ static const int yb_ntc_ohm[] = {
+ 	40900, 33190, 27090, 22220, 18320, 15180, 12640, 10580, 8887, 7500,
+ };
+ 
++#define YB_NTC_LAST	(YB_NTC_FIRST + YB_NTC_STEP * ((int)ARRAY_SIZE(yb_ntc_ohm) - 1))
++
+ static int yb_ntc_to_temp(int mv, int pullup_mv, int *temp)
+ {
+ 	int i, ohm;
+@@ -320,7 +339,7 @@ static int yb_start(struct yb *yb)
+ /* Read the sensors on the board. An unreadable one keeps its last level. */
+ static void yb_measure_board(struct yb *yb)
+ {
+-	int i, mv, temp;
++	int i, mv, temp, test = READ_ONCE(test_board);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(yb->board); i++) {
+ 		struct yb_sensor *s = &yb->board[i];
+@@ -331,6 +350,8 @@ static void yb_measure_board(struct yb *yb)
+ 		if (!s->valid)
+ 			continue;
+ 
++		if (test != YB_TEST_OFF)
++			temp = max(temp, test);
+ 		while (s->level < s->num && temp >= s->table[s->level].temp)
+ 			s->level++;
+ 		while (s->level && temp < s->table[s->level - 1].temp - YB_BOARD_HYST)
+@@ -343,7 +364,7 @@ static int yb_allowed_ua(struct yb *yb, int input_ua)
+ {
+ 	int i, ua = yb->psy->battery_info->constant_charge_current_max_ua;
+ 
+-	if (yb->zone.chilly)
++	if (yb->real.chilly || yb->test.chilly)
+ 		ua = min(ua, YB_CHILLY_UA);
+ 	if (input_ua <= YB_SMALL_INPUT_UA)
+ 		ua = min(ua, YB_SMALL_UA);
+@@ -392,7 +413,7 @@ static int yb_check_limits(struct yb *yb)
+ 			 * would report an overvoltage and lower the system
+ 			 * voltage. Charging is blocked then anyway.
+ 			 */
+-			if (yb->zone.warm && !yb->warm_blocked)
++			if ((yb->real.warm || yb->test.warm) && !yb->warm_blocked)
+ 				target = min(target, YB_WARM_CV_UV);
+ 
+ 			/* No charging with half of the limits in place */
+@@ -429,8 +450,8 @@ static int yb_check_limits(struct yb *yb)
+ 		if (after == before)
+ 			continue;
+ 
+-		dev_dbg(yb->dev, "charger limit %d changed from %d to %d\n",
+-			i, before, after);
++		dev_info(yb->dev, "charger limit %d changed from %d to %d\n",
++			 i, before, after);
+ 		ok = 0;
+ 	}
+ 
+@@ -618,9 +639,9 @@ static void yb_update_soc(struct yb *yb)
+ 		int stored = yb_stored_get(yb);
+ 
+ 		ys_start(&yb->soc, &r, stored);
+-		dev_dbg(yb->dev, "capacity %d %%, stored %d, voltage says %d to %d\n",
+-			yb->soc.shown, stored, yb->soc.lo / YS_PERCENT,
+-			yb->soc.hi / YS_PERCENT);
++		dev_info(yb->dev, "capacity %d %%, stored %d, voltage says %d to %d\n",
++			 yb->soc.shown, stored, yb->soc.lo / YS_PERCENT,
++			 yb->soc.hi / YS_PERCENT);
+ 		shown = -1;
+ 	} else {
+ 		ys_update(&yb->soc, &r);
+@@ -655,7 +676,7 @@ static void yb_zone_store(struct yb *yb, int temp)
+ /* Read everything once. Any failure makes all values invalid. */
+ static int yb_measure(struct yb *yb)
+ {
+-	int ret, uv, temp;
++	int ret, uv, temp, test = READ_ONCE(test_temp);
+ 
+ 	yb->valid = false;
+ 
+@@ -673,12 +694,19 @@ static int yb_measure(struct yb *yb)
+ 		return -ERANGE;
+ 
+ 	yb->temp = temp;
+-	yb_zone_store(yb, temp);
++	yb_zone_store(yb, test == YB_TEST_OFF ? temp : max(temp, min(test, YB_HOT_STOP - 1)));
+ 	yb->volt_uv = uv;
+ 	yb_update_soc(yb);
+ 	yb->valid = true;
+ 
+-	yb_update_zone(&yb->zone, temp);
++	yb_update_zone(&yb->real, temp);
++	if (test == YB_TEST_OFF) {
++		yb->test = (struct yb_zone){ };
++		return 0;
++	}
++	if (test < YB_NTC_FIRST || test > YB_NTC_LAST)
++		return -ERANGE;
++	yb_update_zone(&yb->test, test);
+ 
+ 	return 0;
+ }
+@@ -696,7 +724,7 @@ static void yb_update_limit(struct yb *yb, bool online)
+ 
+ 	if (!online || yb->capacity <= yb->start)
+ 		yb->full = false;
+-	else if (yb->reason == YB_CHARGING && !yb->zone.warm &&
++	else if (yb->reason == YB_CHARGING && !yb->real.warm && !yb->test.warm &&
+ 		 !yb_charger_get(yb, POWER_SUPPLY_PROP_STATUS, &status) &&
+ 		 status == POWER_SUPPLY_STATUS_FULL)
+ 		yb->full = true;
+@@ -725,7 +753,7 @@ static enum yb_reason yb_decide(struct yb *yb)
+ 	if (!online_ret)
+ 		yb_update_limit(yb, online);
+ 
+-	if (!yb->zone.warm)
++	if (!yb->real.warm && !yb->test.warm)
+ 		yb->warm_blocked = false;
+ 	else if (yb->volt_uv >= YB_WARM_CV_UV)
+ 		yb->warm_blocked = true;
+@@ -746,9 +774,9 @@ static enum yb_reason yb_decide(struct yb *yb)
+ 
+ 	if (!yb->wanted)
+ 		return YB_OFF;
+-	if (yb->zone.hot)
++	if (yb->real.hot || yb->test.hot)
+ 		return YB_TOO_HOT;
+-	if (yb->zone.cold)
++	if (yb->real.cold || yb->test.cold)
+ 		return YB_TOO_COLD;
+ 	if (!yb_allowed_ua(yb, INT_MAX))
+ 		return YB_BOARD_HOT;
+@@ -794,13 +822,13 @@ static int yb_evaluate(struct yb *yb)
+ 
+ 	if (reason != yb->reason) {
+ 		if (yb->valid)
+-			dev_dbg(yb->dev, "charging %s, reason %s, %d.%d C, %d mV, about %d %%\n",
+-				reason == YB_CHARGING ? "allowed" : "stopped",
+-				yb_reason_text[reason], yb->temp / 10,
+-				abs(yb->temp % 10), yb->volt_uv / 1000, yb->soc.shown);
++			dev_info(yb->dev, "charging %s, reason %s, %d.%d C, %d mV, about %d %%\n",
++				 reason == YB_CHARGING ? "allowed" : "stopped",
++				 yb_reason_text[reason], yb->temp / 10,
++				 abs(yb->temp % 10), yb->volt_uv / 1000, yb->soc.shown);
+ 		else
+-			dev_dbg(yb->dev, "charging stopped, reason %s\n",
+-				yb_reason_text[reason]);
++			dev_info(yb->dev, "charging stopped, reason %s\n",
++				 yb_reason_text[reason]);
+ 	}
+ 
+ 	/* Suspend would stop charging, so stay awake as long as it runs or is about to */
+@@ -880,11 +908,11 @@ static int yb_health(struct yb *yb)
+ {
+ 	if (!yb->valid)
+ 		return POWER_SUPPLY_HEALTH_UNKNOWN;
+-	if (yb->zone.hot)
++	if (yb->real.hot)
+ 		return POWER_SUPPLY_HEALTH_OVERHEAT;
+-	if (yb->zone.cold)
++	if (yb->real.cold)
+ 		return POWER_SUPPLY_HEALTH_COLD;
+-	if (yb->zone.warm)
++	if (yb->real.warm)
+ 		return POWER_SUPPLY_HEALTH_WARM;
+ 	return POWER_SUPPLY_HEALTH_GOOD;
+ }

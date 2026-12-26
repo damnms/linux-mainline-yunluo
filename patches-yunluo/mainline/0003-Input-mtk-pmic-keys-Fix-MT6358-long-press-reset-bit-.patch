@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Sun, 22 Nov 2026 17:55:00 +0000
-Subject: [PATCH 003/196] Input: mtk-pmic-keys - Fix MT6358 long-press reset
+Subject: [PATCH 003/200] Input: mtk-pmic-keys - Fix MT6358 long-press reset
  bit positions
 
 On MT6358 and MT6366, TOP_RST_MISC (0x14c) places RG_PWRKEY_RST_EN at

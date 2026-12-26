@@ -1,0 +1,1974 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:57 +0100
+Subject: [PATCH 157/200] media: mediatek: Add MT6789 camera interface driver
+
+Add a V4L2 driver for the MIPI CSI-2 receiver (SENINF) and the raw DMA
+engines (CAMSV) of MT6789. It writes RAW10 frames to memory, 16 bits per
+pixel. The image signal processor stays unused; libcamera can process the
+frames in software.
+
+There is one pipeline for each of the two connected ports, with up to four
+D-PHY lanes. Both at the same time are untested.
+
+The register names and offsets come from the vendor kernel,
+drivers/misc/mediatek, GPL-2.0, Copyright (c) MediaTek Inc. That kernel
+leaves the programming to closed camera software in user space. The values
+and the order of the writes were found by disassembling that software and
+by testing on the tablet. No code of it is used.
+
+For system sleep, the driver stops the sensors before any device suspends
+and starts them again after all devices are back.
+
+Claude Code (Anthropic) wrote the code and this text. An earlier version
+was tested on the Xiaomi Redmi Pad (MT8781) with a GC08A3 on four lanes
+and a Hi-846 on two lanes, up to 3264x2448. This version takes photos
+with both there. Streaming across system sleep and lost interrupts are
+tested in QEMU with a stand-in for the hardware only.
+---
+ drivers/media/platform/mediatek/Kconfig       |   1 +
+ drivers/media/platform/mediatek/Makefile      |   1 +
+ drivers/media/platform/mediatek/camif/Kconfig |  17 +
+ .../media/platform/mediatek/camif/Makefile    |   3 +
+ .../mediatek/camif/mt6789-camif-main.c        | 408 +++++++++
+ .../platform/mediatek/camif/mt6789-camif.h    | 150 ++++
+ .../platform/mediatek/camif/mt6789-camsv.c    | 782 ++++++++++++++++++
+ .../platform/mediatek/camif/mt6789-seninf.c   | 512 ++++++++++++
+ 8 files changed, 1874 insertions(+)
+ create mode 100644 drivers/media/platform/mediatek/camif/Kconfig
+ create mode 100644 drivers/media/platform/mediatek/camif/Makefile
+ create mode 100644 drivers/media/platform/mediatek/camif/mt6789-camif-main.c
+ create mode 100644 drivers/media/platform/mediatek/camif/mt6789-camif.h
+ create mode 100644 drivers/media/platform/mediatek/camif/mt6789-camsv.c
+ create mode 100644 drivers/media/platform/mediatek/camif/mt6789-seninf.c
+
+diff --git a/drivers/media/platform/mediatek/Kconfig b/drivers/media/platform/mediatek/Kconfig
+index 84104e2cd..7167a84f8 100644
+--- a/drivers/media/platform/mediatek/Kconfig
++++ b/drivers/media/platform/mediatek/Kconfig
+@@ -2,6 +2,7 @@
+ 
+ comment "Mediatek media platform drivers"
+ 
++source "drivers/media/platform/mediatek/camif/Kconfig"
+ source "drivers/media/platform/mediatek/jpeg/Kconfig"
+ source "drivers/media/platform/mediatek/mdp/Kconfig"
+ source "drivers/media/platform/mediatek/vcodec/Kconfig"
+diff --git a/drivers/media/platform/mediatek/Makefile b/drivers/media/platform/mediatek/Makefile
+index 38e6ba917..8226d7968 100644
+--- a/drivers/media/platform/mediatek/Makefile
++++ b/drivers/media/platform/mediatek/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++obj-y += camif/
+ obj-y += jpeg/
+ obj-y += mdp/
+ obj-y += vcodec/
+diff --git a/drivers/media/platform/mediatek/camif/Kconfig b/drivers/media/platform/mediatek/camif/Kconfig
+new file mode 100644
+index 000000000..88624681c
+--- /dev/null
++++ b/drivers/media/platform/mediatek/camif/Kconfig
+@@ -0,0 +1,17 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config VIDEO_MEDIATEK_MT6789_CAMIF
++	tristate "MediaTek MT6789 camera receiver"
++	depends on V4L_PLATFORM_DRIVERS && VIDEO_DEV && OF
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on COMMON_CLK && PM
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	select VIDEOBUF2_DMA_SG
++	help
++	  MIPI CSI-2 receiver (SENINF with its analog PHY) and the CAMSV DMA
++	  of the MediaTek MT6789. It writes raw Bayer frames to memory, the
++	  image signal processor stays unused.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called mt6789-camif.
+diff --git a/drivers/media/platform/mediatek/camif/Makefile b/drivers/media/platform/mediatek/camif/Makefile
+new file mode 100644
+index 000000000..a2146a4ca
+--- /dev/null
++++ b/drivers/media/platform/mediatek/camif/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++mt6789-camif-y := mt6789-camif-main.o mt6789-seninf.o mt6789-camsv.o
++obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_CAMIF) += mt6789-camif.o
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif-main.c b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
+new file mode 100644
+index 000000000..6f4c33c11
+--- /dev/null
++++ b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
+@@ -0,0 +1,408 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6789 (ISP 6s) camera interface: probe, media graph, debugfs.
++ *
++ * sensor -> mt6789-seninf-csiN -> mt6789-camsvN (/dev/videoN)
++ *
++ * Port 0 of the device tree node is CSI0 and ends in camsv4, port 1 is CSI1
++ * and ends in camsv5.
++ */
++#include <linux/debugfs.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/property.h>
++#include <media/v4l2-fwnode.h>
++
++#include "mt6789-camif.h"
++
++/* The CSI-2 receiver unpacks RAW10, CAMSV writes each pixel into 16 bits */
++#define FMT_10(p) \
++	{ V4L2_PIX_FMT_##p##10, MEDIA_BUS_FMT_##p##10_1X10, 16, 10, 0x2b, 1, 0x0d }
++
++static const struct camif_fmt camif_fmts[] = {
++	FMT_10(SRGGB), FMT_10(SGBRG), FMT_10(SGRBG), FMT_10(SBGGR),
++};
++
++const struct camif_fmt *camif_fmt_by_index(unsigned int i)
++{
++	return i < ARRAY_SIZE(camif_fmts) ? &camif_fmts[i] : NULL;
++}
++
++const struct camif_fmt *camif_fmt_by_mbus(u32 mbus)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(camif_fmts); i++)
++		if (camif_fmts[i].mbus == mbus)
++			return &camif_fmts[i];
++	return NULL;
++}
++
++const struct camif_fmt *camif_fmt_by_fourcc(u32 fourcc)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(camif_fmts); i++)
++		if (camif_fmts[i].fourcc == fourcc)
++			return &camif_fmts[i];
++	return NULL;
++}
++
++/* --- debugfs ------------------------------------------------------------- */
++
++void camif_dump_range(struct seq_file *s, const char *name, void __iomem *base,
++		      u32 start, u32 end)
++{
++	u32 o;
++
++	for (o = start; o < end; o += 4) {
++		if (!((o - start) & 0xf))
++			seq_printf(s, "%s%s %05x:", o == start ? "" : "\n", name, o);
++		seq_printf(s, " %08x", readl(base + o));
++	}
++	seq_puts(s, "\n");
++}
++
++static int regs_show(struct seq_file *s, void *unused)
++{
++	struct camif *camif = s->private;
++	unsigned int i;
++
++	/* Without a running stream the block has no clock and no power */
++	if (pm_runtime_get_if_active(camif->dev) <= 0) {
++		seq_puts(s, "off, start a stream first\n");
++		return 0;
++	}
++	camif_seninf_dump_common(camif, s);
++	for (i = 0; i < CAMIF_NUM_PIPES; i++) {
++		if (!vb2_is_streaming(&camif->sv[i].queue))
++			continue;
++		camif_seninf_dump(&camif->si[i], s);
++		camif_camsv_dump(&camif->sv[i], s);
++	}
++	pm_runtime_put(camif->dev);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(regs);
++
++/* --- Async sensors ------------------------------------------------------- */
++
++struct camif_async {
++	struct v4l2_async_connection asc;
++	struct camif_seninf *si;
++};
++
++static struct camif *notifier_to_camif(struct v4l2_async_notifier *n)
++{
++	return container_of(n, struct camif, notifier);
++}
++
++/*
++ * The subdev nodes appear with the sensor, not in complete(): one camera has
++ * to work although the other one is missing.
++ */
++static int camif_bound(struct v4l2_async_notifier *notifier,
++		       struct v4l2_subdev *sensor,
++		       struct v4l2_async_connection *asc)
++{
++	struct camif *camif = notifier_to_camif(notifier);
++	struct camif_seninf *si = container_of(asc, struct camif_async, asc)->si;
++	int pad, ret;
++
++	pad = media_entity_get_fwnode_pad(&sensor->entity, asc->match.fwnode,
++					  MEDIA_PAD_FL_SOURCE);
++	if (pad < 0)
++		return pad;
++	ret = media_create_pad_link(&sensor->entity, pad, &si->sd.entity, 0,
++				    MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
++	if (ret)
++		return ret;
++	si->sensor = sensor;
++	si->sensor_pad = pad;
++	dev_info(camif->dev, "%s on %s\n", sensor->name, si->sd.name);
++
++	return v4l2_device_register_subdev_nodes(&camif->v4l2_dev);
++}
++
++static void camif_unbind(struct v4l2_async_notifier *notifier,
++			 struct v4l2_subdev *sensor,
++			 struct v4l2_async_connection *asc)
++{
++	container_of(asc, struct camif_async, asc)->si->sensor = NULL;
++}
++
++/* A focus motor binds after its sensor, its node is still missing then */
++static int camif_complete(struct v4l2_async_notifier *notifier)
++{
++	return v4l2_device_register_subdev_nodes(notifier->v4l2_dev);
++}
++
++static const struct v4l2_async_notifier_operations camif_async_ops = {
++	.bound = camif_bound,
++	.complete = camif_complete,
++	.unbind = camif_unbind,
++};
++
++static int camif_parse_ports(struct camif *camif)
++{
++	struct fwnode_handle *ep;
++	struct camif_async *ca;
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < CAMIF_NUM_PIPES; i++) {
++		struct v4l2_fwnode_endpoint bus = {
++			.bus_type = V4L2_MBUS_CSI2_DPHY,
++		};
++		unsigned int l;
++
++		ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(camif->dev), i, 0, 0);
++		if (!ep)
++			continue;
++		ret = v4l2_fwnode_endpoint_parse(ep, &bus);
++		if (ret)
++			goto err_put;
++		camif->si[i].num_lanes = bus.bus.mipi_csi2.num_data_lanes;
++		/* Lane swapping is not implemented */
++		for (l = 0; l < camif->si[i].num_lanes; l++)
++			if (bus.bus.mipi_csi2.data_lanes[l] != l + 1)
++				ret = -EINVAL;
++		if (ret || !l || l > 4) {
++			dev_err(camif->dev, "port %u: data-lanes not supported\n", i);
++			ret = -EINVAL;
++			goto err_put;
++		}
++		ca = v4l2_async_nf_add_fwnode_remote(&camif->notifier, ep,
++						     struct camif_async);
++		fwnode_handle_put(ep);
++		if (IS_ERR(ca)) {
++			/* -ENOTCONN: the sensor node is disabled */
++			if (PTR_ERR(ca) == -ENOTCONN)
++				continue;
++			return PTR_ERR(ca);
++		}
++		ca->si = &camif->si[i];
++	}
++	return 0;
++
++err_put:
++	fwnode_handle_put(ep);
++	return ret;
++}
++
++/* --- Probe --------------------------------------------------------------- */
++
++static int camif_runtime_suspend(struct device *dev)
++{
++	struct camif *camif = dev_get_drvdata(dev);
++
++	clk_bulk_disable_unprepare(camif->num_clks, camif->clks);
++	return 0;
++}
++
++static int camif_runtime_resume(struct device *dev)
++{
++	struct camif *camif = dev_get_drvdata(dev);
++
++	return clk_bulk_prepare_enable(camif->num_clks, camif->clks);
++}
++
++/*
++ * The pipeline has to stop before the sensors go to sleep and to start after
++ * they are back, and their order towards this device is not defined.
++ */
++static int camif_prepare(struct device *dev)
++{
++	struct camif *camif = dev_get_drvdata(dev);
++	unsigned int i;
++
++	for (i = 0; i < CAMIF_NUM_PIPES; i++)
++		camif_camsv_suspend(&camif->sv[i]);
++	return 0;
++}
++
++static void camif_complete_sleep(struct device *dev)
++{
++	struct camif *camif = dev_get_drvdata(dev);
++	unsigned int i;
++
++	for (i = 0; i < CAMIF_NUM_PIPES; i++)
++		camif_camsv_resume(&camif->sv[i]);
++}
++
++static const struct dev_pm_ops camif_pm_ops = {
++	.prepare = pm_sleep_ptr(camif_prepare),
++	.complete = pm_sleep_ptr(camif_complete_sleep),
++	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
++	RUNTIME_PM_OPS(camif_runtime_suspend, camif_runtime_resume, NULL)
++};
++
++static int camif_probe(struct platform_device *pdev)
++{
++	static const char * const sv_names[] = { "camsv4", "camsv5" };
++	struct device *dev = &pdev->dev;
++	struct camif *camif;
++	int ret, i, nsi = 0, nsv = 0;
++
++	camif = devm_kzalloc(dev, sizeof(*camif), GFP_KERNEL);
++	if (!camif)
++		return -ENOMEM;
++	camif->dev = dev;
++	mutex_init(&camif->hw_lock);
++	platform_set_drvdata(pdev, camif);
++
++	camif->seninf = devm_platform_ioremap_resource_byname(pdev, "seninf");
++	if (IS_ERR(camif->seninf))
++		return PTR_ERR(camif->seninf);
++	camif->ana = devm_platform_ioremap_resource_byname(pdev, "csi-ana");
++	if (IS_ERR(camif->ana))
++		return PTR_ERR(camif->ana);
++
++	camif->num_clks = devm_clk_bulk_get_all(dev, &camif->clks);
++	if (camif->num_clks < 0)
++		return dev_err_probe(dev, camif->num_clks, "clocks\n");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
++	if (ret)
++		return dev_err_probe(dev, ret, "DMA mask\n");
++	dma_set_max_seg_size(dev, UINT_MAX);
++
++	for (i = 0; i < CAMIF_NUM_PIPES; i++) {
++		struct camif_seninf *si = &camif->si[i];
++		struct camif_camsv *sv = &camif->sv[i];
++
++		si->camif = camif;
++		si->index = i;
++		si->csi = i;
++		si->intf = 2 * i;
++		si->mux = i;
++		si->cammux = 7 + i;	/* camsvN sits on CAM mux N + 3 */
++		si->num_lanes = 4;
++
++		sv->camif = camif;
++		sv->index = i;
++		spin_lock_init(&sv->slock);
++		INIT_LIST_HEAD(&sv->bufs);
++		sv->base = devm_platform_ioremap_resource_byname(pdev, sv_names[i]);
++		if (IS_ERR(sv->base))
++			return PTR_ERR(sv->base);
++		camif->sv_irq[i] = platform_get_irq_byname(pdev, sv_names[i]);
++		if (camif->sv_irq[i] < 0)
++			return camif->sv_irq[i];
++	}
++
++	/* The handler looks at the runtime PM state, so that comes first */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++	for (i = 0; i < CAMIF_NUM_PIPES; i++) {
++		ret = devm_request_irq(dev, camif->sv_irq[i], camif_camsv_irq, 0,
++				       sv_names[i], &camif->sv[i]);
++		if (ret)
++			return dev_err_probe(dev, ret, "irq %s\n", sv_names[i]);
++	}
++
++	camif->mdev.dev = dev;
++	strscpy(camif->mdev.model, "MT6789 camera interface",
++		sizeof(camif->mdev.model));
++	media_device_init(&camif->mdev);
++	camif->v4l2_dev.mdev = &camif->mdev;
++	ret = v4l2_device_register(dev, &camif->v4l2_dev);
++	if (ret)
++		goto err_mdev;
++
++	for (; nsi < CAMIF_NUM_PIPES; nsi++) {
++		ret = camif_seninf_register(&camif->si[nsi]);
++		if (ret)
++			goto err_entities;
++	}
++	for (; nsv < CAMIF_NUM_PIPES; nsv++) {
++		ret = camif_camsv_register(&camif->sv[nsv]);
++		if (ret)
++			goto err_entities;
++	}
++	for (i = 0; i < CAMIF_NUM_PIPES; i++) {
++		ret = media_create_pad_link(&camif->si[i].sd.entity, 1,
++					    &camif->sv[i].vdev.entity, 0,
++					    MEDIA_LNK_FL_ENABLED |
++					    MEDIA_LNK_FL_IMMUTABLE);
++		if (ret)
++			goto err_entities;
++	}
++
++	/* The nodes of the receiver do not wait for a sensor */
++	ret = v4l2_device_register_subdev_nodes(&camif->v4l2_dev);
++	if (ret)
++		goto err_entities;
++	ret = media_device_register(&camif->mdev);
++	if (ret)
++		goto err_entities;
++
++	v4l2_async_nf_init(&camif->notifier, &camif->v4l2_dev);
++	camif->notifier.ops = &camif_async_ops;
++	ret = camif_parse_ports(camif);
++	if (!ret)
++		ret = v4l2_async_nf_register(&camif->notifier);
++	if (ret) {
++		dev_err_probe(dev, ret, "sensors\n");
++		goto err_notifier;
++	}
++
++	camif->debugfs = debugfs_create_dir("mt6789-camif", NULL);
++	debugfs_create_file("regs", 0400, camif->debugfs, camif, &regs_fops);
++	return 0;
++
++err_notifier:
++	v4l2_async_nf_cleanup(&camif->notifier);
++	media_device_unregister(&camif->mdev);
++err_entities:
++	while (nsv--)
++		camif_camsv_unregister(&camif->sv[nsv]);
++	while (nsi--)
++		camif_seninf_unregister(&camif->si[nsi]);
++	v4l2_device_unregister(&camif->v4l2_dev);
++err_mdev:
++	media_device_cleanup(&camif->mdev);
++	return ret;
++}
++
++static void camif_remove(struct platform_device *pdev)
++{
++	struct camif *camif = platform_get_drvdata(pdev);
++	int i;
++
++	debugfs_remove_recursive(camif->debugfs);
++	for (i = 0; i < CAMIF_NUM_PIPES; i++)
++		camif_camsv_unregister(&camif->sv[i]);
++	v4l2_async_nf_unregister(&camif->notifier);
++	v4l2_async_nf_cleanup(&camif->notifier);
++	media_device_unregister(&camif->mdev);
++	for (i = 0; i < CAMIF_NUM_PIPES; i++)
++		camif_seninf_unregister(&camif->si[i]);
++	v4l2_device_unregister(&camif->v4l2_dev);
++	media_device_cleanup(&camif->mdev);
++}
++
++static const struct of_device_id camif_of_match[] = {
++	{ .compatible = "mediatek,mt6789-camif" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, camif_of_match);
++
++static struct platform_driver camif_driver = {
++	.probe = camif_probe,
++	.remove = camif_remove,
++	.driver = {
++		.name = "mt6789-camif",
++		.of_match_table = camif_of_match,
++		.pm = pm_ptr(&camif_pm_ops),
++	},
++};
++module_platform_driver(camif_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6789 camera interface (SENINF + CAMSV)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif.h b/drivers/media/platform/mediatek/camif/mt6789-camif.h
+new file mode 100644
+index 000000000..6c8d19f35
+--- /dev/null
++++ b/drivers/media/platform/mediatek/camif/mt6789-camif.h
+@@ -0,0 +1,150 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * MediaTek MT6789 (ISP 6s) camera interface: SENINF CSI-2 receiver and
++ * CAMSV raw DMA. No ISP processing.
++ */
++#ifndef MT6789_CAMIF_H
++#define MT6789_CAMIF_H
++
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/io.h>
++#include <linux/list.h>
++#include <linux/mutex.h>
++#include <linux/seq_file.h>
++#include <linux/spinlock.h>
++#include <media/media-device.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-dev.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-subdev.h>
++#include <media/videobuf2-v4l2.h>
++
++#define CAMIF_NUM_PIPES		2
++/* log2 of the pixels per clock between SENINF mux and CAMSV */
++#define CAMIF_PIXEL_MODE	1
++#define CAMIF_DEF_WIDTH		1920
++#define CAMIF_DEF_HEIGHT	1080
++#define CAMIF_MIN_SIZE		32
++#define CAMIF_MAX_WIDTH		4224
++#define CAMIF_MAX_HEIGHT	3136
++
++struct camif;
++
++struct camif_fmt {
++	u32 fourcc;
++	u32 mbus;
++	u8 bpp;		/* bits per pixel in memory */
++	u8 raw_bits;	/* bits per pixel on the bus */
++	u8 dt;		/* CSI-2 data type */
++	u8 tg_fmt;	/* CAMSV FMT_SEL */
++	u8 pak_mode;	/* CAMSV PAK mode */
++};
++
++struct camif_seninf {
++	struct camif *camif;
++	unsigned int index;	/* pipe and DT port number */
++	unsigned int csi;	/* CSI PHY number */
++	unsigned int intf;	/* SENINF instance behind that PHY */
++	unsigned int mux;	/* SENINF mux used by this pipe */
++	unsigned int cammux;	/* CAM mux feeding the CAMSV */
++	unsigned int num_lanes;
++
++	struct v4l2_subdev sd;
++	struct media_pad pads[2];
++
++	struct v4l2_subdev *sensor;
++	unsigned int sensor_pad;
++};
++
++struct camif_buffer {
++	struct vb2_v4l2_buffer vb;
++	struct list_head list;
++	dma_addr_t dma;
++};
++
++struct camif_camsv {
++	struct camif *camif;
++	unsigned int index;
++	void __iomem *base;
++
++	struct video_device vdev;
++	struct media_pad pad;
++	struct vb2_queue queue;
++	struct mutex lock;	/* serialises the video node and its queue */
++
++	struct v4l2_pix_format pix;
++	const struct camif_fmt *fmt;
++
++	spinlock_t slock;	/* protects the fields below */
++	struct list_head bufs;
++	struct camif_buffer *active;	/* written by the current frame */
++	struct camif_buffer *pending;	/* programmed for the next frame */
++	bool streaming;		/* the hardware runs */
++	bool suspended;		/* it goes on after system sleep */
++	bool skip_frame;	/* see sv_frame_end() */
++	u32 sequence;
++
++	/* Statistics, shown in debugfs */
++	u32 n_irq, n_sof, n_done, n_lost, n_reused, n_err;
++	u32 last_err;
++	unsigned long storm_start;
++	u32 storm_count;
++};
++
++struct camif {
++	struct device *dev;
++	void __iomem *seninf;
++	void __iomem *ana;
++	struct clk_bulk_data *clks;
++	int num_clks;
++
++	struct media_device mdev;
++	struct v4l2_device v4l2_dev;
++	struct v4l2_async_notifier notifier;
++
++	struct mutex hw_lock;	/* registers shared by both SENINF pipes */
++	struct camif_seninf si[CAMIF_NUM_PIPES];
++	struct camif_camsv sv[CAMIF_NUM_PIPES];
++	int sv_irq[CAMIF_NUM_PIPES];
++
++	struct dentry *debugfs;
++};
++
++static inline void camif_rmw(void __iomem *reg, u32 mask, u32 val)
++{
++	writel((readl(reg) & ~mask) | (val & mask), reg);
++}
++
++static inline void camif_set(void __iomem *reg, u32 bits)
++{
++	camif_rmw(reg, bits, bits);
++}
++
++static inline void camif_clr(void __iomem *reg, u32 bits)
++{
++	camif_rmw(reg, bits, 0);
++}
++
++void camif_dump_range(struct seq_file *s, const char *name, void __iomem *base,
++		      u32 start, u32 end);
++
++const struct camif_fmt *camif_fmt_by_mbus(u32 mbus);
++const struct camif_fmt *camif_fmt_by_fourcc(u32 fourcc);
++const struct camif_fmt *camif_fmt_by_index(unsigned int i);
++
++int camif_seninf_register(struct camif_seninf *si);
++void camif_seninf_unregister(struct camif_seninf *si);
++void camif_seninf_dump(struct camif_seninf *si, struct seq_file *s);
++void camif_seninf_dump_common(struct camif *camif, struct seq_file *s);
++
++int camif_camsv_register(struct camif_camsv *sv);
++void camif_camsv_unregister(struct camif_camsv *sv);
++void camif_camsv_suspend(struct camif_camsv *sv);
++void camif_camsv_resume(struct camif_camsv *sv);
++irqreturn_t camif_camsv_irq(int irq, void *data);
++void camif_camsv_dump(struct camif_camsv *sv, struct seq_file *s);
++
++#endif
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-camsv.c b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
+new file mode 100644
+index 000000000..082090cc4
+--- /dev/null
++++ b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
+@@ -0,0 +1,782 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6789 CAMSV: writes the raw stream of one CAM mux to memory.
++ *
++ * The register offsets come from the GPL-2.0 kernel of the vendor
++ * (cameraisp/src/isp_6s/cam_regs.h). It leaves the programming to closed camera
++ * software in user space. Offsets which are missing there, the values and their
++ * order were found by disassembling that software and by testing on a tablet;
++ * no code of it is used here.
++ */
++#include <linux/delay.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <media/v4l2-common.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-ioctl.h>
++#include <media/videobuf2-dma-sg.h>
++
++#include "mt6789-camif.h"
++
++#define SV_MODULE_EN		0x010
++#define  SV_TG_EN		BIT(0)
++#define  SV_PAK_EN		BIT(2)
++#define  SV_PAK_SEL		BIT(3)
++#define  SV_IMGO_EN		BIT(4)
++#define  SV_DB_EN		BIT(30)
++#define SV_FMT_SEL		0x014
++#define SV_INT_EN		0x018
++#define SV_INT_STATUS		0x01c
++#define  SV_INT_VS		BIT(0)
++#define  SV_INT_TG_ERR		BIT(4)
++#define  SV_INT_TG_GBERR	BIT(5)
++#define  SV_INT_SOF		BIT(6)
++#define  SV_INT_HW_DONE		BIT(11)
++#define  SV_INT_SW_DONE		BIT(12)
++#define  SV_INT_DMA_ERR		BIT(16)
++#define  SV_INT_OVERRUN		BIT(17)
++#define  SV_INT_ERR		(SV_INT_TG_ERR | SV_INT_TG_GBERR | \
++				 SV_INT_DMA_ERR | SV_INT_OVERRUN)
++#define  SV_INT_ALL		(SV_INT_VS | SV_INT_SOF | SV_INT_HW_DONE | \
++				 SV_INT_SW_DONE | SV_INT_ERR)
++#define SV_SW_CTL		0x020
++#define SV_IMGO_FBC		0x02c
++#define  SV_RCNT_INC		BIT(0)
++#define SV_CLK_EN		0x030
++#define  SV_CLK_ALL		(BIT(0) | BIT(2) | BIT(15))
++#define SV_PAK			0x04c
++#define SV_DCIF_SET		0x058
++#define SV_SUB_CTRL		0x05c
++#define SV_TG_SEN_MODE		0x130
++#define  SV_TG_CMOS_EN		BIT(0)
++#define  SV_TG_DBL_LSB		BIT(1)
++#define  SV_TG_DBL_MSB		BIT(13)
++#define  SV_TG_TIME_STP_EN	BIT(16)
++#define SV_TG_VF_CON		0x134
++#define  SV_TG_VF_EN		BIT(0)
++#define  SV_TG_SINGLE		BIT(1)
++#define SV_TG_GRAB_PXL		0x138
++#define SV_TG_GRAB_LIN		0x13c
++#define SV_TG_PATH_CFG		0x140
++#define SV_TG_FRMSIZE_ST	0x168
++#define SV_TG_INTER_ST		0x16c
++#define  SV_TG_STATE		GENMASK(13, 8)
++#define  SV_TG_STATE_IDLE	0x100
++#define SV_TG_SUB_PERIOD	0x1a4
++#define SV_PAK_CON		0x2d0
++#define SV_DMA_SPECIAL		0x418
++#define SV_IMGO_BASE		0x420
++#define SV_IMGO_OFST		0x428
++#define SV_IMGO_XSIZE		0x430
++#define SV_IMGO_YSIZE		0x434
++#define SV_IMGO_STRIDE		0x438
++#define  SV_IMGO_BUS_16BIT	0x08030000
++#define SV_IMGO_CON0		0x43c
++#define SV_IMGO_CON1		0x440
++#define SV_IMGO_CON2		0x444
++#define SV_IMGO_CROP		0x448
++#define SV_DMA_7B0		0x7b0
++#define SV_DMA_7C4		0x7c4
++#define SV_FH_EN		0x800
++#define SV_FBC_CTL1		0xa00
++#define SV_FBC_CTL2		0xa04
++#define  SV_FBC_DB_EN		BIT(9)
++#define  SV_FBC_BIT10		BIT(10)
++#define  SV_FBC_MODE		BIT(11)
++#define  SV_FBC_EN		BIT(15)
++
++static struct camif_buffer *to_buf(struct vb2_buffer *vb)
++{
++	return container_of(to_vb2_v4l2_buffer(vb), struct camif_buffer, vb);
++}
++
++/* --- Hardware ------------------------------------------------------------ */
++
++static int sv_reset(struct camif_camsv *sv)
++{
++	u32 val;
++	int ret;
++
++	writel(0, sv->base + SV_SW_CTL);
++	writel(1, sv->base + SV_SW_CTL);
++	ret = readl_poll_timeout(sv->base + SV_SW_CTL, val, (val & 3) == 3,
++				 10, 20000);
++	if (ret)
++		dev_warn(sv->camif->dev, "%s: reset not acknowledged (0x%x)\n",
++			 sv->vdev.name, val);
++	writel(4, sv->base + SV_SW_CTL);
++	writel(0, sv->base + SV_SW_CTL);
++	return ret;
++}
++
++/*
++ * IMGO takes the low 32 bits. The upper IOVA bits are constant for the camera
++ * larb and are added by the SMI larb, see the IOVA regions of the MT6789 M4U.
++ */
++static void sv_program(struct camif_camsv *sv, struct camif_buffer *buf)
++{
++	writel(lower_32_bits(buf->dma), sv->base + SV_IMGO_BASE);
++	writel(SV_RCNT_INC, sv->base + SV_IMGO_FBC);
++}
++
++static void sv_configure(struct camif_camsv *sv)
++{
++	const struct camif_fmt *f = sv->fmt;
++	void __iomem *b = sv->base;
++	u32 bytes = ALIGN(sv->pix.width * f->bpp / 8, 2 << CAMIF_PIXEL_MODE);
++
++	/* Timing generator */
++	camif_clr(b + SV_TG_SEN_MODE, SV_TG_CMOS_EN | BIT(17) | BIT(18) | BIT(22));
++	writel(0, b + SV_TG_SUB_PERIOD);
++	camif_rmw(b + SV_TG_SEN_MODE,
++		  SV_TG_TIME_STP_EN | SV_TG_DBL_LSB | SV_TG_DBL_MSB,
++		  SV_TG_TIME_STP_EN | SV_TG_DBL_LSB);
++	camif_clr(b + SV_TG_VF_CON, SV_TG_SINGLE);
++	writel(sv->pix.width << 16, b + SV_TG_GRAB_PXL);
++	writel(sv->pix.height << 16, b + SV_TG_GRAB_LIN);
++	camif_clr(b + SV_TG_PATH_CFG, GENMASK(21, 20));
++
++	/* Top */
++	writel(SV_TG_EN | SV_DB_EN | SV_PAK_EN, b + SV_MODULE_EN);
++	camif_clr(b + SV_SUB_CTRL, BIT(0));
++	camif_clr(b + SV_DCIF_SET, BIT(7));
++	writel(f->tg_fmt, b + SV_FMT_SEL);
++	writel(CAMIF_PIXEL_MODE << 5 | f->pak_mode, b + SV_PAK);
++	camif_rmw(b + SV_PAK_CON, GENMASK(20, 16), 0xe << 16);
++	/* The vendor lets the DMA write a frame header, we have no use for it */
++	writel(0, b + SV_FH_EN);
++	camif_clr(b + SV_DMA_7B0, BIT(31));
++	writel(0xffffffff, b + SV_DMA_7C4);
++	camif_set(b + SV_DMA_SPECIAL, 0x61000000);
++
++	/* DMA */
++	writel(0, b + SV_IMGO_OFST);
++	writel(bytes - 1, b + SV_IMGO_XSIZE);
++	writel(sv->pix.height - 1, b + SV_IMGO_YSIZE);
++	writel(SV_IMGO_BUS_16BIT | sv->pix.bytesperline, b + SV_IMGO_STRIDE);
++	writel(0, b + SV_IMGO_CROP);
++	writel(0x80000080, b + SV_IMGO_CON0);
++	writel(0x00400030, b + SV_IMGO_CON1);
++	writel(0x00200010, b + SV_IMGO_CON2);
++
++	/* The frame buffer control paces the DMA, see sv_program() */
++	writel(0, b + SV_FBC_CTL1);
++	writel(SV_FBC_MODE, b + SV_FBC_CTL1);
++}
++
++static void sv_enable(struct camif_camsv *sv)
++{
++	void __iomem *b = sv->base;
++
++	(void)readl(b + SV_INT_STATUS);
++	writel(SV_INT_ALL, b + SV_INT_EN);
++	camif_set(b + SV_TG_SEN_MODE, SV_TG_CMOS_EN);
++	camif_set(b + SV_MODULE_EN, SV_IMGO_EN);
++	camif_set(b + SV_FBC_CTL1, SV_FBC_EN);
++	camif_set(b + SV_FBC_CTL1, SV_FBC_BIT10);
++	camif_set(b + SV_FBC_CTL1, SV_FBC_DB_EN);
++	camif_set(b + SV_CLK_EN, SV_CLK_ALL);
++	/* Latch everything written so far */
++	camif_clr(b + SV_MODULE_EN, SV_DB_EN);
++	camif_set(b + SV_MODULE_EN, SV_DB_EN);
++	camif_set(b + SV_TG_VF_CON, SV_TG_VF_EN);
++}
++
++/* The view finder stops at the next frame boundary, the sensor still runs */
++static void sv_disable(struct camif_camsv *sv)
++{
++	void __iomem *b = sv->base;
++	u32 val;
++
++	camif_clr(b + SV_TG_VF_CON, SV_TG_VF_EN);
++	if (readl_poll_timeout(b + SV_TG_INTER_ST, val,
++			       (val & SV_TG_STATE) == SV_TG_STATE_IDLE, 500, 200000))
++		dev_warn(sv->camif->dev, "%s: TG not idle (0x%08x)\n",
++			 sv->vdev.name, val);
++	writel(0, b + SV_INT_EN);
++	sv_reset(sv);
++	camif_clr(b + SV_MODULE_EN, SV_DB_EN);
++	writel(0, b + SV_MODULE_EN);
++	writel(0, b + SV_FMT_SEL);
++	writel(0, b + SV_FBC_CTL1);
++	camif_set(b + SV_MODULE_EN, SV_DB_EN);
++	camif_clr(b + SV_CLK_EN, SV_CLK_ALL);
++	camif_clr(b + SV_TG_SEN_MODE, SV_TG_CMOS_EN);
++}
++
++/* --- Interrupt ----------------------------------------------------------- */
++
++/*
++ * Tell user space that the frame with this sequence number begins. It uses the
++ * event to change the exposure in time for a certain frame.
++ */
++static void sv_notify_start(struct camif_camsv *sv)
++{
++	const struct v4l2_event ev = {
++		.type = V4L2_EVENT_FRAME_SYNC,
++		.u.frame_sync.frame_sequence = sv->sequence,
++	};
++
++	v4l2_event_queue(sv->camif->si[sv->index].sd.devnode, &ev);
++}
++
++/*
++ * The active frame is over. Without an interrupt for its end nobody knows
++ * whether it is complete, then its buffer goes back to the queue. The sequence
++ * number counts the frame all the same, user space sees the gap.
++ */
++static void sv_frame_end(struct camif_camsv *sv, bool complete)
++{
++	struct camif_buffer *buf = sv->active;
++
++	sv->active = NULL;
++	/* The next frame uses the same buffer, see sv_frame_start() */
++	if (buf == sv->pending)
++		buf = NULL;
++
++	/* The DMA skips the frame during which it was enabled */
++	if (buf && (sv->skip_frame || !complete)) {
++		list_add_tail(&buf->list, &sv->bufs);
++	} else if (buf) {
++		buf->vb.vb2_buf.timestamp = ktime_get_ns();
++		buf->vb.sequence = sv->sequence;
++		buf->vb.field = V4L2_FIELD_NONE;
++		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
++	}
++
++	if (sv->skip_frame)
++		sv->skip_frame = false;
++	else
++		sv->sequence++;
++}
++
++/* Frame N is on the wire, its address is latched. Prepare frame N + 1. */
++static void sv_frame_start(struct camif_camsv *sv)
++{
++	/*
++	 * The end of frame N - 1 is missing. With a late interrupt it can also
++	 * have come together with the start of the same frame.
++	 */
++	if (sv->active) {
++		sv->n_lost++;
++		sv_frame_end(sv, false);
++	}
++
++	sv->active = sv->pending;
++	if (!sv->skip_frame)
++		sv_notify_start(sv);
++
++	if (list_empty(&sv->bufs)) {
++		/* Nothing queued: write into the same buffer once more */
++		sv->n_reused++;
++	} else {
++		sv->pending = list_first_entry(&sv->bufs, struct camif_buffer, list);
++		list_del(&sv->pending->list);
++	}
++	sv_program(sv, sv->pending);
++}
++
++/*
++ * The vendor driver only reads INT_STATUS, so reading is taken to clear it.
++ * Should that be wrong, the line stays high: give up instead of hanging.
++ */
++static bool sv_storm(struct camif_camsv *sv)
++{
++	if (time_after(jiffies, sv->storm_start + HZ)) {
++		sv->storm_start = jiffies;
++		sv->storm_count = 0;
++	}
++	return ++sv->storm_count > 20000;
++}
++
++irqreturn_t camif_camsv_irq(int irq, void *data)
++{
++	struct camif_camsv *sv = data;
++	u32 st;
++
++	/* The IRQ may still fire between power off and free_irq() */
++	if (pm_runtime_get_if_active(sv->camif->dev) <= 0)
++		return IRQ_NONE;
++
++	spin_lock(&sv->slock);
++	st = readl(sv->base + SV_INT_STATUS);
++	sv->n_irq++;
++	if (sv_storm(sv)) {
++		writel(0, sv->base + SV_INT_EN);
++		dev_err_ratelimited(sv->camif->dev,
++				    "%s: interrupt storm (0x%08x), masked\n",
++				    sv->vdev.name, st);
++	}
++	if (st & SV_INT_ERR) {
++		sv->n_err++;
++		sv->last_err = st;
++		dev_warn_ratelimited(sv->camif->dev,
++				     "%s: error 0x%08x, frame size 0x%08x\n",
++				     sv->vdev.name, st,
++				     readl(sv->base + SV_TG_FRMSIZE_ST));
++	}
++	sv->n_sof += !!(st & SV_INT_SOF);
++	sv->n_done += !!(st & SV_INT_SW_DONE);
++	if (sv->streaming) {
++		/* Both at once: the end belongs to the frame before */
++		if ((st & SV_INT_SW_DONE) && sv->active)
++			sv_frame_end(sv, true);
++		if (st & SV_INT_SOF)
++			sv_frame_start(sv);
++	}
++	spin_unlock(&sv->slock);
++
++	pm_runtime_put(sv->camif->dev);
++	return st ? IRQ_HANDLED : IRQ_NONE;
++}
++
++/* --- Buffer queue -------------------------------------------------------- */
++
++static int sv_queue_setup(struct vb2_queue *q, unsigned int *num_buffers,
++			  unsigned int *num_planes, unsigned int sizes[],
++			  struct device *alloc_devs[])
++{
++	struct camif_camsv *sv = vb2_get_drv_priv(q);
++
++	if (*num_planes)
++		return sizes[0] < sv->pix.sizeimage ? -EINVAL : 0;
++	*num_planes = 1;
++	sizes[0] = sv->pix.sizeimage;
++	return 0;
++}
++
++static int sv_buf_prepare(struct vb2_buffer *vb)
++{
++	struct camif_camsv *sv = vb2_get_drv_priv(vb->vb2_queue);
++	struct sg_table *sgt = vb2_dma_sg_plane_desc(vb, 0);
++
++	/* The IOMMU maps the pages to one range, the DMA has one address */
++	if (sgt->nents != 1)
++		return -EINVAL;
++	if (vb2_plane_size(vb, 0) < sv->pix.sizeimage)
++		return -EINVAL;
++	vb2_set_plane_payload(vb, 0, sv->pix.sizeimage);
++	to_buf(vb)->dma = sg_dma_address(sgt->sgl);
++	return IS_ALIGNED(to_buf(vb)->dma, 16) ? 0 : -EINVAL;
++}
++
++static void sv_buf_queue(struct vb2_buffer *vb)
++{
++	struct camif_camsv *sv = vb2_get_drv_priv(vb->vb2_queue);
++	unsigned long flags;
++
++	spin_lock_irqsave(&sv->slock, flags);
++	list_add_tail(&to_buf(vb)->list, &sv->bufs);
++	spin_unlock_irqrestore(&sv->slock, flags);
++}
++
++static void sv_return_buffers(struct camif_camsv *sv, enum vb2_buffer_state state)
++{
++	struct camif_buffer *buf, *tmp;
++	unsigned long flags;
++
++	spin_lock_irqsave(&sv->slock, flags);
++	sv->streaming = false;
++	if (sv->active && sv->active != sv->pending)
++		vb2_buffer_done(&sv->active->vb.vb2_buf, state);
++	if (sv->pending)
++		vb2_buffer_done(&sv->pending->vb.vb2_buf, state);
++	sv->active = NULL;
++	sv->pending = NULL;
++	list_for_each_entry_safe(buf, tmp, &sv->bufs, list) {
++		list_del(&buf->list);
++		vb2_buffer_done(&buf->vb.vb2_buf, state);
++	}
++	spin_unlock_irqrestore(&sv->slock, flags);
++}
++
++static void sv_hw_stop(struct camif_camsv *sv)
++{
++	struct camif_seninf *si = &sv->camif->si[sv->index];
++
++	sv_disable(sv);
++	synchronize_irq(sv->camif->sv_irq[sv->index]);
++	v4l2_subdev_disable_streams(&si->sd, 1, BIT_ULL(0));
++	pm_runtime_put(sv->camif->dev);
++}
++
++static int sv_hw_start(struct camif_camsv *sv)
++{
++	struct camif_seninf *si = &sv->camif->si[sv->index];
++	int ret;
++
++	ret = pm_runtime_resume_and_get(sv->camif->dev);
++	if (ret)
++		return ret;
++
++	sv_reset(sv);
++
++	spin_lock_irq(&sv->slock);
++	sv->pending = list_first_entry(&sv->bufs, struct camif_buffer, list);
++	list_del(&sv->pending->list);
++	sv->active = NULL;
++	sv->skip_frame = true;
++	sv->storm_start = jiffies;
++	sv->storm_count = 0;
++	sv->streaming = true;
++	sv_configure(sv);
++	sv_program(sv, sv->pending);
++	sv_enable(sv);
++	spin_unlock_irq(&sv->slock);
++
++	/* CAMSV waits for the first frame before the receiver delivers it */
++	ret = v4l2_subdev_enable_streams(&si->sd, 1, BIT_ULL(0));
++	if (ret) {
++		sv_disable(sv);
++		synchronize_irq(sv->camif->sv_irq[sv->index]);
++		pm_runtime_put(sv->camif->dev);
++	}
++	return ret;
++}
++
++/* The buffers in the hardware come first again */
++static void sv_requeue(struct camif_camsv *sv)
++{
++	spin_lock_irq(&sv->slock);
++	sv->streaming = false;
++	if (sv->pending)
++		list_add(&sv->pending->list, &sv->bufs);
++	if (sv->active && sv->active != sv->pending)
++		list_add(&sv->active->list, &sv->bufs);
++	sv->active = NULL;
++	sv->pending = NULL;
++	spin_unlock_irq(&sv->slock);
++}
++
++static int sv_start_streaming(struct vb2_queue *q, unsigned int count)
++{
++	struct camif_camsv *sv = vb2_get_drv_priv(q);
++	int ret;
++
++	ret = video_device_pipeline_alloc_start(&sv->vdev);
++	if (ret) {
++		dev_err(sv->camif->dev, "%s: pipeline not valid: %d\n",
++			sv->vdev.name, ret);
++		goto err_buffers;
++	}
++
++	sv->sequence = 0;
++	sv->n_irq = 0;
++	sv->n_sof = 0;
++	sv->n_done = 0;
++	sv->n_lost = 0;
++	sv->n_reused = 0;
++	sv->n_err = 0;
++	sv->last_err = 0;
++	ret = sv_hw_start(sv);
++	if (ret)
++		goto err_pipeline;
++	return 0;
++
++err_pipeline:
++	video_device_pipeline_stop(&sv->vdev);
++err_buffers:
++	sv_return_buffers(sv, VB2_BUF_STATE_QUEUED);
++	return ret;
++}
++
++static void sv_stop_streaming(struct vb2_queue *q)
++{
++	struct camif_camsv *sv = vb2_get_drv_priv(q);
++
++	/* Not after a failed resume */
++	if (sv->streaming)
++		sv_hw_stop(sv);
++	video_device_pipeline_stop(&sv->vdev);
++	dev_dbg(sv->camif->dev,
++		"%s: stopped, %u irqs, %u starts, %u ends, %u lost, %u reused, %u errors (0x%08x)\n",
++		sv->vdev.name, sv->n_irq, sv->n_sof, sv->n_done, sv->n_lost,
++		sv->n_reused, sv->n_err, sv->last_err);
++	sv_return_buffers(sv, VB2_BUF_STATE_ERROR);
++}
++
++/* User space is frozen already, the buffers wait for camif_camsv_resume() */
++void camif_camsv_suspend(struct camif_camsv *sv)
++{
++	mutex_lock(&sv->lock);
++	if (sv->streaming) {
++		sv_hw_stop(sv);
++		sv_requeue(sv);
++		sv->suspended = true;
++	}
++	mutex_unlock(&sv->lock);
++}
++
++void camif_camsv_resume(struct camif_camsv *sv)
++{
++	int ret;
++
++	mutex_lock(&sv->lock);
++	if (sv->suspended) {
++		sv->suspended = false;
++		ret = sv_hw_start(sv);
++		if (ret) {
++			dev_err(sv->camif->dev, "%s: does not start again: %d\n",
++				sv->vdev.name, ret);
++			sv_requeue(sv);
++			vb2_queue_error(&sv->queue);
++		}
++	}
++	mutex_unlock(&sv->lock);
++}
++
++static const struct vb2_ops sv_vb2_ops = {
++	.queue_setup = sv_queue_setup,
++	.buf_prepare = sv_buf_prepare,
++	.buf_queue = sv_buf_queue,
++	.start_streaming = sv_start_streaming,
++	.stop_streaming = sv_stop_streaming,
++};
++
++/* --- Video node ---------------------------------------------------------- */
++
++static const struct camif_fmt *sv_try(struct v4l2_pix_format *pix)
++{
++	const struct camif_fmt *f = camif_fmt_by_fourcc(pix->pixelformat);
++	u32 min_bpl, bpl = pix->bytesperline;
++
++	if (!f)
++		f = camif_fmt_by_index(0);
++	pix->pixelformat = f->fourcc;
++	v4l_bound_align_image(&pix->width, CAMIF_MIN_SIZE, CAMIF_MAX_WIDTH, 2,
++			      &pix->height, CAMIF_MIN_SIZE, CAMIF_MAX_HEIGHT, 1, 0);
++
++	min_bpl = ALIGN(pix->width * f->bpp / 8, 16);
++	pix->bytesperline = clamp(ALIGN(bpl, 16), min_bpl, 0xfff0u);
++	pix->sizeimage = pix->bytesperline * pix->height;
++	pix->field = V4L2_FIELD_NONE;
++	pix->colorspace = V4L2_COLORSPACE_RAW;
++	pix->ycbcr_enc = V4L2_YCBCR_ENC_601;
++	pix->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	pix->xfer_func = V4L2_XFER_FUNC_NONE;
++	return f;
++}
++
++static int sv_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, "mt6789-camif", sizeof(cap->driver));
++	strscpy(cap->card, "MT6789 CAMSV raw capture", sizeof(cap->card));
++	return 0;
++}
++
++static int sv_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *fd)
++{
++	const struct camif_fmt *f;
++	unsigned int i, n = 0;
++
++	for (i = 0; (f = camif_fmt_by_index(i)); i++) {
++		if (fd->mbus_code && fd->mbus_code != f->mbus)
++			continue;
++		if (n++ == fd->index) {
++			fd->pixelformat = f->fourcc;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
++static int sv_enum_framesizes(struct file *file, void *fh,
++			      struct v4l2_frmsizeenum *fs)
++{
++	if (fs->index || !camif_fmt_by_fourcc(fs->pixel_format))
++		return -EINVAL;
++	fs->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fs->stepwise.min_width = CAMIF_MIN_SIZE;
++	fs->stepwise.max_width = CAMIF_MAX_WIDTH;
++	fs->stepwise.step_width = 4;
++	fs->stepwise.min_height = CAMIF_MIN_SIZE;
++	fs->stepwise.max_height = CAMIF_MAX_HEIGHT;
++	fs->stepwise.step_height = 2;
++	return 0;
++}
++
++static int sv_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
++{
++	struct camif_camsv *sv = video_drvdata(file);
++
++	f->fmt.pix = sv->pix;
++	return 0;
++}
++
++static int sv_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
++{
++	sv_try(&f->fmt.pix);
++	return 0;
++}
++
++static int sv_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
++{
++	struct camif_camsv *sv = video_drvdata(file);
++
++	if (vb2_is_busy(&sv->queue))
++		return -EBUSY;
++	sv->fmt = sv_try(&f->fmt.pix);
++	sv->pix = f->fmt.pix;
++	return 0;
++}
++
++static int sv_enum_input(struct file *file, void *fh, struct v4l2_input *in)
++{
++	if (in->index)
++		return -EINVAL;
++	in->type = V4L2_INPUT_TYPE_CAMERA;
++	strscpy(in->name, "SENINF", sizeof(in->name));
++	return 0;
++}
++
++static int sv_g_input(struct file *file, void *fh, unsigned int *i)
++{
++	*i = 0;
++	return 0;
++}
++
++static int sv_s_input(struct file *file, void *fh, unsigned int i)
++{
++	return i ? -EINVAL : 0;
++}
++
++static const struct v4l2_ioctl_ops sv_ioctl_ops = {
++	.vidioc_querycap = sv_querycap,
++	.vidioc_enum_fmt_vid_cap = sv_enum_fmt,
++	.vidioc_enum_framesizes = sv_enum_framesizes,
++	.vidioc_g_fmt_vid_cap = sv_g_fmt,
++	.vidioc_s_fmt_vid_cap = sv_s_fmt,
++	.vidioc_try_fmt_vid_cap = sv_try_fmt,
++	.vidioc_enum_input = sv_enum_input,
++	.vidioc_g_input = sv_g_input,
++	.vidioc_s_input = sv_s_input,
++	.vidioc_reqbufs = vb2_ioctl_reqbufs,
++	.vidioc_create_bufs = vb2_ioctl_create_bufs,
++	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
++	.vidioc_querybuf = vb2_ioctl_querybuf,
++	.vidioc_qbuf = vb2_ioctl_qbuf,
++	.vidioc_dqbuf = vb2_ioctl_dqbuf,
++	.vidioc_expbuf = vb2_ioctl_expbuf,
++	.vidioc_streamon = vb2_ioctl_streamon,
++	.vidioc_streamoff = vb2_ioctl_streamoff,
++	.vidioc_subscribe_event = v4l2_ctrl_subscribe_event,
++	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
++};
++
++static const struct v4l2_file_operations sv_fops = {
++	.owner = THIS_MODULE,
++	.open = v4l2_fh_open,
++	.release = vb2_fop_release,
++	.poll = vb2_fop_poll,
++	.mmap = vb2_fop_mmap,
++	.unlocked_ioctl = video_ioctl2,
++};
++
++static int sv_link_validate(struct media_link *link)
++{
++	struct video_device *vdev = media_entity_to_video_device(link->sink->entity);
++	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(link->source->entity);
++	struct camif_camsv *sv = video_get_drvdata(vdev);
++	struct v4l2_subdev_format src = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = link->source->index,
++	};
++	int ret;
++
++	ret = v4l2_subdev_call_state_active(sd, pad, get_fmt, &src);
++	if (ret)
++		return ret;
++	if (src.format.width != sv->pix.width ||
++	    src.format.height != sv->pix.height ||
++	    src.format.code != sv->fmt->mbus) {
++		dev_err(sv->camif->dev,
++			"%s: %s sends 0x%04x %ux%u, node is set to 0x%04x %ux%u\n",
++			vdev->name, sd->name, src.format.code, src.format.width,
++			src.format.height, sv->fmt->mbus, sv->pix.width,
++			sv->pix.height);
++		return -EPIPE;
++	}
++	return 0;
++}
++
++static const struct media_entity_operations sv_entity_ops = {
++	.link_validate = sv_link_validate,
++};
++
++int camif_camsv_register(struct camif_camsv *sv)
++{
++	struct camif *camif = sv->camif;
++	struct video_device *vdev = &sv->vdev;
++	struct vb2_queue *q = &sv->queue;
++	int ret;
++
++	mutex_init(&sv->lock);
++	sv->pix.width = CAMIF_DEF_WIDTH;
++	sv->pix.height = CAMIF_DEF_HEIGHT;
++	sv->pix.pixelformat = V4L2_PIX_FMT_SRGGB10;
++	sv->fmt = sv_try(&sv->pix);
++
++	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++	q->io_modes = VB2_MMAP | VB2_DMABUF;
++	q->drv_priv = sv;
++	q->ops = &sv_vb2_ops;
++	q->mem_ops = &vb2_dma_sg_memops;
++	q->buf_struct_size = sizeof(struct camif_buffer);
++	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
++	q->min_queued_buffers = 2;
++	q->lock = &sv->lock;
++	q->dev = camif->dev;
++	ret = vb2_queue_init(q);
++	if (ret)
++		return ret;
++
++	sv->pad.flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
++	ret = media_entity_pads_init(&vdev->entity, 1, &sv->pad);
++	if (ret)
++		return ret;
++
++	snprintf(vdev->name, sizeof(vdev->name), "mt6789-camsv%u", sv->index + 4);
++	vdev->entity.ops = &sv_entity_ops;
++	vdev->fops = &sv_fops;
++	vdev->ioctl_ops = &sv_ioctl_ops;
++	vdev->release = video_device_release_empty;
++	vdev->v4l2_dev = &camif->v4l2_dev;
++	vdev->queue = q;
++	vdev->lock = &sv->lock;
++	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING |
++			    V4L2_CAP_IO_MC;
++	video_set_drvdata(vdev, sv);
++	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		media_entity_cleanup(&vdev->entity);
++	return ret;
++}
++
++void camif_camsv_unregister(struct camif_camsv *sv)
++{
++	vb2_video_unregister_device(&sv->vdev);
++	media_entity_cleanup(&sv->vdev.entity);
++}
++
++/* --- Dump ---------------------------------------------------------------- */
++
++void camif_camsv_dump(struct camif_camsv *sv, struct seq_file *s)
++{
++	seq_printf(s, "== %s: irqs %u starts %u ends %u lost %u reused %u errors %u (0x%08x)\n",
++		   sv->vdev.name, sv->n_irq, sv->n_sof, sv->n_done,
++		   sv->n_lost, sv->n_reused, sv->n_err, sv->last_err);
++	seq_printf(s, "tg state 0x%08x frame size 0x%08x fbc 0x%08x\n",
++		   readl(sv->base + SV_TG_INTER_ST),
++		   readl(sv->base + SV_TG_FRMSIZE_ST),
++		   readl(sv->base + SV_FBC_CTL2));
++	/* INT_STATUS (0x1c) is left out, reading it clears it */
++	camif_dump_range(s, "camsv-top", sv->base, 0x010, 0x01c);
++	camif_dump_range(s, "camsv-top", sv->base, 0x020, 0x060);
++	camif_dump_range(s, "camsv-tg", sv->base, 0x130, 0x1b0);
++	camif_dump_range(s, "camsv-pak", sv->base, 0x2d0, 0x2e0);
++	camif_dump_range(s, "camsv-dma", sv->base, 0x400, 0x460);
++	camif_dump_range(s, "camsv-dma", sv->base, 0x7b0, 0x7d0);
++	camif_dump_range(s, "camsv-fh", sv->base, 0x800, 0x810);
++	camif_dump_range(s, "camsv-fbc", sv->base, 0xa00, 0xa10);
++}
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-seninf.c b/drivers/media/platform/mediatek/camif/mt6789-seninf.c
+new file mode 100644
+index 000000000..e20aa7d91
+--- /dev/null
++++ b/drivers/media/platform/mediatek/camif/mt6789-seninf.c
+@@ -0,0 +1,512 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6789 SENINF: analog CSI-2 receiver ("CSI PHY 2.0"), CSI-2
++ * decoder, SENINF mux and CAM mux.
++ *
++ * Register layout and names follow the GPL-2.0 kernel of the vendor (isp7_1,
++ * mtk_csi_phy_2_0). It leaves the programming of this SoC to closed camera
++ * software in user space. The values below and their order were found by
++ * disassembling that software and by testing on a tablet; no code of it is
++ * used here.
++ *
++ * D-PHY with 1 to 4 lanes on one port (4D1C) only.
++ */
++#include <linux/delay.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <media/v4l2-common.h>
++#include <media/v4l2-event.h>
++
++#include "mt6789-camif.h"
++
++/* Shared block, relative to the SENINF base */
++#define TOP_MUX_CTRL(m)		(0x0010 + ((m) / 4) * 4)
++#define TOP_MUX_SHIFT(m)	(8 * ((m) % 4))
++#define TOP_PHY_CTRL(csi)	(0x0060 + (csi) * 4)
++#define  TOP_PHY_DPHY_EN	BIT(0)
++#define  TOP_PHY_CPHY_EN	BIT(1)
++
++#define CAMMUX_CTRL(n)		(0x0400 + ((n) / 4) * 4)
++#define CAMMUX_SHIFT(n)		(8 * ((n) % 4))
++#define CAMMUX_EN		0x0410
++#define CAMMUX_OPT(n)		(0x0420 + (n) * 4)
++#define CAMMUX_IRQ_STATUS	0x04a8
++#define CAMMUX_CHK_CTL(n)	(0x0500 + (n) * 0x10)
++#define CAMMUX_CHK_EXP(n)	(0x0504 + (n) * 0x10)
++#define CAMMUX_CHK_RES(n)	(0x0508 + (n) * 0x10)
++#define CAMMUX_CHK_ERR(n)	(0x050c + (n) * 0x10)
++
++/* Per instance blocks */
++#define SENINF_CTRL(i)		(0x0200 + (i) * 0x1000)
++#define SENINF_CSI2(i)		(0x0a00 + (i) * 0x1000)
++#define SENINF_MUX(m)		(0x0d00 + (m) * 0x1000)
++
++#define CTRL_EN			0x00
++#define CTRL_CSI2		0x10
++#define  CTRL_CSI2_EN		BIT(0)
++#define  CTRL_CSI2_SW_RST	BIT(4)
++
++#define CSI2_EN			0x00
++#define CSI2_OPT		0x04
++#define CSI2_HDR_MODE		0x08
++#define CSI2_RESYNC		0x10
++#define CSI2_DI_CTRL(n)		(0x20 + (n) * 4)
++#define CSI2_CH_CTRL(n)		(0x60 + (n) * 4)
++#define CSI2_IRQ_STATUS		0xc8
++#define CSI2_PACKET_CNT		0xdc
++#define CSI2_DBG		0xe0
++
++#define MUX_CTRL0		0x00
++#define  MUX_EN			BIT(0)
++#define  MUX_IRQ_SW_RST		BIT(1)
++#define  MUX_SW_RST		BIT(2)
++#define MUX_CTRL1		0x04
++#define  MUX_SRC		GENMASK(3, 0)
++#define  MUX_SRC_MIPI		8
++#define  MUX_PIX_MODE		GENMASK(9, 8)
++#define MUX_OPT			0x08
++#define  MUX_HSYNC_POL		BIT(16)
++#define  MUX_VSYNC_POL		BIT(17)
++#define MUX_IRQ_STATUS		0x18
++#define MUX_SIZE		0x30
++#define MUX_ERR_SIZE		0x34
++
++/* Analog block of one CSI port: two halves plus the D-PHY digital part */
++#define ANA_A(csi)		((csi) * 0x4000)
++#define ANA_B(csi)		((csi) * 0x4000 + 0x1000)
++#define ANA_DPHY(csi)		((csi) * 0x4000 + 0x2000)
++
++/* Middle of the range, the trim value in the fuses of the SoC is not read */
++#define PHY_TERM_TRIM		0x10
++/* HS settle count of the data lanes */
++#define PHY_HS_SETTLE		0x20
++
++static struct camif_seninf *to_si(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct camif_seninf, sd);
++}
++
++/* --- PHY ----------------------------------------------------------------- */
++
++static void phy_ana_init(void __iomem *b)
++{
++	unsigned int i;
++
++	camif_rmw(b + 0x04, 0x77, 0x44);
++	camif_rmw(b + 0x08, GENMASK(30, 28) | GENMASK(26, 24), 0x44000000);
++	camif_rmw(b + 0x04, GENMASK(11, 8) | GENMASK(18, 16), 0x00020800);
++	camif_rmw(b + 0x14, 0xff7f, 0x0077);
++	camif_rmw(b + 0x24, GENMASK(31, 16), 0x30030000);
++	camif_rmw(b + 0xf0, GENMASK(17, 16), 0x00020000);
++	/* Termination of the three wire pairs */
++	for (i = 0x08; i <= 0x10; i += 4)
++		camif_rmw(b + i, 0x1f1f, PHY_TERM_TRIM << 8 | PHY_TERM_TRIM);
++	camif_clr(b + 0x00, BIT(21) | BIT(22));
++	camif_clr(b + 0x08, BIT(16) | BIT(17));
++	camif_rmw(b + 0x18, 0x3f3f3f3f, 0x00090909);
++	camif_rmw(b + 0x1c, 0x3f3f3f3f, 0x00090909);
++}
++
++static void phy_ana_power(void __iomem *b, bool on)
++{
++	unsigned int i;
++
++	for (i = 16; i <= 21; i++)
++		camif_clr(b + 0x20, BIT(i));
++	camif_clr(b + 0x00, BIT(1));
++	camif_clr(b + 0x00, BIT(0));
++	usleep_range(200, 300);
++	if (!on)
++		return;
++
++	camif_set(b + 0x00, BIT(0));
++	usleep_range(30, 60);
++	camif_set(b + 0x00, BIT(1));
++	udelay(1);
++	for (i = 16; i <= 21; i++)
++		camif_set(b + 0x20, BIT(i));
++	udelay(1);
++}
++
++static void phy_start(struct camif_seninf *si, u64 lane_rate)
++{
++	void __iomem *a = si->camif->ana + ANA_A(si->csi);
++	void __iomem *b = si->camif->ana + ANA_B(si->csi);
++	void __iomem *d = si->camif->ana + ANA_DPHY(si->csi);
++	bool fast = lane_rate >= 2900000000ULL;
++	u32 bw, i;
++
++	phy_ana_init(a);
++	phy_ana_init(b);
++
++	for (i = 0x20; i <= 0x2c; i += 4)
++		camif_rmw(d + i, 0x00ffffff | BIT(29),
++			  PHY_HS_SETTLE << 16 | 0x1702 |
++			  (lane_rate < 800000000ULL ? BIT(29) : 0));
++	camif_clr(d + 0x10, GENMASK(23, 16));
++	camif_clr(d + 0x14, GENMASK(23, 16));
++
++	/* D-PHY mode, the clock lane is the middle pair of half A */
++	camif_rmw(a + 0x00, BIT(20) | 0x7700, 0x700 | BIT(14));
++	camif_rmw(b + 0x00, BIT(20) | 0x7700, 0x700);
++
++	/* CDR bandwidth and equaliser */
++	bw = fast ? 0x0077 : 0x0045;
++	camif_rmw(a + 0x14, 0xff7f, bw);
++	camif_rmw(b + 0x14, 0xff7f, bw);
++
++	phy_ana_power(a, true);
++	phy_ana_power(b, true);
++
++	camif_rmw(d + 0x04, 0x00777707, 0x00403102);
++	camif_set(d + 0x00, 0xf00);
++	camif_rmw(d + 0x00, BIT(0) | BIT(1), BIT(0));
++	camif_set(d + 0x04, BIT(31));
++}
++
++static void phy_stop(struct camif_seninf *si)
++{
++	phy_ana_power(si->camif->ana + ANA_A(si->csi), false);
++	phy_ana_power(si->camif->ana + ANA_B(si->csi), false);
++}
++
++/* --- Digital part -------------------------------------------------------- */
++
++static void seninf_csi2_start(struct camif_seninf *si, u8 dt)
++{
++	void __iomem *csi2 = si->camif->seninf + SENINF_CSI2(si->intf);
++	void __iomem *ctrl = si->camif->seninf + SENINF_CTRL(si->intf);
++	unsigned int i;
++
++	camif_set(csi2 + CSI2_DBG, BIT(17));
++	camif_set(csi2 + CSI2_RESYNC, BIT(8));
++	camif_clr(csi2 + CSI2_OPT, BIT(0));
++	writel(GENMASK(si->num_lanes - 1, 0), csi2 + CSI2_EN);
++	camif_clr(csi2 + CSI2_HDR_MODE, 0x7ff);
++
++	/* Virtual channel 0, one data type, to channel 0 */
++	writel((u32)dt << 16 | 0x11, csi2 + CSI2_DI_CTRL(0));
++	for (i = 1; i < 8; i++)
++		writel(0, csi2 + CSI2_DI_CTRL(i));
++	writel(0x100, csi2 + CSI2_CH_CTRL(0));
++	for (i = 1; i < 4; i++)
++		writel(0, csi2 + CSI2_CH_CTRL(i));
++
++	camif_set(ctrl + CTRL_CSI2, CTRL_CSI2_EN);
++	camif_set(ctrl + CTRL_EN, BIT(0));
++
++	camif_rmw(si->camif->seninf + TOP_PHY_CTRL(si->csi),
++		  TOP_PHY_DPHY_EN | TOP_PHY_CPHY_EN, TOP_PHY_DPHY_EN);
++}
++
++static void seninf_mux_start(struct camif_seninf *si, u32 w, u32 h)
++{
++	void __iomem *base = si->camif->seninf;
++	void __iomem *mux = base + SENINF_MUX(si->mux);
++	unsigned int n = si->cammux;
++
++	camif_rmw(mux + MUX_CTRL1, MUX_SRC | MUX_PIX_MODE,
++		  FIELD_PREP(MUX_SRC, MUX_SRC_MIPI) |
++		  FIELD_PREP(MUX_PIX_MODE, CAMIF_PIXEL_MODE));
++	camif_clr(mux + MUX_OPT, MUX_HSYNC_POL | MUX_VSYNC_POL);
++	camif_set(mux + MUX_CTRL0, MUX_SW_RST | MUX_IRQ_SW_RST);
++	camif_clr(mux + MUX_CTRL0, MUX_SW_RST | MUX_IRQ_SW_RST);
++
++	camif_rmw(base + TOP_MUX_CTRL(si->mux), 0xf << TOP_MUX_SHIFT(si->mux),
++		  si->intf << TOP_MUX_SHIFT(si->mux));
++	camif_set(mux + MUX_CTRL0, MUX_EN);
++
++	/* No VC/DT filter here, the CSI-2 decoder already picks one stream */
++	writel(0, base + CAMMUX_OPT(n));
++	camif_rmw(base + CAMMUX_CTRL(n), 0xf << CAMMUX_SHIFT(n),
++		  si->mux << CAMMUX_SHIFT(n));
++	camif_rmw(base + CAMMUX_CHK_CTL(n), 0x3, CAMIF_PIXEL_MODE);
++	writel(h << 16 | w, base + CAMMUX_CHK_EXP(n));
++	writel(3 << (2 * n), base + CAMMUX_IRQ_STATUS);
++	camif_set(base + CAMMUX_EN, BIT(n));
++}
++
++static void seninf_stop(struct camif_seninf *si)
++{
++	void __iomem *base = si->camif->seninf;
++	void __iomem *ctrl = base + SENINF_CTRL(si->intf);
++
++	camif_clr(base + CAMMUX_EN, BIT(si->cammux));
++	camif_clr(base + SENINF_MUX(si->mux) + MUX_CTRL0, MUX_EN);
++	writel(0, base + SENINF_CSI2(si->intf) + CSI2_EN);
++	camif_clr(ctrl + CTRL_CSI2, CTRL_CSI2_EN);
++	camif_clr(ctrl + CTRL_EN, BIT(0));
++}
++
++static void seninf_reset(struct camif_seninf *si)
++{
++	void __iomem *ctrl = si->camif->seninf + SENINF_CTRL(si->intf);
++
++	camif_set(ctrl + CTRL_CSI2, CTRL_CSI2_SW_RST);
++	udelay(1);
++	camif_clr(ctrl + CTRL_CSI2, CTRL_CSI2_SW_RST);
++}
++
++/* --- Subdev -------------------------------------------------------------- */
++
++static int si_enable_streams(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state, u32 pad, u64 mask)
++{
++	struct camif_seninf *si = to_si(sd);
++	struct device *dev = si->camif->dev;
++	const struct v4l2_mbus_framefmt *fmt;
++	const struct camif_fmt *f;
++	s64 freq;
++	int ret;
++
++	fmt = v4l2_subdev_state_get_format(state, 0);
++	f = camif_fmt_by_mbus(fmt->code);
++	if (!f)
++		return -EINVAL;
++
++	if (!si->sensor)
++		return -ENOTCONN;
++	freq = v4l2_get_link_freq(&si->sensor->entity.pads[si->sensor_pad],
++				  f->raw_bits, 2 * si->num_lanes);
++	if (freq <= 0) {
++		dev_err(dev, "%s: no link frequency (%lld)\n", sd->name, freq);
++		return freq ? freq : -EINVAL;
++	}
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret)
++		return ret;
++
++	dev_dbg(dev, "%s: %ux%u dt 0x%02x, %u lanes, %lld bit/s per lane\n",
++		sd->name, fmt->width, fmt->height, f->dt, si->num_lanes, 2 * freq);
++
++	mutex_lock(&si->camif->hw_lock);
++	seninf_reset(si);
++	seninf_csi2_start(si, f->dt);
++	phy_start(si, 2 * freq);
++	seninf_mux_start(si, fmt->width, fmt->height);
++	mutex_unlock(&si->camif->hw_lock);
++
++	ret = v4l2_subdev_enable_streams(si->sensor, si->sensor_pad, BIT_ULL(0));
++	if (ret) {
++		dev_err(dev, "%s: %s does not start: %d\n", sd->name,
++			si->sensor->name, ret);
++		mutex_lock(&si->camif->hw_lock);
++		seninf_stop(si);
++		phy_stop(si);
++		mutex_unlock(&si->camif->hw_lock);
++		pm_runtime_put(dev);
++	}
++	return ret;
++}
++
++static int si_disable_streams(struct v4l2_subdev *sd,
++			      struct v4l2_subdev_state *state, u32 pad, u64 mask)
++{
++	struct camif_seninf *si = to_si(sd);
++
++	if (si->sensor)
++		v4l2_subdev_disable_streams(si->sensor, si->sensor_pad, BIT_ULL(0));
++
++	mutex_lock(&si->camif->hw_lock);
++	seninf_stop(si);
++	phy_stop(si);
++	mutex_unlock(&si->camif->hw_lock);
++	pm_runtime_put(si->camif->dev);
++	return 0;
++}
++
++static int si_enum_mbus_code(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state,
++			     struct v4l2_subdev_mbus_code_enum *code)
++{
++	const struct camif_fmt *f;
++
++	if (code->pad == 1) {
++		if (code->index)
++			return -EINVAL;
++		code->code = v4l2_subdev_state_get_format(state, 1)->code;
++		return 0;
++	}
++	f = camif_fmt_by_index(code->index);
++	if (!f)
++		return -EINVAL;
++	code->code = f->mbus;
++	return 0;
++}
++
++static int si_enum_frame_size(struct v4l2_subdev *sd,
++			      struct v4l2_subdev_state *state,
++			      struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index || !camif_fmt_by_mbus(fse->code))
++		return -EINVAL;
++	fse->min_width = CAMIF_MIN_SIZE;
++	fse->max_width = CAMIF_MAX_WIDTH;
++	fse->min_height = CAMIF_MIN_SIZE;
++	fse->max_height = CAMIF_MAX_HEIGHT;
++	return 0;
++}
++
++static int si_set_fmt(struct v4l2_subdev *sd,
++		      const struct v4l2_subdev_client_info *ci,
++		      struct v4l2_subdev_state *state,
++		      struct v4l2_subdev_format *format)
++{
++	struct v4l2_mbus_framefmt *fmt;
++
++	/* The source pad always mirrors the sink pad */
++	if (format->pad == 1)
++		return v4l2_subdev_get_fmt(sd, state, format);
++	if (format->which == V4L2_SUBDEV_FORMAT_ACTIVE && v4l2_subdev_is_streaming(sd))
++		return -EBUSY;
++
++	if (!camif_fmt_by_mbus(format->format.code))
++		format->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
++	v4l_bound_align_image(&format->format.width, CAMIF_MIN_SIZE,
++			      CAMIF_MAX_WIDTH, 2, &format->format.height,
++			      CAMIF_MIN_SIZE, CAMIF_MAX_HEIGHT, 1, 0);
++	format->format.field = V4L2_FIELD_NONE;
++
++	fmt = v4l2_subdev_state_get_format(state, 0);
++	*fmt = format->format;
++	*v4l2_subdev_state_get_format(state, 1) = *fmt;
++	return 0;
++}
++
++static int si_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
++{
++	struct v4l2_mbus_framefmt fmt = {
++		.width = CAMIF_DEF_WIDTH,
++		.height = CAMIF_DEF_HEIGHT,
++		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
++		.field = V4L2_FIELD_NONE,
++		.colorspace = V4L2_COLORSPACE_RAW,
++		.ycbcr_enc = V4L2_YCBCR_ENC_601,
++		.quantization = V4L2_QUANTIZATION_FULL_RANGE,
++		.xfer_func = V4L2_XFER_FUNC_NONE,
++	};
++
++	*v4l2_subdev_state_get_format(state, 0) = fmt;
++	*v4l2_subdev_state_get_format(state, 1) = fmt;
++	return 0;
++}
++
++static const struct v4l2_subdev_pad_ops si_pad_ops = {
++	.enum_mbus_code = si_enum_mbus_code,
++	.enum_frame_size = si_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = si_set_fmt,
++	.enable_streams = si_enable_streams,
++	.disable_streams = si_disable_streams,
++};
++
++static int si_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
++			      struct v4l2_event_subscription *sub)
++{
++	if (sub->type != V4L2_EVENT_FRAME_SYNC || sub->id)
++		return -EINVAL;
++
++	return v4l2_event_subscribe(fh, sub, 4, NULL);
++}
++
++static const struct v4l2_subdev_core_ops si_core_ops = {
++	.subscribe_event = si_subscribe_event,
++	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
++};
++
++static const struct v4l2_subdev_ops si_ops = {
++	.core = &si_core_ops,
++	.pad = &si_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops si_internal_ops = {
++	.init_state = si_init_state,
++};
++
++static const struct media_entity_operations si_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++int camif_seninf_register(struct camif_seninf *si)
++{
++	struct v4l2_subdev *sd = &si->sd;
++	int ret;
++
++	v4l2_subdev_init(sd, &si_ops);
++	sd->internal_ops = &si_internal_ops;
++	sd->owner = THIS_MODULE;
++	sd->dev = si->camif->dev;
++	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
++	sd->entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
++	sd->entity.ops = &si_entity_ops;
++	snprintf(sd->name, sizeof(sd->name), "mt6789-seninf-csi%u", si->csi);
++
++	si->pads[0].flags = MEDIA_PAD_FL_SINK;
++	si->pads[1].flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&sd->entity, 2, si->pads);
++	if (ret)
++		return ret;
++
++	ret = v4l2_subdev_init_finalize(sd);
++	if (ret)
++		goto err_entity;
++
++	ret = v4l2_device_register_subdev(&si->camif->v4l2_dev, sd);
++	if (ret)
++		goto err_finalize;
++	return 0;
++
++err_finalize:
++	v4l2_subdev_cleanup(sd);
++err_entity:
++	media_entity_cleanup(&sd->entity);
++	return ret;
++}
++
++void camif_seninf_unregister(struct camif_seninf *si)
++{
++	v4l2_device_unregister_subdev(&si->sd);
++	v4l2_subdev_cleanup(&si->sd);
++	media_entity_cleanup(&si->sd.entity);
++}
++
++/* --- Dump ---------------------------------------------------------------- */
++
++void camif_seninf_dump_common(struct camif *camif, struct seq_file *s)
++{
++	camif_dump_range(s, "seninf-top", camif->seninf, 0x000, 0x080);
++	camif_dump_range(s, "cam-mux", camif->seninf, 0x400, 0x5d0);
++}
++
++void camif_seninf_dump(struct camif_seninf *si, struct seq_file *s)
++{
++	void __iomem *base = si->camif->seninf;
++	void __iomem *csi2 = base + SENINF_CSI2(si->intf);
++	void __iomem *mux = base + SENINF_MUX(si->mux);
++	unsigned int n = si->cammux;
++
++	seq_printf(s, "== %s: seninf%u mux%u cammux%u\n", si->sd.name,
++		   si->intf, si->mux, n);
++	seq_printf(s, "csi2 irq 0x%08x packets 0x%08x\n",
++		   readl(csi2 + CSI2_IRQ_STATUS), readl(csi2 + CSI2_PACKET_CNT));
++	seq_printf(s, "mux irq 0x%08x size 0x%08x err-size 0x%08x\n",
++		   readl(mux + MUX_IRQ_STATUS), readl(mux + MUX_SIZE),
++		   readl(mux + MUX_ERR_SIZE));
++	seq_printf(s, "cammux expected 0x%08x received 0x%08x error 0x%08x\n",
++		   readl(base + CAMMUX_CHK_EXP(n)), readl(base + CAMMUX_CHK_RES(n)),
++		   readl(base + CAMMUX_CHK_ERR(n)));
++
++	camif_dump_range(s, "seninf-ctrl", base, SENINF_CTRL(si->intf),
++			 SENINF_CTRL(si->intf) + 0x40);
++	camif_dump_range(s, "seninf-csi2", base, SENINF_CSI2(si->intf),
++			 SENINF_CSI2(si->intf) + 0x100);
++	camif_dump_range(s, "seninf-mux", base, SENINF_MUX(si->mux),
++			 SENINF_MUX(si->mux) + 0x40);
++	camif_dump_range(s, "ana-a", si->camif->ana, ANA_A(si->csi),
++			 ANA_A(si->csi) + 0x100);
++	camif_dump_range(s, "ana-b", si->camif->ana, ANA_B(si->csi),
++			 ANA_B(si->csi) + 0x100);
++	camif_dump_range(s, "ana-dphy", si->camif->ana, ANA_DPHY(si->csi),
++			 ANA_DPHY(si->csi) + 0x100);
++}

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:29 +0100
-Subject: [PATCH 010/196] media: i2c: hi846: Add a full resolution mode for two
+Subject: [PATCH 010/200] media: i2c: hi846: Add a full resolution mode for two
  lanes
 
 Add 3264x2448 for two data lanes with a link frequency of 720 MHz. The
@@ -17,7 +17,7 @@ Claude Code (Anthropic) wrote the code and this text.
  1 file changed, 83 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
-index 2e778caeb..8843f1cf1 100644
+index 2bd9dbdff..852c8f189 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
 @@ -1033,6 +1033,61 @@ static const struct hi846_reg mode_1632x1224_mipi_4lane[] = {

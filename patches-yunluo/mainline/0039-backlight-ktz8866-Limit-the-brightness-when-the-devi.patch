@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:28:54 +0100
+Subject: [PATCH 039/200] backlight: ktz8866: Limit the brightness when the
+ device is warm
+
+Register a cooling device if the devicetree asks for it. Its state is the
+share of the brightness that is taken away, in percent. The steps are
+small, so the light gets darker slowly. The brightness that the user has
+set stays and comes back, in one step, when the device has cooled down.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781) with a lowered trip point.
+---
+ drivers/video/backlight/ktz8866.c | 57 +++++++++++++++++++++++++++++++
+ 1 file changed, 57 insertions(+)
+
+diff --git a/drivers/video/backlight/ktz8866.c b/drivers/video/backlight/ktz8866.c
+index 779c60ee3..7422abc1a 100644
+--- a/drivers/video/backlight/ktz8866.c
++++ b/drivers/video/backlight/ktz8866.c
+@@ -13,6 +13,7 @@
+ #include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
++#include <linux/thermal.h>
+ 
+ #define DEFAULT_BRIGHTNESS 1500
+ #define MAX_BRIGHTNESS 2047
+@@ -44,12 +45,16 @@
+ #define LCD_BIAS_EN 0x9F
+ #define PWM_HYST 0x5
+ 
++/* The cooling state is the share of the brightness taken away, in percent */
++#define MAX_COOLING_STATE 90
++
+ struct ktz8866 {
+ 	struct i2c_client *client;
+ 	struct regmap *regmap;
+ 	bool led_on;
+ 	struct gpio_desc *enable_gpio;
+ 	u32 *levels;			/* chip value for each brightness */
++	unsigned long cooling_state;
+ };
+ 
+ /*
+@@ -104,6 +109,10 @@ static int ktz8866_backlight_update_status(struct backlight_device *backlight_de
+ 		ktz->led_on = false;
+ 	}
+ 
++	/* A warm device limits the light, the setting of the user stays */
++	brightness = min(brightness, backlight_dev->props.max_brightness *
++			 (100 - (u32)READ_ONCE(ktz->cooling_state)) / 100);
++
+ 	if (ktz->levels)
+ 		brightness = ktz->levels[brightness];
+ 
+@@ -119,6 +128,50 @@ static const struct backlight_ops ktz8866_backlight_ops = {
+ 	.update_status = ktz8866_backlight_update_status,
+ };
+ 
++static int ktz8866_get_max_state(struct thermal_cooling_device *cdev, unsigned long *state)
++{
++	*state = MAX_COOLING_STATE;
++	return 0;
++}
++
++static int ktz8866_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *state)
++{
++	struct ktz8866 *ktz = bl_get_data(cdev->devdata);
++
++	*state = READ_ONCE(ktz->cooling_state);
++	return 0;
++}
++
++static int ktz8866_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
++{
++	struct backlight_device *backlight_dev = cdev->devdata;
++	struct ktz8866 *ktz = bl_get_data(backlight_dev);
++
++	if (state > MAX_COOLING_STATE)
++		return -EINVAL;
++
++	WRITE_ONCE(ktz->cooling_state, state);
++	return backlight_update_status(backlight_dev);
++}
++
++static const struct thermal_cooling_device_ops ktz8866_cooling_ops = {
++	.get_max_state = ktz8866_get_max_state,
++	.get_cur_state = ktz8866_get_cur_state,
++	.set_cur_state = ktz8866_set_cur_state,
++};
++
++static int ktz8866_cooling_register(struct backlight_device *backlight_dev, struct device *dev)
++{
++	struct thermal_cooling_device *cdev;
++
++	if (!IS_ENABLED(CONFIG_THERMAL_OF) || !device_property_present(dev, "#cooling-cells"))
++		return 0;
++
++	cdev = devm_thermal_of_cooling_device_register(dev, 0, "ktz8866-backlight", backlight_dev,
++						       &ktz8866_cooling_ops);
++	return PTR_ERR_OR_ZERO(cdev);
++}
++
+ static void ktz8866_init(struct ktz8866 *ktz)
+ {
+ 	unsigned int val = 0, en = 0;
+@@ -245,6 +298,10 @@ static int ktz8866_probe(struct i2c_client *client)
+ 	i2c_set_clientdata(client, backlight_dev);
+ 	backlight_update_status(backlight_dev);
+ 
++	ret = ktz8866_cooling_register(backlight_dev, &client->dev);
++	if (ret)
++		return dev_err_probe(&client->dev, ret, "failed to register cooling device\n");
++
+ 	return 0;
+ }
+ 

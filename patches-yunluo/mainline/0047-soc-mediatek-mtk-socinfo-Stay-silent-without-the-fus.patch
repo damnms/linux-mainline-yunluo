@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:27:53 +0100
+Subject: [PATCH 047/200] soc: mediatek: mtk-socinfo: Stay silent without the
+ fuse cells
+
+mtk-efuse registers the device of this driver on every SoC. If the
+devicetree does not describe the cells with the ID of the SoC, the probe
+prints two errors, although nothing is broken.
+
+Return -ENODEV for that case, which the driver core does not report.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+---
+ drivers/soc/mediatek/mtk-socinfo.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/mediatek/mtk-socinfo.c b/drivers/soc/mediatek/mtk-socinfo.c
+index cd14706c2..0b31dca03 100644
+--- a/drivers/soc/mediatek/mtk-socinfo.c
++++ b/drivers/soc/mediatek/mtk-socinfo.c
+@@ -144,8 +144,9 @@ static int mtk_socinfo_get_socinfo_data(struct mtk_socinfo *mtk_socinfop)
+ 			break;
+ 	}
+ 
++	/* Not every devicetree describes the fuses with the SoC ID */
+ 	if (!num_cell_data)
+-		return -ENOENT;
++		return -ENODEV;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(socinfo_data_table); i++) {
+ 		match_socinfo = true;
+@@ -184,6 +185,8 @@ static int mtk_socinfo_probe(struct platform_device *pdev)
+ 	mtk_socinfop->dev = &pdev->dev;
+ 
+ 	ret = mtk_socinfo_get_socinfo_data(mtk_socinfop);
++	if (ret == -ENODEV)
++		return ret;
+ 	if (ret < 0)
+ 		return dev_err_probe(mtk_socinfop->dev, ret, "Failed to get socinfo data\n");
+ 

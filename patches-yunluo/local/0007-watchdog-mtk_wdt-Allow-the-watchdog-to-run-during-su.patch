@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:44:01 +0100
+Subject: [PATCH 07/21] watchdog: mtk_wdt: Allow the watchdog to run during
+ suspend
+
+Not for mainline: a test aid. A hang during system sleep then ends in a
+reset. Only built with YUNLUO_TEST.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/watchdog/mtk_wdt.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+index fbc39289c..39ef840a3 100644
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -573,10 +573,24 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/* Test aid: a hang while asleep ends in a watchdog reset. */
++#ifdef CONFIG_YUNLUO_TEST
++static bool im_schlaf_an;
++module_param(im_schlaf_an, bool, 0644);
++MODULE_PARM_DESC(im_schlaf_an, "Keep the watchdog running while the system sleeps");
++#else
++#define im_schlaf_an	false
++#endif
++
+ static int mtk_wdt_suspend(struct device *dev)
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+ 
++	if (im_schlaf_an) {
++		mtk_wdt_ping(&mtk_wdt->wdt_dev);
++		return 0;
++	}
++
+ 	if (watchdog_active(&mtk_wdt->wdt_dev) ||
+ 	    watchdog_hw_running(&mtk_wdt->wdt_dev))
+ 		mtk_wdt_stop(&mtk_wdt->wdt_dev);

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:34 +0100
+Subject: [PATCH 040/200] power: supply: bq25890: Refuse negative values
+
+The lookup tables work with unsigned numbers. A negative charge current,
+charge voltage or input current limit written from user space turns into a
+large one and selects the maximum. Return -EINVAL instead.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+
+Fixes: 4a4748f28b0b ("power: supply: bq25890: Add support for setting IINLIM")
+---
+ drivers/power/supply/bq25890_charger.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
+index 6af181190..fbb58ca34 100644
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -691,6 +691,10 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
+ 	int maxval, ret;
+ 	u8 lval;
+ 
++	/* The tables are unsigned: a negative value would select their maximum */
++	if (val->intval < 0)
++		return -EINVAL;
++
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+ 		maxval = bq25890_find_val(bq->init_data.ichg, TBL_ICHG);

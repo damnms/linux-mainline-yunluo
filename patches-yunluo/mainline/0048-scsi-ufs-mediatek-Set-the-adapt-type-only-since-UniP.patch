@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:27:53 +0100
+Subject: [PATCH 048/200] scsi: ufs: mediatek: Set the adapt type only since
+ UniPro 1.8
+
+PA_TXHSADAPTTYPE came with UniPro 1.8. Older controllers refuse it, and
+every start prints:
+
+  dme-set: attr-id 0x15d4 val 0x3 failed 0 retries
+
+The driver already knows the UniPro version. Leave the attribute alone if
+the version is older.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+---
+ drivers/ufs/host/ufs-mediatek.c | 22 +++++++++++-----------
+ 1 file changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index 1a25fa081..8003a4fa6 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -1441,8 +1441,10 @@ static int ufs_mtk_pre_pwr_change(struct ufs_hba *hba,
+ 		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_HSSERIES),
+ 			       dev_req_params->hs_rate);
+ 
+-		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXHSADAPTTYPE),
+-			       PA_NO_ADAPT);
++		/* UniPro has the attribute since version 1.8 */
++		if (host->hw_ver.major >= 3)
++			ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXHSADAPTTYPE),
++				       PA_NO_ADAPT);
+ 
+ 		if (!(hba->quirks & UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING)) {
+ 			ufshcd_dme_set(hba, UIC_ARG_MIB(PA_PWRMODEUSERDATA0),
+@@ -1486,17 +1488,15 @@ static int ufs_mtk_pre_pwr_change(struct ufs_hba *hba,
+ 		return ret;
+ 	}
+ 
++	/* UniPro has the attribute since version 1.8 */
++	if (host->hw_ver.major < 3)
++		return ret;
++
+ 	if (dev_req_params->pwr_rx == FAST_MODE ||
+ 	    dev_req_params->pwr_rx == FASTAUTO_MODE) {
+-		if (host->hw_ver.major >= 3) {
+-			ret = ufshcd_dme_configure_adapt(hba,
+-						   dev_req_params->gear_tx,
+-						   PA_INITIAL_ADAPT);
+-		} else {
+-			ret = ufshcd_dme_configure_adapt(hba,
+-				   dev_req_params->gear_tx,
+-				   PA_NO_ADAPT);
+-		}
++		ret = ufshcd_dme_configure_adapt(hba,
++					   dev_req_params->gear_tx,
++					   PA_INITIAL_ADAPT);
+ 	} else {
+ 		ret = ufshcd_dme_configure_adapt(hba,
+ 			   dev_req_params->gear_tx,

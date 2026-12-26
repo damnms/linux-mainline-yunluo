@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:53 +0100
+Subject: [PATCH 041/200] power: supply: bq25890: Register the charger with its
+ firmware node
+
+A battery can refer to its charger with the property power-supplies. The
+core finds the charger by its firmware node, but the driver registers the
+charger without one, so the lookup never succeeds. imx8mq-librem5.dtsi has
+such a reference from its fuel gauge to a bq25895.
+
+Pass the firmware node of the chip. With it the fuel gauge of the Librem 5
+becomes a supplicant of the charger and hears of its changes. That is what
+the devicetree says, but it is untested there. A charger that names a
+supply itself, like the one of the Librem 5 with its USB-C controller, now
+waits until that supply exists.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
+Redmi Pad (MT8781) with the battery driver of a later patch.
+---
+ drivers/power/supply/bq25890_charger.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
+index fbb58ca34..b64b7b376 100644
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -1038,6 +1038,8 @@ static int bq25890_power_supply_init(struct bq25890_device *bq)
+ 	bq->desc = bq25890_power_supply_desc;
+ 	bq->desc.name = bq->name;
+ 
++	/* Lets a battery node find its charger by "power-supplies" */
++	psy_cfg.fwnode = dev_fwnode(bq->dev);
+ 	psy_cfg.supplied_to = bq25890_charger_supplied_to;
+ 	psy_cfg.num_supplicants = ARRAY_SIZE(bq25890_charger_supplied_to);
+ 

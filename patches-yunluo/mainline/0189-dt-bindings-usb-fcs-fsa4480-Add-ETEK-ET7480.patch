@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:34:14 +0100
+Subject: [PATCH 189/200] dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480
+
+The ET7480 has the register map of the FSA4480, but needs other steps
+around the detection of the jack, so it gets a compatible of its own and
+no fallback. Boards can have a DIO4480 instead, which the driver can tell
+apart by its ID.
+
+On the Xiaomi Redmi Pad a debug UART shares the SBU pins with the
+microphone and the ground of a headset. Describe the GPIO that takes it
+off these pins.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../devicetree/bindings/usb/fcs,fsa4480.yaml   | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/usb/fcs,fsa4480.yaml b/Documentation/devicetree/bindings/usb/fcs,fsa4480.yaml
+index 89b1fb90a..ac72a238d 100644
+--- a/Documentation/devicetree/bindings/usb/fcs,fsa4480.yaml
++++ b/Documentation/devicetree/bindings/usb/fcs,fsa4480.yaml
+@@ -12,7 +12,9 @@ maintainers:
+ properties:
+   compatible:
+     oneOf:
+-      - const: fcs,fsa4480
++      - enum:
++          - etekmicro,et7480
++          - fcs,fsa4480
+       - items:
+           - enum:
+               - ocs,ocp96011
+@@ -27,6 +29,12 @@ properties:
+   vcc-supply:
+     description: power supply (2.7V-5.5V)
+ 
++  uart-disable-gpios:
++    maxItems: 1
++    description:
++      Disconnects a debug UART from the SBU pins. It has to be active while
++      these pins carry the microphone and the ground of a headset.
++
+   mode-switch: true
+   orientation-switch: true
+ 
+@@ -77,6 +85,14 @@ required:
+ allOf:
+   - $ref: usb-switch.yaml#
+   - $ref: usb-switch-ports.yaml#
++  - if:
++      not:
++        properties:
++          compatible:
++            const: etekmicro,et7480
++    then:
++      properties:
++        uart-disable-gpios: false
+ 
+ additionalProperties: false
+ 

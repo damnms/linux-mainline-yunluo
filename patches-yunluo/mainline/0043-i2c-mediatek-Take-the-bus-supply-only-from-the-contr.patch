@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:23:31 +0100
+Subject: [PATCH 043/200] i2c: mediatek: Take the bus supply only from the
+ controller node
+
+The driver asks for the optional supply "vbus" and turns it on for every
+transfer. The regulator core does not stop at the node of the controller,
+it also searches all child nodes. With a USB-C controller on the bus it
+finds the vbus-supply of the connector, which is the 5 V output of the
+port.
+
+On the Xiaomi Redmi Pad the output is made by the charger, which refuses
+while a cable supplies the tablet. Every transfer on the bus failed with
+-EBUSY and the WUSB3801 did not probe. Without a cable the output would
+go on and off with every transfer.
+
+Ask for the supply only if the controller itself has the property.
+
+Claude Code (Anthropic) wrote the code and this text. With this change
+the WUSB3801 probes on the Xiaomi Redmi Pad (MT8781).
+---
+ drivers/i2c/busses/i2c-mt65xx.c | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/i2c/busses/i2c-mt65xx.c b/drivers/i2c/busses/i2c-mt65xx.c
+index 516a80ed9..c672a5a00 100644
+--- a/drivers/i2c/busses/i2c-mt65xx.c
++++ b/drivers/i2c/busses/i2c-mt65xx.c
+@@ -1415,12 +1415,18 @@ static int mtk_i2c_probe(struct platform_device *pdev)
+ 	i2c->adap.quirks = i2c->dev_comp->quirks;
+ 	i2c->adap.timeout = 2 * HZ;
+ 	i2c->adap.retries = 1;
+-	i2c->adap.bus_regulator = devm_regulator_get_optional(&pdev->dev, "vbus");
+-	if (IS_ERR(i2c->adap.bus_regulator)) {
+-		if (PTR_ERR(i2c->adap.bus_regulator) == -ENODEV)
+-			i2c->adap.bus_regulator = NULL;
+-		else
+-			return PTR_ERR(i2c->adap.bus_regulator);
++	/*
++	 * The regulator core also searches the child nodes. A USB-C controller on
++	 * the bus has a vbus-supply too, but that is the output of its connector.
++	 */
++	if (of_property_present(pdev->dev.of_node, "vbus-supply")) {
++		i2c->adap.bus_regulator = devm_regulator_get_optional(&pdev->dev, "vbus");
++		if (IS_ERR(i2c->adap.bus_regulator)) {
++			if (PTR_ERR(i2c->adap.bus_regulator) == -ENODEV)
++				i2c->adap.bus_regulator = NULL;
++			else
++				return PTR_ERR(i2c->adap.bus_regulator);
++		}
+ 	}
+ 
+ 	ret = mtk_i2c_parse_dt(pdev->dev.of_node, i2c);

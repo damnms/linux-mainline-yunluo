@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:54 +0100
+Subject: [PATCH 148/200] dt-bindings: vendor-prefixes: Add SI-IN
+
+Shanghai SI-IN Electronics Co., Ltd. makes audio amplifiers.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ Documentation/devicetree/bindings/vendor-prefixes.yaml | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/vendor-prefixes.yaml b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+index 5471a06f9..9f09839d3 100644
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -1535,6 +1535,8 @@ patternProperties:
+     description: Shiratech Solutions
+   "^si-en,.*":
+     description: Si-En Technology Ltd.
++  "^si-in,.*":
++    description: Shanghai SI-IN Electronics Co., Ltd.
+   "^si-linux,.*":
+     description: Silicon Linux Corporation
+   "^sielaff,.*":

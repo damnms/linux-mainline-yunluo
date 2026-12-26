@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 05:58:33 +0100
-Subject: [PATCH 009/196] media: i2c: hi846: Only offer modes the board
+Subject: [PATCH 009/200] media: i2c: hi846: Only offer modes the board
  supports
 
 The driver insists on seeing every link frequency it knows in the
@@ -23,11 +23,11 @@ work. Not tested with four lanes.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---
- drivers/media/i2c/hi846.c | 104 +++++++++++++++++++-------------------
- 1 file changed, 53 insertions(+), 51 deletions(-)
+ drivers/media/i2c/hi846.c | 107 ++++++++++++++++++++------------------
+ 1 file changed, 55 insertions(+), 52 deletions(-)
 
 diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
-index 283618033..2e778caeb 100644
+index 283618033..2bd9dbdff 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
 @@ -1166,6 +1166,7 @@ struct hi846 {
@@ -71,7 +71,17 @@ index 283618033..2e778caeb 100644
  static inline u8 hi846_get_link_freq_index(struct hi846 *hi846)
  {
  	return hi846->cur_mode->link_freq_index;
-@@ -1692,20 +1719,6 @@ static int hi846_set_format(struct v4l2_subdev *sd,
+@@ -1411,7 +1438,8 @@ static int hi846_init_controls(struct hi846 *hi846)
+ 		v4l2_ctrl_new_int_menu(ctrl_hdlr, &hi846_ctrl_ops,
+ 				       V4L2_CID_LINK_FREQ,
+ 				       ARRAY_SIZE(hi846_link_freqs) - 1,
+-				       0, hi846_link_freqs);
++				       hi846_get_link_freq_index(hi846),
++				       hi846_link_freqs);
+ 	if (hi846->link_freq)
+ 		hi846->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+@@ -1692,20 +1720,6 @@ static int hi846_set_format(struct v4l2_subdev *sd,
  		return 0;
  	}
  
@@ -92,7 +102,7 @@ index 283618033..2e778caeb 100644
  	mutex_lock(&hi846->mutex);
  
  	if (hi846->streaming) {
-@@ -1716,9 +1729,11 @@ static int hi846_set_format(struct v4l2_subdev *sd,
+@@ -1716,9 +1730,11 @@ static int hi846_set_format(struct v4l2_subdev *sd,
  	hi846->fmt = fmt;
  
  	hi846->cur_mode =
@@ -107,7 +117,7 @@ index 283618033..2e778caeb 100644
  	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
  		hi846->cur_mode->width, hi846->cur_mode->height);
  
-@@ -1800,8 +1815,9 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
+@@ -1800,8 +1816,9 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
  				 struct v4l2_subdev_frame_size_enum *fse)
  {
  	struct i2c_client *client = v4l2_get_subdevdata(sd);
@@ -118,7 +128,7 @@ index 283618033..2e778caeb 100644
  		return -EINVAL;
  
  	if (fse->code != HI846_MEDIA_BUS_FORMAT) {
-@@ -1809,10 +1825,14 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
+@@ -1809,10 +1826,14 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
  		return -EINVAL;
  	}
  
@@ -137,7 +147,7 @@ index 283618033..2e778caeb 100644
  
  	dev_dbg(&client->dev, "%s: max width: %d max height: %d\n", __func__,
  		fse->max_width, fse->max_height);
-@@ -1927,24 +1947,6 @@ static int hi846_identify_module(struct hi846 *hi846)
+@@ -1927,24 +1948,6 @@ static int hi846_identify_module(struct hi846 *hi846)
  	return 0;
  }
  
@@ -162,7 +172,7 @@ index 283618033..2e778caeb 100644
  static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
  {
  	struct fwnode_handle *ep;
-@@ -1953,7 +1955,6 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
+@@ -1953,7 +1956,6 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
  		.bus_type = V4L2_MBUS_CSI2_DPHY
  	};
  	int ret;
@@ -170,7 +180,7 @@ index 283618033..2e778caeb 100644
  
  	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
  	if (!ep) {
-@@ -1978,16 +1979,19 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
+@@ -1978,16 +1980,19 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
  
  	hi846->nr_lanes = bus_cfg.bus.mipi_csi2.num_data_lanes;
  
@@ -198,7 +208,7 @@ index 283618033..2e778caeb 100644
  		ret = -EINVAL;
  		goto check_hwcfg_error;
  	}
-@@ -2067,8 +2071,6 @@ static int hi846_probe(struct i2c_client *client)
+@@ -2067,8 +2072,6 @@ static int hi846_probe(struct i2c_client *client)
  	if (ret)
  		goto err_power_off;
  

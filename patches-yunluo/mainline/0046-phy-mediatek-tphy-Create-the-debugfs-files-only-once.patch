@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:27:53 +0100
+Subject: [PATCH 046/200] phy: mediatek: tphy: Create the debugfs files only
+ once
+
+phy_debugfs_init() runs every time a consumer looks up the PHY. If there
+are two of them, as with a USB controller and its PHY glue, the second
+call fails for every file:
+
+  debugfs: 'type' already exists in 'phy-soc:t-phy@11f40000.0'
+
+Remember in the instance that the files exist.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781).
+---
+ drivers/phy/mediatek/phy-mtk-tphy.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index 22273a4df..5610e0940 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -319,6 +319,7 @@ struct mtk_phy_instance {
+ 	struct clk_bulk_data clks[TPHY_CLKS_CNT];
+ 	u32 index;
+ 	u32 type;
++	bool has_debugfs;
+ 	struct regmap *type_sw;
+ 	u32 type_sw_reg;
+ 	u32 type_sw_index;
+@@ -656,6 +657,11 @@ DEFINE_SHOW_ATTRIBUTE(phy_type);
+ /* these files will be removed when phy is released by phy core */
+ static void phy_debugfs_init(struct mtk_phy_instance *inst)
+ {
++	/* Every consumer of the PHY comes along here */
++	if (inst->has_debugfs)
++		return;
++
++	inst->has_debugfs = true;
+ 	debugfs_create_file("type", 0444, inst->phy->debugfs, inst, &phy_type_fops);
+ 
+ 	switch (inst->type) {

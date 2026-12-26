@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:59 +0100
+Subject: [PATCH 163/200] rtc: mt6397: Support another base year
+
+The bootloader and the vendor kernel of the Xiaomi Redmi Pad count the year
+register from 1968, Linux counts from 1900. With the wrong base the clock
+is 68 years off, and it changes between the systems.
+
+Read the base year from the devicetree and use it for the clock and the
+alarm.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on the
+Xiaomi Redmi Pad (MT8781): the date survives a change between the vendor
+system and Linux, and the alarm wakes the tablet.
+---
+ drivers/rtc/rtc-mt6397.c       | 21 +++++++++++++++++----
+ include/linux/mfd/mt6397/rtc.h |  1 +
+ 2 files changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/rtc/rtc-mt6397.c b/drivers/rtc/rtc-mt6397.c
+index ab402f9f8..3bbea7096 100644
+--- a/drivers/rtc/rtc-mt6397.c
++++ b/drivers/rtc/rtc-mt6397.c
+@@ -13,6 +13,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/rtc.h>
+ #include <linux/mfd/mt6397/rtc.h>
+@@ -78,7 +79,7 @@ static int __mtk_rtc_read_time(struct mt6397_rtc *rtc,
+ 	tm->tm_mday = data[RTC_OFFSET_DOM];
+ 	tm->tm_wday = data[RTC_OFFSET_DOW];
+ 	tm->tm_mon = data[RTC_OFFSET_MTH] & RTC_TC_MTH_MASK;
+-	tm->tm_year = data[RTC_OFFSET_YEAR];
++	tm->tm_year = data[RTC_OFFSET_YEAR] + rtc->year_offset;
+ 
+ 	ret = regmap_read(rtc->regmap, rtc->addr_base + RTC_TC_SEC, sec);
+ exit:
+@@ -120,7 +121,7 @@ static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
+ 	data[RTC_OFFSET_DOM] = tm->tm_mday;
+ 	data[RTC_OFFSET_DOW] = tm->tm_wday;
+ 	data[RTC_OFFSET_MTH] = tm->tm_mon;
+-	data[RTC_OFFSET_YEAR] = tm->tm_year;
++	data[RTC_OFFSET_YEAR] = tm->tm_year - rtc->year_offset;
+ 
+ 	mutex_lock(&rtc->lock);
+ 	ret = regmap_bulk_write(rtc->regmap, rtc->addr_base + RTC_TC_SEC,
+@@ -166,7 +167,7 @@ static int mtk_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
+ 	tm->tm_hour = data[RTC_OFFSET_HOUR] & RTC_AL_HOU_MASK;
+ 	tm->tm_mday = data[RTC_OFFSET_DOM] & RTC_AL_DOM_MASK;
+ 	tm->tm_mon = data[RTC_OFFSET_MTH] & RTC_AL_MTH_MASK;
+-	tm->tm_year = data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK;
++	tm->tm_year = (data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK) + rtc->year_offset;
+ 
+ 	tm->tm_mon--;
+ 
+@@ -202,7 +203,7 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
+ 	data[RTC_OFFSET_MTH] = ((data[RTC_OFFSET_MTH] & ~(RTC_AL_MTH_MASK)) |
+ 				(tm->tm_mon & RTC_AL_MTH_MASK));
+ 	data[RTC_OFFSET_YEAR] = ((data[RTC_OFFSET_YEAR] & ~(RTC_AL_YEA_MASK)) |
+-				(tm->tm_year & RTC_AL_YEA_MASK));
++				((tm->tm_year - rtc->year_offset) & RTC_AL_YEA_MASK));
+ 
+ 	if (alm->enabled) {
+ 		ret = regmap_bulk_write(rtc->regmap,
+@@ -331,6 +332,7 @@ static int mtk_rtc_probe(struct platform_device *pdev)
+ 		.reg_write = mtk_rtc_nvram_write,
+ 	};
+ 	struct mt6397_rtc *rtc;
++	u32 base_year;
+ 	int ret;
+ 
+ 	rtc = devm_kzalloc_obj(&pdev->dev, struct mt6397_rtc);
+@@ -376,6 +378,17 @@ static int mtk_rtc_probe(struct platform_device *pdev)
+ 	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+ 	rtc->rtc_dev->set_start_time = true;
+ 
++	/*
++	 * Vendor firmware counts the 7-bit year from 1968. Boards that share
++	 * the clock with it name that year, so both read the same date.
++	 */
++	if (!device_property_read_u32(&pdev->dev, "mediatek,base-year", &base_year)) {
++		rtc->year_offset = base_year - 1900;
++		rtc->rtc_dev->range_min = mktime64(base_year, 1, 1, 0, 0, 0);
++		rtc->rtc_dev->range_max = mktime64(base_year + 127, 12, 31, 23, 59, 59);
++		rtc->rtc_dev->set_start_time = false;
++	}
++
+ 	ret = devm_rtc_register_device(rtc->rtc_dev);
+ 	if (ret)
+ 		return ret;
+diff --git a/include/linux/mfd/mt6397/rtc.h b/include/linux/mfd/mt6397/rtc.h
+index f4da579ec..44a57fb10 100644
+--- a/include/linux/mfd/mt6397/rtc.h
++++ b/include/linux/mfd/mt6397/rtc.h
+@@ -82,6 +82,7 @@ struct mt6397_rtc {
+ 	struct regmap           *regmap;
+ 	int                     irq;
+ 	u32                     addr_base;
++	int                     year_offset;
+ 	const struct mtk_rtc_data *data;
+ };
+ 

@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:57:07 +0100
+Subject: [PATCH 099/200] dt-bindings: usb: mediatek,musb: Allow a connector of
+ another device
+
+A Type-C port controller has its own connector node and tells the USB
+controller the role. Then there is no connector below the USB controller,
+only a port in the graph. Also allow the device role as the default for the
+time before the port controller has told one.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../devicetree/bindings/usb/mediatek,musb.yaml   | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/usb/mediatek,musb.yaml b/Documentation/devicetree/bindings/usb/mediatek,musb.yaml
+index 8ac573ff5..f85cc3681 100644
+--- a/Documentation/devicetree/bindings/usb/mediatek,musb.yaml
++++ b/Documentation/devicetree/bindings/usb/mediatek,musb.yaml
+@@ -59,6 +59,9 @@ properties:
+       - otg
+       - peripheral
+ 
++  role-switch-default-mode:
++    const: peripheral
++
+   power-domains:
+     description: A phandle to USB power domain node to control USB's MTCMOS
+     maxItems: 1
+@@ -68,9 +71,20 @@ properties:
+     description: Connector for dual role switch
+     type: object
+ 
++  port:
++    $ref: /schemas/graph.yaml#/properties/port
++    description:
++      Data lines of the connector, if the connector belongs to another device
++      that finds out the role
++
+ dependencies:
+-  usb-role-switch: [ connector ]
++  usb-role-switch:
++    oneOf:
++      - required: [ connector ]
++      - required: [ port ]
+   connector: [ usb-role-switch ]
++  port: [ usb-role-switch ]
++  role-switch-default-mode: [ usb-role-switch ]
+ 
+ required:
+   - compatible
