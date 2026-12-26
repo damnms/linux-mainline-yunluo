@@ -20,10 +20,11 @@ def lies(o):
     f = lambda i, fmt: [struct.unpack_from(fmt, tab, h[7 + 3 * i] + k * h[9 + 3 * i]) for k in range(h[8 + 3 * i])]
     return h, f(0, P), f(1, E), f(2, GR), f(3, B)
 # "-cow" bleibt nach einem fertigen Update stehen und ist frei, solange /metadata/ota/snapshots leer ist (vorher pruefen!)
-def ende(m): return max([e[2] + e[0] for p in m[1] if not text(p[0]).endswith('-cow') for e in m[2][p[2]:p[2] + p[3]] if e[1] == 0] or [0])
+# Partitionen von Slot B werden ersetzt. Schrieb ein Update den Slot A, stehen sie auch in dessen Tabelle
+def ende(m): return max([e[2] + e[0] for p in m[1] if not text(p[0]).endswith(('-cow', '_b')) for e in m[2][p[2]:p[2] + p[3]] if e[1] == 0] or [0])
 for s in range(slots):
     m = lies(lage(s, 0)); k = lies(lage(s, 1))
-    print(f'# Slot {s}:', 'ungueltig' if not m else f'belegt bis Sektor {ende(m)}', '' if m == k else '(Kopie weicht ab)')
+    print(f'# Slot {s}:', 'ungueltig' if not m else f'belegt bis Sektor {ende(m)} (ohne Slot B)', '' if m == k else '(Kopie weicht ab)')
     for p in m[1] if m else []:
         print('#  ', text(p[0]), sum(e[0] for e in m[2][p[2]:p[2] + p[3]]), 'Sektoren')
 if len(sys.argv) < 3: sys.exit()

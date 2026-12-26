@@ -160,6 +160,9 @@ static int plane(struct teil *t, char **v, int n, uint64_t *geraet)
 		// Rest eines fertigen Updates. Ob wirklich keines offen ist, prueft update-binary in metadata
 		if (l > 4 && !memcmp(q + l - 4, "-cow", 4))
 			continue;
+		// Slot B wird gerade ersetzt. Schrieb ein Update den Slot A, stehen dessen Partitionen auch in dieser Tabelle
+		if (l > 2 && !memcmp(q + l - 2, "_b", 2))
+			continue;
 		for (uint32_t j = r32(q + 40); j < r32(q + 40) + r32(q + 44); j++) {
 			const uint8_t *x = e + j * eg;
 
