@@ -11,3 +11,5 @@ kernel.printk.devkmsg = "on"
 kernel.loop.max_part = 7
 kernel.firmware_class.path = "/vendor/firmware/"
 androidboot.slot_suffix = "_a"
+# Die Karte hat nur Slot A. Der Slot des Bootloaders in /proc/device-tree/firmware/android gilt hier nicht
+androidboot.android_dt_dir = "/ohne"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # intern: internen Speicher beschreibbar einbinden, zum Einspielen von Android (android/intern-schreiben.sh).
-# Nur LUN 2, und darin nur misc, metadata, super, userdata und boot_b. Nur lesen: speicher
+# Nur LUN 2, und darin nur misc, metadata, super und userdata. Nur lesen: speicher
 M=/lib/modules
 sag() { echo "intern: $*" >/dev/kmsg; echo "intern: $*"; }
 ende() { sag "ABBRUCH: $*"; exit 1; }

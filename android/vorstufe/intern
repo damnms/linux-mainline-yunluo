@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # intern WURZEL: internen Speicher einbinden. Nur LUN 2 bekommt ein Blockgeraet (scsi_mod.scan=manual), die Boot-LUNs nie.
-# Danach sind alle Partitionen schreibgeschuetzt, die Android nicht gehoeren: Kalibrierung, Bootloader, Slot A.
+# Danach sind alle Partitionen schreibgeschuetzt, die Android nicht gehoeren: Kalibrierung, Bootloader, Startbilder beider Slots.
+# Fuer ein Update hebt Androids update_engine die Sperre des Startbilds auf, das es schreibt. Ausser ihr laesst SELinux das niemanden.
 B=/rettung/busybox; R=$1
 sag() { echo "<3>rettung: $*"; }
 i=0; until $B ls $R/sys/bus/scsi/devices 2>/dev/null | $B grep -q ':49488$'; do
@@ -18,7 +19,7 @@ d=$($B ls $D); frei=; zu=0
 for p in $D/$d/$d*; do
 	n=$($B sed -n 's/^PARTNAME=//p' $p/uevent); g=${p##*/}
 	case $n in
-	misc | metadata | super | userdata | boot_b) frei="$frei $n" ;;
+	misc | metadata | super | userdata) frei="$frei $n" ;;
 	*) $B mknod -m 600 $R/dev/$g b $($B tr : ' ' <$p/dev); $B blockdev --setro $R/dev/$g && zu=$((zu + 1)) || sag "$n ist nicht gesperrt"
 		$B rm -f $R/dev/$g ;;
 	esac

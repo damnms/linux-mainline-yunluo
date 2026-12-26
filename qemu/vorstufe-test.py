@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """vorstufe-test.py [BAU]: die Vorstufe (android/vorstufe) in QEMU, mit UFS-Geraet, microSD und Androids echten SELinux-Regeln, durchgesetzt.
 BAU ist der Ordner mit dem Kernel aus bau/qemu-haertung.config, Vorgabe ../bau/out-qemu. Vorher werkzeuge/selinux-pruefen.py: von dort kommen
-die Regeln beider Bauarten. Ein kleines Programm spielt Androids init. Sechs Faelle nebeneinander, siehe FAELLE.
+die Regeln beider Bauarten. Ein kleines Programm spielt Androids init. Die Faelle laufen nebeneinander, siehe FAELLE.
 qemu/reset-test.py benutzt die Funktionen hier."""
 import json, os, re, shutil, struct, subprocess, sys, threading, zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +14,13 @@ CHECK = os.environ.get('LINEAGE', os.path.abspath('../../lineage')) + '/out-main
 def lauf(*a, **k): return subprocess.run(a, check=True, capture_output=True, **k).stdout
 # Fall: Alltagsversion, Karte, Inhalt von misc bei 1 MiB, Zaehler auf der Karte
 FAELLE = {'alltag': (True, True, b'', b''), 'entwicklung': (False, True, b'yunluo 2\n', b''), 'viertes Mal': (True, True, b'yunluo 3\n', b''),
-    'misc belegt': (True, True, b'etwas Fremdes', b'1\n'), 'ohne Karte': (True, False, b'yunluo 0\n', b''), 'Absturz': (True, True, b'', b'')}
+    'misc belegt': (True, True, b'etwas Fremdes', b'1\n'), 'ohne Karte': (True, False, b'yunluo 0\n', b''), 'Absturz': (True, True, b'', b''),
+    'Update startet': (True, False, b'yunluo 2\n', b''), 'Update kaputt': (True, False, b'yunluo 3\n', b''), 'Update kaputt in A': (False, False, b'yunluo 3\n', b''),
+    'Update kaputt B leer': (True, False, b'yunluo 3\n', b''), 'Slot unbekannt': (True, False, b'yunluo 3\n', b'')}
+# Laufender Slot und die Eintraege von A und B in misc, danach. Vorgabe: B laeuft und war schon einmal fertig. 0x67: nach einem Update noch nie fertig
+SLOTS = {'Update startet': ('_b', 0x9e, 0x67, 0x9e, 0x67), 'Update kaputt': ('_b', 0x9e, 0x5f, 0x9e, 0), 'Update kaputt in A': ('_a', 0x5f, 0x9e, 0, 0x9e),
+    'Update kaputt B leer': ('_a', 0x5f, 0x0e, 0x5f, 0x0e), 'Slot unbekannt': ('', 0x9e, 0x5f, 0x9e, 0x5f)}
+slots = lambda name: SLOTS.get(name, ('_b', 0x96, 0x97, 0x96, 0x97))
 # Eine Testdomaene dazu, die alles darf; an den geprueften Domaenen aendert sich nichts
 ZUSATZ = '''type yunluo_test, domain; permissive yunluo_test; role r types yunluo_test;
 allow domain yunluo_test:fd use; allow domain yunluo_test:process sigchld; allow kernel yunluo_test:process dyntransition; allow kernel self:process setcurrent;
@@ -40,6 +46,7 @@ PRUEFUNG = '''export PATH=/bin; sleep 4; mount -t configfs c /sys/kernel/config;
 zeig() { for p in /proc/[0-9]*; do read -r k <$p/attr/current; [ "$k" = "${k#u:r:yunluo_[rk]}" ] || echo "DOMAENE $k $(tr '\\0' ' ' <$p/cmdline)"; done 2>/dev/null; }
 zeig; echo "GADGETS $(ls /sys/kernel/config/usb_gadget 2>/dev/null | tr '\\n' ' ')"
 r=$(for p in /proc/[0-9]*; do read -r k <$p/attr/current; case $k in u:r:yunluo_rettung:*) echo $p; break ;; esac; done 2>/dev/null)
+! tr '\\0' '\\n' <$r/environ | grep -qx NEU=1 || echo "RUECKFALL MOEGLICH"
 echo "DEBUGFS $(grep -c debugfs $r/mounts)"; echo "GERAETE $(ls $r/root/dev | tr '\\n' ' ')"
 # Was Android nach dem Start tut: /dev wie dort, Dienst yunluo-slotgut
 mount -t tmpfs t /dev; m=$(grep -lx PARTNAME=misc /sys/block/sd*/sd*/uevent); mkdir -p /dev/block/by-name; mknod /dev/block/m b $(tr : ' ' <${m%/uevent}/dev); ln -s /dev/block/m /dev/block/by-name/misc
@@ -66,7 +73,7 @@ def initrd(name, alltag, karte, dazu={}):
     shutil.copy(f'{W}/android/vorstufe/init', f'{r}/init.vorstufe'); os.chmod(f'{r}/init.vorstufe', 0o755)
     for f in ('start', 'vorlauf', 'werksreset', 'rettung', 'intern'): shutil.copy(f'{W}/android/vorstufe/{f}', f'{r}/rettung/')
     for f in ('busybox', 'neustart'): shutil.copy(f'{W}/mini-linux/{f}', f'{r}/rettung/')
-    for q, z in (('android/vorstufe/kmsglog.c', 'rettung/kmsglog'), ('android/vorstufe/wechsel.c', 'rettung/wechsel'), ('android/vorstufe/slotgut.c', 'slotgut'), ('android/vorstufe/kmsglog.c', 'kmsglog.v'), ('qemu/quelle/policy.c', 'policy')):
+    for q, z in (('android/vorstufe/kmsglog.c', 'rettung/kmsglog'), ('android/vorstufe/wechsel.c', 'rettung/wechsel'), ('android/vorstufe/rueckfall.c', 'rettung/rueckfall'), ('android/vorstufe/slotgut.c', 'slotgut'), ('android/vorstufe/kmsglog.c', 'kmsglog.v'), ('qemu/quelle/policy.c', 'policy')):
         lauf('aarch64-linux-gnu-gcc', '-O2', '-static', '-s', '-o', f'{r}/{z}', f'{W}/{q}')
     shutil.copy(f'{d}/{"user" if alltag else "userdebug"}.policy', f'{r}/regeln')
     if alltag: open(f'{r}/rettung/alltag', 'w')
@@ -90,7 +97,7 @@ def ufs_bauen(name, inhalt, groesse={'misc': 4}, inhalte={}):
         if os.path.exists(f): os.unlink(f)
         open(f, 'wb').truncate(g * M)
     lauf('/sbin/sfdisk', '-q', '--sector-size', '4096', lu[2], input=('label: gpt\nfirst-lba: 256\n' + ''.join(f'size={groesse.get(n, 1)}MiB, name={n}\n' for n in NAMEN)).encode())
-    b = b'_b\0\0BCAB' + bytes([1, 2, 0, 0, 0x96, 0, 0x67, 0]); b += b'\0' * (28 - len(b)); b += struct.pack('<I', zlib.crc32(b))
+    b = b'_b\0\0BCAB' + bytes([1, 2, 0, 0, slots(name)[1], 0, slots(name)[2], 0]); b += b'\0' * (28 - len(b)); b += struct.pack('<I', zlib.crc32(b))
     with open(lu[2], 'r+b') as k:
         k.seek(M + 2048); k.write(b); k.seek(2 * M); k.write(inhalt)
         for n, t in inhalte.items(): k.seek(teile(lu[2])[n][0]); k.write(t)
@@ -105,7 +112,7 @@ def starte(name, lu, karte, ramdisk, ende=None, zeit=75):
     for i, f in enumerate(lu): a += ['-drive', f'if=none,id=lu{i},file={f},format=raw', '-device', f'ufs-lu,drive=lu{i},lun={i}']
     if karte: a += ['-device', 'sdhci-pci', '-drive', f'if=none,id=sd,file={karte},format=raw', '-device', 'sd-card,drive=sd']
     q = subprocess.Popen(['qemu-system-aarch64', '-machine', 'virt,gic-version=3', '-cpu', 'cortex-a76', '-smp', '4', '-m', '4G', '-display', 'none', '-serial', 'stdio', '-monitor', 'none',
-            '-no-reboot', '-nic', 'none', *a, '-kernel', f'{BAU}/arch/arm64/boot/Image', '-initrd', ramdisk, '-dtb', f'{d}/geraet.dtb',
+            '-no-reboot', '-nic', 'none', *a, '-kernel', f'{BAU}/arch/arm64/boot/Image', '-initrd', ramdisk, '-dtb', f'{d}/geraet{slots(name)[0]}.dtb',
             '-append', 'console=ttyAMA0 bootconfig scsi_mod.scan=manual panic=1 log_buf_len=8M'],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT); uhr = threading.Timer(zeit, q.kill); uhr.start(); log = ''; aus = False
     for z in q.stdout:
@@ -125,7 +132,11 @@ def fall(name):
 def vorbereiten():
     for a in ('user', 'userdebug'): assert os.path.exists(f'{W}/logs/selinux-{a}/alles.conf'), 'vorher werkzeuge/selinux-pruefen.py'
     # QEMU legt die Ramdisk auf 0x48000000, dort hat das Tablet ramoops
-    t = open('tausch.dts').read().replace('reg = <0x00 0x48', 'reg = <0x00 0x58').replace('linux,dummy-virt', 'linux,anderes-geraet'); open(f'{d}/geraet.dts', 'w').write(t); lauf('dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', f'{d}/geraet.dtb', f'{d}/geraet.dts')
+    t = open('tausch.dts').read().replace('reg = <0x00 0x48', 'reg = <0x00 0x58').replace('linux,dummy-virt', 'linux,anderes-geraet'); open(f'{d}/geraet.dts', 'w').write(t); 
+    # Den Slot traegt am Tablet der Kernel ein (qemu/modell-test.py)
+    for x in ('', '_a', '_b'):
+        z = f'\tfirmware {{ android {{ compatible = "android,firmware"; slot_suffix = "{x}"; }}; }};\n' if x else ''
+        lauf('dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', f'{d}/geraet{x}.dtb', '-', input=f'{t}\n/ {{\n{z}}};\n'.encode())
     with ThreadPoolExecutor(2) as p: list(p.map(regeln, ('user', 'userdebug')))
 schlecht = 0
 def soll(fall, was, gut, text=''):
@@ -137,6 +148,11 @@ if __name__ == '__main__':
     for n, (log, misc, k) in erg.items():
         alltag, karte, inhalt, zaehler = FAELLE[n]; meld = log.split('== MELDUNGEN')[-1].split('== ENDE')[0] if '== ENDE' in log else log
         zm = misc[M:M + 16].split(b'\0')[0]; zk = k[57 * M:57 * M + 8].split(b'\0')[0] if karte else None
+        ab = misc[2048:2080]; soll(n, 'Eintrag der Slots', (ab[12], ab[14]) == slots(n)[3:] and ab[28:] == struct.pack('<I', zlib.crc32(ab[:28])), ab)
+        if 'kaputt' in n or n == 'Slot unbekannt':
+            zurueck = 0 in slots(n)[3:]
+            soll(n, 'zurueck auf den anderen Slot' if zurueck else 'Neustart in den Bootloader', ('zurueck auf den anderen' in log) == zurueck and ('Neustart in den Bootloader' in log) == (not zurueck) and '== LAEUFT' not in log, log[-600:])
+            soll(n, 'Zaehler beginnt neu', zm == b'yunluo 0\n', zm); soll(n, 'keine Kernelwarnung', not re.search(r'WARNING|BUG:|CFI fail', log)); continue
         if n == 'viertes Mal':
             soll(n, 'Neustart in den Bootloader', 'dreimal nicht fertig gestartet' in log and '== LAEUFT' not in log, log[-600:]); soll(n, 'Zaehler beginnt neu', zm == b'yunluo 0\n', zm)
             continue
@@ -145,7 +161,8 @@ if __name__ == '__main__':
         soll(n, 'Vorstufe in eigener Domaene', re.search(r'DOMAENE u:r:yunluo_rettung:s0 .*sh /bin/rettung', log) and ('kmsglog /dev/kernellog weiter' in log) == karte)
         soll(n, 'USB-Konsole nur in der Entwicklung', ('GADGETS g1 rettung' in log) == (not alltag) and ('ttyGS0' in log.split('GERAETE')[-1].split('\n')[0]) == (not alltag))
         soll(n, 'debugfs nur in der Entwicklung', f'DEBUGFS {0 if alltag else 1}' in log)
-        soll(n, 'Slot B eingetragen', misc[2048 + 14] == 0x97 and 'SLOTGUT 0' in log, misc[2048:2080])
+        soll(n, 'Dienst nach dem Start', 'SLOTGUT 0' in log)
+        soll(n, 'Rettung weiss vom Update', ('RUECKFALL MOEGLICH' in log) == (n == 'Update startet'))
         soll(n, 'Zaehler nach dem Start', zm == (inhalt if n == 'misc belegt' else b'yunluo 0\n') and (zk in (b'0\n', None)), (zm, zk))
         eigene = [z for z in re.findall(r'rettung: .*', meld) if 'bleib' not in z and 'watchdog0' not in z]
         soll(n, 'meldet nur Fehler' if alltag else 'meldet den Ablauf', (eigene == (['rettung: misc: Platz des Zaehlers ist belegt'] if n == 'misc belegt' else [])) if alltag else any('Fehlstarts davor: 2' in z for z in eigene), eigene)

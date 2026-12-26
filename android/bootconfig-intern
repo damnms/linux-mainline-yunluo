@@ -4,13 +4,14 @@ androidboot.boot_devices = "soc/11270000.ufshci"
 androidboot.selinux = "enforcing"
 androidboot.serialno = "yunluo-mainline"
 androidboot.verifiedbootstate = "orange"
-androidboot.init_fatal_reboot_target = "bootloader"
+# Bricht init ab, einfach neu starten: Die Vorstufe zaehlt mit und entscheidet nach dem dritten Mal
+androidboot.init_fatal_reboot_target = "reboot"
 androidboot.product.hardware.sku = "widevine"
 kernel.binder.impl = "rust"
 kernel.printk.devkmsg = "on"
 kernel.loop.max_part = 7
 kernel.firmware_class.path = "/vendor/firmware/"
-androidboot.slot_suffix = "_b"
+# androidboot.slot_suffix kommt vom Bootloader: Der Kernel legt es nach /proc/device-tree/firmware/android
 
 # Vorstufe bindet LUN 2 ein und sperrt die Partitionen des Geraets
 yunluo.speicher = "intern"

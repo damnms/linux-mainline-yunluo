@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # vorlauf: alles, was vor Androids SELinux-Regeln geschehen muss, noch in der Domaene kernel: Geraetedateien anlegen,
 # Fehlstarts zaehlen, Werksreset, Kernel-Log beginnen, in der Entwicklungsversion die USB-Konsole vorbereiten. Danach wechselt "rettung" in die eigene Domaene.
-# Drei Starts hintereinander ohne "bleib": Bootloader. Sonst wechselt der nach sieben Versuchen auf Slot A.
+# Drei Starts hintereinander ohne "bleib": Nach einem Update zurueck auf den anderen Slot, sonst in den Bootloader.
+# Startet nicht einmal der Kernel, zaehlt der Bootloader: Er nimmt nach sieben Versuchen den anderen Slot.
 export PATH=/bin
 /bin/busybox --install -s /bin
 sag() { echo "<6>rettung: $*" >/dev/kmsg; }
@@ -34,14 +35,21 @@ zaehle() {
 	n=$(dd if=$1 bs=512 skip=$2 count=1 2>/dev/null | head -n1 | tr -dc 0-9); n=$((${n:-0} + 1)); [ $n -lt 100 ] || n=1
 	z=$n; [ $n -le 3 ] || z=0
 	echo "$3$z" | dd of=$1 bs=512 seek=$2 conv=sync,notrunc,fsync 2>/dev/null || fehl "Zaehler der Fehlstarts nicht geschrieben"
+	if [ $n -gt 3 ] && [ -n "$NEU" ]; then
+		if t=$(rueckfall wechsle $1 $slot); then sag "Update in Slot $slot dreimal nicht fertig gestartet, zurueck auf den anderen"; sleep 1; neustart; sleep 60
+		else fehl "kein Rueckfall: $t"; fi
+	fi
 	if [ $n -gt 3 ]; then sag "dreimal nicht fertig gestartet, Neustart in den Bootloader"; sleep 1; neustart bootloader; sleep 60; fi
 	info "Fehlstarts davor: $((n - 1))"
 }
 # Vom internen Speicher: Zaehler in misc bei 1 MiB, er geht so auch ohne microSD. Android und Bootloader benutzen nur die ersten 64 KiB.
 # Steht dort etwas Fremdes, bleibt misc unberuehrt
-gezaehlt=; m=$(grep -lx PARTNAME=misc /sys/block/sd*/sd*/uevent 2>/dev/null | head -n1)
+gezaehlt=; NEU=; slot=; m=$(grep -lx PARTNAME=misc /sys/block/sd*/sd*/uevent 2>/dev/null | head -n1)
 if [ -n "$m" ]; then
 	knoten b misc ${m%/uevent}
+	# Diesen Slot hat der Bootloader gestartet. NEU: Er ist nach einem Update noch nie fertig gestartet, der andere schon. Gilt auch in "rettung"
+	slot=$(tr -d '\0' </proc/device-tree/firmware/android/slot_suffix 2>/dev/null) || fehl "Slot unbekannt"
+	! rueckfall pruefe /dev/misc "$slot" >/dev/null || export NEU=1
 	case $(dd if=/dev/misc bs=512 skip=2048 count=1 2>/dev/null | tr -d '\0' | head -n1) in
 	'' | 'yunluo '*) zaehle /dev/misc 2048 'yunluo '; gezaehlt=ja ;;
 	*) sag "misc: Platz des Zaehlers ist belegt" ;;

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# rettung: Watchdog, Konsole ueber USB (nicht im Alltag), Neustart in den Bootloader nach 15 min. Laeuft in der SELinux-Domaene yunluo_rettung.
+# rettung: Watchdog, Konsole ueber USB (nicht im Alltag), Neustart in den Bootloader nach 15 min, nach einem Update einfacher Neustart nach 10 min. Laeuft in der SELinux-Domaene yunluo_rettung.
 # Android meldet ueber /dev/kmsg "rettung: bleib", das hebt die Frist auf. Den USB-Anschluss schaltet yunluo-entwicklung.sh um.
 # Dateien schreiben darf die Domaene nicht, auch nicht auf dem eigenen tmpfs.
 sag() { echo "<6>rettung: $*" >/dev/kmsg; }
@@ -19,6 +19,10 @@ done) &
 
 while sleep 5; do
 	read -r u x </proc/uptime
+	# Nach einem Update zaehlt der Neustart als Fehlstart, der vierte Start geht auf den anderen Slot zurueck (vorlauf)
+	if [ -z "$bleib" ] && [ -n "$NEU" ] && [ "${u%.*}" -ge 600 ]; then
+		sag "Update nach 10 min nicht fertig gestartet, Neustart"; sleep 3; neustart; sleep 60
+	fi
 	if [ -z "$bleib" ] && [ "${u%.*}" -ge 900 ]; then
 		sag "Android nach 15 min nicht fertig, Neustart in den Bootloader"; sleep 3; neustart bootloader; sleep 60
 	fi

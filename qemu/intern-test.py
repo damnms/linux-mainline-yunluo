@@ -12,7 +12,8 @@ NAMEN = ('misc para expdb frp nvcfg nvdata vbmeta_a vbmeta_system_a vbmeta_vendo
   'connsys_gnss_a dtbo_a tee_a sec1 proinfo efuse nvram boot_para dram_para spmfw_b pi_img_b dpm_b scp_b sspm_b mcupm_b gz_b lk_b logo_b boot_b '
   'vendor_boot_b connsys_bt_b connsys_wifi_b connsys_gnss_b dtbo_b tee_b super gsort ffu mem oops oem_misc1 backup1 backup2 backup3 backup4 '
   'backup5 cust rescue userdata flashinfo').split()
-FREI = {'misc', 'metadata', 'super', 'userdata', 'boot_b'}
+# Auch die Startbilder beider Slots sind gesperrt, nur Androids update_engine oeffnet das andere
+FREI = {'misc', 'metadata', 'super', 'userdata'}
 lu = [f'{d}/i{i}.img' for i in range(3)]
 for f, g in zip(lu, (4, 4, 96)): open(f, 'wb').write(os.urandom(g << 20))
 subprocess.run(['/sbin/sfdisk', '-q', '--sector-size', '4096', lu[2]], text=True, check=True,
@@ -40,7 +41,7 @@ finally:
     q.terminate(); q.wait()
 open(f'{d}/intern.log', 'w').write(log)
 nach, gpt2 = teile(); ging = set(re.findall(r'^ging: (\w+)$', log, re.M)); anders = {n for n in vor if vor[n] != nach[n]}
-P = {'Skript fertig': 'Rueckgabe 0' in log, 'gemeldet: 66 gesperrt': 'gesperrt: 66' in log, 'Geraetedateien nur fuer Androids Partitionen': set(re.findall(r'^da: (\w+)$', log, re.M)) == FREI,
+P = {'Skript fertig': 'Rueckgabe 0' in log, 'gemeldet: 67 gesperrt': 'gesperrt: 67' in log, 'Geraetedateien nur fuer Androids Partitionen': set(re.findall(r'^da: (\w+)$', log, re.M)) == FREI,
      'nur Androids Partitionen beschreibbar': ging == FREI,
      'nur dort geaendert': anders == FREI, 'GPT gleich': gpt == gpt2, 'Boot-LUNs gleich': boot == [summe(open(f, 'rb').read()) for f in lu[:2]],
      'vier Befehle an die Boot-LUNs abgelehnt': len(re.findall(r'refused SCSI command 0x(?:2a|42)', log)) >= 4,

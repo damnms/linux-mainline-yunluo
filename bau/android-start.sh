@@ -44,7 +44,7 @@ nod /dev/kmsg 0600 0 0 c 1 11
 K
 cp "$wurzel/android/vorstufe/init" "$r/init"; chmod 755 "$r/init"
 cp "$wurzel/android/vorstufe/start" "$wurzel/android/vorstufe/vorlauf" "$wurzel/android/vorstufe/rettung" "$wurzel/android/vorstufe/intern" "$wurzel/android/vorstufe/werksreset" "$wurzel/mini-linux/busybox" "$wurzel/mini-linux/neustart" "$r/rettung/"
-for p in kmsglog wechsel; do aarch64-linux-gnu-gcc -O2 -static -s -Wall -Wextra -o "$r/rettung/$p" "$wurzel/android/vorstufe/$p.c"; done
+for p in kmsglog wechsel rueckfall; do aarch64-linux-gnu-gcc -O2 -static -s -Wall -Wextra -o "$r/rettung/$p" "$wurzel/android/vorstufe/$p.c"; done
 chmod 755 "$r"/rettung/*
 [ -z "$alltag" ] || : >"$r/rettung/alltag"
 bc=$wurzel/android/bootconfig${3:+-$3}
