@@ -15,16 +15,18 @@ and its SMI larb does not enter sleep, which blocks system suspend.
 
 CLK_OPS_PARENT_ENABLE keeps the old and the new parent on in set_parent().
 If a mux has this flag and its gate is closed, open the gate for the time
-of the switch. Muxes without the flag behave as before.
+of the switch. The lock of the mux is held until the gate is closed
+again, so that it cannot close on a clk_enable() in between. Muxes
+without the flag behave as before.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
 ---
- drivers/clk/mediatek/clk-mux.c | 32 +++++++++++++++++++++++++++++++-
- 1 file changed, 31 insertions(+), 1 deletion(-)
+ drivers/clk/mediatek/clk-mux.c | 90 +++++++++++++++++++++++++++-------
+ 1 file changed, 72 insertions(+), 18 deletions(-)
 
 diff --git a/drivers/clk/mediatek/clk-mux.c b/drivers/clk/mediatek/clk-mux.c
-index 5f4b07e7c..c1daa9dea 100644
+index 5f4b07e7c..ed9bc3cde 100644
 --- a/drivers/clk/mediatek/clk-mux.c
 +++ b/drivers/clk/mediatek/clk-mux.c
 @@ -8,6 +8,7 @@
@@ -43,10 +45,89 @@ index 5f4b07e7c..c1daa9dea 100644
  
  struct mtk_clk_mux {
  	struct clk_hw hw;
-@@ -220,6 +222,34 @@ static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
- 	return 0;
+@@ -62,16 +64,8 @@ static int mtk_clk_mux_fenc_enable_setclr(struct clk_hw *hw)
+ 	return ret;
  }
  
+-static int mtk_clk_mux_enable_setclr(struct clk_hw *hw)
++static void __mtk_clk_mux_enable_setclr(struct mtk_clk_mux *mux)
+ {
+-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
+-	unsigned long flags = 0;
+-
+-	if (mux->lock)
+-		spin_lock_irqsave(mux->lock, flags);
+-	else
+-		__acquire(mux->lock);
+-
+ 	regmap_write(mux->regmap, mux->data->clr_ofs,
+ 		     BIT(mux->data->gate_shift));
+ 
+@@ -85,6 +79,19 @@ static int mtk_clk_mux_enable_setclr(struct clk_hw *hw)
+ 			     BIT(mux->data->upd_shift));
+ 		mux->reparent = false;
+ 	}
++}
++
++static int mtk_clk_mux_enable_setclr(struct clk_hw *hw)
++{
++	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
++	unsigned long flags = 0;
++
++	if (mux->lock)
++		spin_lock_irqsave(mux->lock, flags);
++	else
++		__acquire(mux->lock);
++
++	__mtk_clk_mux_enable_setclr(mux);
+ 
+ 	if (mux->lock)
+ 		spin_unlock_irqrestore(mux->lock, flags);
+@@ -180,17 +187,10 @@ static u8 mtk_clk_mux_get_parent(struct clk_hw *hw)
+ 	return val;
+ }
+ 
+-static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
++static void __mtk_clk_mux_set_parent_setclr(struct mtk_clk_mux *mux, u8 index)
+ {
+-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
+ 	u32 mask = GENMASK(mux->data->mux_width - 1, 0);
+ 	u32 val, orig;
+-	unsigned long flags = 0;
+-
+-	if (mux->lock)
+-		spin_lock_irqsave(mux->lock, flags);
+-	else
+-		__acquire(mux->lock);
+ 
+ 	if (mux->data->parent_index)
+ 		index = mux->data->parent_index[index];
+@@ -211,6 +211,60 @@ static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
+ 			mux->reparent = true;
+ 		}
+ 	}
++}
++
++static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
++{
++	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
++	unsigned long flags = 0;
++
++	if (mux->lock)
++		spin_lock_irqsave(mux->lock, flags);
++	else
++		__acquire(mux->lock);
++
++	__mtk_clk_mux_set_parent_setclr(mux, index);
++
++	if (mux->lock)
++		spin_unlock_irqrestore(mux->lock, flags);
++	else
++		__release(mux->lock);
++
++	return 0;
++}
++
 +/*
 + * A mux without glitches needs both its old and its new parent to switch, and
 + * it only switches while its gate is open. If the gate is closed, the new
@@ -54,31 +135,35 @@ index 5f4b07e7c..c1daa9dea 100644
 + * The output then stays dead until the old parent runs again.
 + *
 + * CLK_OPS_PARENT_ENABLE keeps both parents on during this call. Use that and
-+ * open the gate for the time of the switch.
++ * open the gate for the time of the switch. The lock keeps clk_enable() out
++ * until then, or the gate would close behind its back.
 + */
 +static int mtk_clk_mux_gate_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
 +{
++	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
++	unsigned long flags = 0;
 +	bool open;
++
++	if (mux->lock)
++		spin_lock_irqsave(mux->lock, flags);
++	else
++		__acquire(mux->lock);
 +
 +	open = (clk_hw_get_flags(hw) & CLK_OPS_PARENT_ENABLE) &&
 +	       !mtk_clk_mux_is_enabled(hw);
 +	if (open)
-+		mtk_clk_mux_enable_setclr(hw);
++		__mtk_clk_mux_enable_setclr(mux);
 +
-+	mtk_clk_mux_set_parent_setclr_lock(hw, index);
++	__mtk_clk_mux_set_parent_setclr(mux, index);
 +
 +	if (open) {
 +		udelay(MTK_WAIT_MUX_SWITCH_US);
 +		mtk_clk_mux_disable_setclr(hw);
 +	}
-+
-+	return 0;
-+}
-+
- static int mtk_clk_mux_determine_rate(struct clk_hw *hw,
- 				      struct clk_rate_request *req)
- {
-@@ -246,7 +276,7 @@ const struct clk_ops mtk_mux_gate_clr_set_upd_ops  = {
+ 
+ 	if (mux->lock)
+ 		spin_unlock_irqrestore(mux->lock, flags);
+@@ -246,7 +300,7 @@ const struct clk_ops mtk_mux_gate_clr_set_upd_ops  = {
  	.disable = mtk_clk_mux_disable_setclr,
  	.is_enabled = mtk_clk_mux_is_enabled,
  	.get_parent = mtk_clk_mux_get_parent,

@@ -10,17 +10,18 @@ at most 2.6 V measured on VBUS. While it is on, check every second and
 turn it off if the chip reports a fault or if more than 5.3 V arrive. This
 does not find a second source of exactly the same voltage.
 
-Turn it off on shutdown even if there is a USB PHY, and refuse to suspend
-as long as it is on.
+Turn it off on shutdown even if there is a USB PHY. Hold a wakeup source
+as long as it is on, because nobody would check the voltage during a
+suspend. Refuse a suspend that does not look at wakeup sources.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
 with simulated chips and registers in memory, not yet on the tablet.
 ---
- drivers/power/supply/bq25890_charger.c | 135 ++++++++++++++++++++++++-
- 1 file changed, 131 insertions(+), 4 deletions(-)
+ drivers/power/supply/bq25890_charger.c | 144 ++++++++++++++++++++++++-
+ 1 file changed, 140 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
-index 00d1f7f4c..f49858495 100644
+index 00d1f7f4c..600e52dcc 100644
 --- a/drivers/power/supply/bq25890_charger.c
 +++ b/drivers/power/supply/bq25890_charger.c
 @@ -45,6 +45,9 @@
@@ -72,7 +73,7 @@ index 00d1f7f4c..f49858495 100644
  
  	if (!memcmp(&bq->state, &new_state, sizeof(new_state)))
  		return IRQ_NONE;
-@@ -1423,13 +1444,113 @@ static int bq25890_power_supply_init(struct bq25890_device *bq)
+@@ -1423,13 +1444,117 @@ static int bq25890_power_supply_init(struct bq25890_device *bq)
  	return PTR_ERR_OR_ZERO(bq->charger);
  }
  
@@ -84,8 +85,10 @@ index 00d1f7f4c..f49858495 100644
 +	/* With the boost mode off already, the ADC may run for a source */
 +	if (bq->boost)
 +		ret2 = bq25890_field_write(bq, F_CONV_RATE, 0);
-+	if (!ret)
++	if (!ret) {
 +		bq->boost = false;
++		pm_relax(bq->dev);
++	}
 +
 +	return ret ?: ret2;
 +}
@@ -132,6 +135,8 @@ index 00d1f7f4c..f49858495 100644
 +
 +	bq->boost = true;
 +	bq->boost_failed = false;
++	/* Nobody watches the output during a suspend, so do not even try one */
++	pm_stay_awake(bq->dev);
 +	ret = bq25890_field_write(bq, F_OTG_CFG, 1);
 +	if (ret) {
 +		bq25890_sy6970_boost_off(bq);
@@ -189,15 +194,20 @@ index 00d1f7f4c..f49858495 100644
  
  	ret = bq25890_field_write(bq, F_OTG_CFG, val);
  	if (ret < 0)
-@@ -1884,6 +2005,7 @@ static int bq25890_probe(struct i2c_client *client)
+@@ -1884,6 +2009,12 @@ static int bq25890_probe(struct i2c_client *client)
  	mutex_init(&bq->lock);
  	INIT_DELAYED_WORK(&bq->pump_express_work, bq25890_pump_express_work);
  	INIT_DELAYED_WORK(&bq->detect_work, bq25890_detect_work);
 +	INIT_DELAYED_WORK(&bq->boost_work, bq25890_boost_work);
++
++	/* Keeps the system awake while the boost mode feeds a device */
++	ret = devm_device_init_wakeup(dev);
++	if (ret)
++		return ret;
  
  	bq->rmap = devm_regmap_init_i2c(client, &bq25890_regmap_config);
  	if (IS_ERR(bq->rmap))
-@@ -1981,8 +2103,10 @@ static void bq25890_remove(struct i2c_client *client)
+@@ -1981,8 +2112,10 @@ static void bq25890_remove(struct i2c_client *client)
  		scoped_guard(mutex, &bq->lock) {
  			bq->detect_ready = false;
  			bq25890_detect_stop(bq);
@@ -208,7 +218,7 @@ index 00d1f7f4c..f49858495 100644
  		bq25890_field_write(bq, F_CHG_CFG, 0);
  	}
  }
-@@ -1996,7 +2120,7 @@ static void bq25890_shutdown(struct i2c_client *client)
+@@ -1996,7 +2129,7 @@ static void bq25890_shutdown(struct i2c_client *client)
  	 * introduce a function change for boards using the usb-phy framework.
  	 * This needs to be tested on such a board before making this change.
  	 */
@@ -217,11 +227,11 @@ index 00d1f7f4c..f49858495 100644
  		return;
  
  	/*
-@@ -2018,6 +2142,9 @@ static int bq25890_suspend(struct device *dev)
+@@ -2018,6 +2151,9 @@ static int bq25890_suspend(struct device *dev)
  	/* Nobody notices another source from here on, so back to 500 mA */
  	if (bq->chip_version == SY6970) {
  		scoped_guard(mutex, &bq->lock) {
-+			/* Nobody would watch the output either */
++			/* Whoever does not look at wakeup sources comes here */
 +			if (bq->boost)
 +				return -EBUSY;
  			bq->detect_ready = false;

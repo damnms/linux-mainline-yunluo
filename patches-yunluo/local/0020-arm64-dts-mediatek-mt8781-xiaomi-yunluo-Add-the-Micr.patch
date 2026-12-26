@@ -14,10 +14,10 @@ Claude Code (Anthropic) wrote the code and this text.
  1 file changed, 7 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index b7decd2a7..db9eb78a6 100644
+index 01b84955a..50bff6588 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -403,6 +403,13 @@ dramc-rk1@13ffff000 {
+@@ -400,6 +400,13 @@ dramc-rk1@13ffff000 {
  		};
  	};
  

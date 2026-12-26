@@ -17,10 +17,10 @@ Claude Code (Anthropic) wrote the code and this text.
  1 file changed, 83 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
-index 2bd9dbdff..852c8f189 100644
+index 6f52f0e11..b9d35acc0 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -1033,6 +1033,61 @@ static const struct hi846_reg mode_1632x1224_mipi_4lane[] = {
+@@ -1034,6 +1034,61 @@ static const struct hi846_reg mode_1632x1224_mipi_4lane[] = {
  	{HI846_REG_TG_ENABLE,			0x0100},
  };
  
@@ -82,7 +82,7 @@ index 2bd9dbdff..852c8f189 100644
  static const char * const hi846_test_pattern_menu[] = {
  	"Disabled",
  	"Solid Colour",
-@@ -1048,9 +1103,11 @@ static const char * const hi846_test_pattern_menu[] = {
+@@ -1049,9 +1104,11 @@ static const char * const hi846_test_pattern_menu[] = {
  
  #define FREQ_INDEX_640	0
  #define FREQ_INDEX_1280	1
@@ -94,7 +94,7 @@ index 2bd9dbdff..852c8f189 100644
  };
  
  static const struct hi846_reg_list hi846_init_regs_list_2lane = {
-@@ -1140,7 +1197,32 @@ static const struct hi846_mode supported_modes[] = {
+@@ -1141,7 +1198,32 @@ static const struct hi846_mode supported_modes[] = {
  			.width = 1632 * 2,
  			.height = 1224 * 2,
  		},

@@ -16,10 +16,10 @@ Xiaomi Redmi Pad (MT8781).
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
-index 852c8f189..bed1bceb7 100644
+index b9d35acc0..10da43383 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -2128,9 +2128,9 @@ static int hi846_probe(struct i2c_client *client)
+@@ -2131,9 +2131,9 @@ static int hi846_probe(struct i2c_client *client)
  				     hi846->clock);
  
  	mclk_freq = clk_get_rate(hi846->clock);

@@ -12,16 +12,16 @@ does it only when double tap to wake is disabled.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---
- .../dts/mediatek/mt8781-xiaomi-yunluo.dts     |  18 ++
+ .../dts/mediatek/mt8781-xiaomi-yunluo.dts     |  17 ++
  .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 100 ++++++-
  drivers/video/backlight/ktz8866.c             | 262 +++++++++++++++++-
- 3 files changed, 375 insertions(+), 5 deletions(-)
+ 3 files changed, 374 insertions(+), 5 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index dfec0a0e4..1cff28635 100644
+index ba3addee6..e141adf9e 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -1727,3 +1727,21 @@ reboot-mode {
+@@ -1726,3 +1726,20 @@ reboot-mode {
  		mode-bootloader = <3>;
  	};
  };
@@ -31,7 +31,6 @@ index dfec0a0e4..1cff28635 100644
 +};
 +
 +&ktz8866 {
-+	enable-gpios = <&pio 12 GPIO_ACTIVE_HIGH>;
 +	/* ENP and ENN */
 +	xiaomi,bias-gpios = <&pio 150 GPIO_ACTIVE_HIGH>,
 +			    <&pio 151 GPIO_ACTIVE_HIGH>;
@@ -44,7 +43,7 @@ index dfec0a0e4..1cff28635 100644
 +	};
 +};
 diff --git a/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
-index c6d674f1c..3d7c23ace 100644
+index 899f7f5de..5c79c4184 100644
 --- a/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
 +++ b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
 @@ -29,6 +29,7 @@
@@ -75,7 +74,7 @@ index c6d674f1c..3d7c23ace 100644
  	bool from_bootloader;
  	bool asleep;
  	u8 vendor;	/* 0: not read yet */
-@@ -312,13 +319,93 @@ static void l83_check_power_mode(struct l83 *l83)
+@@ -315,13 +322,93 @@ static void l83_check_power_mode(struct l83 *l83)
  		dev_err(&l83->dsi->dev, "panel does not answer: power mode 0x%02x\n", mode);
  }
  
@@ -170,15 +169,15 @@ index c6d674f1c..3d7c23ace 100644
  
  	if (!l83->vendor) {
  		/* In reset the panel does not answer */
-@@ -376,6 +463,7 @@ static int l83_unprepare(struct drm_panel *panel)
- 		return ctx.accum_err;
- 	}
+@@ -378,6 +465,7 @@ static int l83_unprepare(struct drm_panel *panel)
+ 		dev_err(&l83->dsi->dev, "sleep in failed: %d\n", ctx.accum_err);
  
+ 	/* Never fail: the DRM core would not call prepare again */
 +	l83_bias_off(l83);
  	return 0;
  }
  
-@@ -428,6 +516,14 @@ static int l83_probe(struct mipi_dsi_device *dsi)
+@@ -430,6 +518,14 @@ static int l83_probe(struct mipi_dsi_device *dsi)
  				     "failed to get the reset GPIO\n");
  	l83->from_bootloader = gpiod_get_value_cansleep(l83->reset_gpio) == 0;
  
@@ -193,7 +192,7 @@ index c6d674f1c..3d7c23ace 100644
  	mipi_dsi_set_drvdata(dsi, l83);
  
  	dsi->lanes = 3;
-@@ -464,6 +560,8 @@ static void l83_remove(struct mipi_dsi_device *dsi)
+@@ -466,6 +562,8 @@ static void l83_remove(struct mipi_dsi_device *dsi)
  	/* Tell the next probe that the panel is not on. */
  	if (l83->asleep)
  		gpiod_direction_output(l83->reset_gpio, 1);

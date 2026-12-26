@@ -29,7 +29,7 @@ Redmi Pad (MT8781) only without a peer: the search, and a group on 2.4 and
  5 files changed, 225 insertions(+), 29 deletions(-)
 
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
-index 9b86e4b22..eb8a25937 100644
+index dc89dea72..d14156316 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
 @@ -229,7 +229,7 @@ static void mt6789_dma_stop(struct mt7615_dev *dev)
@@ -38,10 +38,10 @@ index 9b86e4b22..eb8a25937 100644
  	cancel_work_sync(&dev->mcu_work);
 -	skb_queue_purge(&dev->ba_event_list);
 +	skb_queue_purge(&dev->event_list);
+ 	cancel_delayed_work_sync(&dev->coredump.work);
+ 	skb_queue_purge(&dev->coredump.msg_list);
  	mt7615_tx_token_put(dev);
- 	mt7615_dma_cleanup(dev);
- 	skb_queue_purge(&dev->mt76.mcu.res_q);
-@@ -288,10 +288,10 @@ int mt6789_register_device(struct mt7615_dev *dev)
+@@ -290,10 +290,10 @@ int mt6789_register_device(struct mt7615_dev *dev)
  
  	mt7615_init_device(dev);
  	INIT_WORK(&dev->reset_work, mt6789_reset_work);
@@ -54,7 +54,7 @@ index 9b86e4b22..eb8a25937 100644
  	init_waitqueue_head(&dev->wake_wait);
  	dev->irq = platform_get_irq(to_platform_device(dev->mt76.dev), 0);
  
-@@ -405,6 +405,7 @@ static void mt6789_wmac_remove(struct platform_device *pdev)
+@@ -407,6 +407,7 @@ static void mt6789_wmac_remove(struct platform_device *pdev)
  
  	mt76_unregister_device(&dev->mt76);
  	mt6789_dma_stop(dev);
@@ -139,7 +139,7 @@ index d8207f930..622588832 100644
  bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb);
  
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-index b421249a8..b89060ac7 100644
+index 09be494f5..5cf809373 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 @@ -72,6 +72,10 @@ static void mt6789_roc_abort(struct mt7615_dev *dev, struct mt7615_vif *mvif)
@@ -244,7 +244,7 @@ index b421249a8..b89060ac7 100644
  	mvif->mt76.wcid = wcid;
  
  	/* The first group key shares the entry with the interface */
-@@ -187,7 +259,7 @@ static int mt6789_add_interface(struct ieee80211_hw *hw,
+@@ -188,7 +260,7 @@ static int mt6789_add_interface(struct ieee80211_hw *hw,
  	}
  
  	/* The other interfaces have it already, it does not come again */
@@ -253,7 +253,7 @@ index b421249a8..b89060ac7 100644
  		dev->multicast->bss_idx = mvif->mt76.idx;
  		mt6789_mcu_set_multicast_list(dev, dev->multicast);
  		dev->multicast->bss_idx = 0;
-@@ -373,6 +445,8 @@ static int mt6789_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -374,6 +446,8 @@ static int mt6789_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		return -EPERM;
  
  	/* The beacon has the ciphers */
@@ -262,7 +262,7 @@ index b421249a8..b89060ac7 100644
  	ret = mt6789_mcu_set_beacon(dev, vif);
  	if (ret)
  		return ret;
-@@ -862,7 +936,25 @@ void mt6789_sta_ps(struct mt7615_dev *dev, u8 sta_idx, bool ps)
+@@ -863,7 +937,25 @@ void mt6789_sta_ps(struct mt7615_dev *dev, u8 sta_idx, bool ps)
  	}
  }
  
@@ -289,7 +289,7 @@ index b421249a8..b89060ac7 100644
  {
  	struct mt7615_dev *dev = container_of(work, struct mt7615_dev,
  					      mcu_work);
-@@ -870,7 +962,7 @@ void mt6789_ba_work(struct work_struct *work)
+@@ -871,7 +963,7 @@ void mt6789_ba_work(struct work_struct *work)
  
  	guard(mutex)(&dev->mt76.mutex);
  
@@ -298,7 +298,7 @@ index b421249a8..b89060ac7 100644
  		struct mt7615_mcu_rxd *rxd = (struct mt7615_mcu_rxd *)skb->data;
  		bool start = rxd->eid == MCU_EVENT_RX_ADDBA;
  		struct mt6789_addba *addba;
-@@ -883,6 +975,11 @@ void mt6789_ba_work(struct work_struct *work)
+@@ -884,6 +976,11 @@ void mt6789_ba_work(struct work_struct *work)
  		u8 tid;
  
  		skb_pull(skb, sizeof(*rxd));
@@ -310,7 +310,7 @@ index b421249a8..b89060ac7 100644
  		if (skb->len < (start ? sizeof(*addba) : sizeof(*delba)))
  			goto next;
  
-@@ -1001,7 +1098,7 @@ static void mt6789_suspend_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+@@ -1002,7 +1099,7 @@ static void mt6789_suspend_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
  	};
  	struct mt7615_dev *dev = priv;
  
@@ -319,7 +319,7 @@ index b421249a8..b89060ac7 100644
  		return;
  
  	mt6789_mcu_set_multicast_list(dev, &list);
-@@ -1014,7 +1111,7 @@ static void mt6789_resume_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+@@ -1015,7 +1112,7 @@ static void mt6789_resume_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
  	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
  	struct mt7615_dev *dev = priv;
  
@@ -328,7 +328,7 @@ index b421249a8..b89060ac7 100644
  		return;
  
  	if (dev->multicast) {
-@@ -1047,7 +1144,7 @@ static int mt6789_suspend(struct ieee80211_hw *hw,
+@@ -1048,7 +1145,7 @@ static int mt6789_suspend(struct ieee80211_hw *hw,
  	mt6789_mcu_set_rx_filter(dev, MT6789_RX_FILTER_UNICAST |
  				      MT6789_RX_FILTER_BROADCAST |
  				      MT6789_RX_FILTER_MULTICAST |
@@ -337,7 +337,7 @@ index b421249a8..b89060ac7 100644
  	ieee80211_iterate_active_interfaces(hw, IEEE80211_IFACE_ITER_RESUME_ALL,
  					    mt6789_suspend_iter, dev);
  
-@@ -1243,7 +1340,12 @@ static void mt6789_set_fixed_rate(struct mt7615_dev *dev, __le32 *txwi,
+@@ -1244,7 +1341,12 @@ static void mt6789_set_fixed_rate(struct mt7615_dev *dev, __le32 *txwi,
  	struct ieee80211_vif *vif = info->control.vif;
  
  	txwi[2] |= cpu_to_le32(MT_TXD2_FIX_RATE);
@@ -351,7 +351,7 @@ index b421249a8..b89060ac7 100644
  		txwi[6] = le32_encode_bits(mt6789_basic_rate(dev, vif, info->band),
  					   MT_TXD6_TX_RATE);
  }
-@@ -1744,7 +1846,12 @@ static const struct ieee80211_iface_limit mt6789_if_limits[] = {
+@@ -1745,7 +1847,12 @@ static const struct ieee80211_iface_limit mt6789_if_limits[] = {
  		.types = BIT(NL80211_IFTYPE_STATION),
  	}, {
  		.max = 1,
@@ -365,7 +365,7 @@ index b421249a8..b89060ac7 100644
  	},
  };
  
-@@ -1752,7 +1859,7 @@ static const struct ieee80211_iface_combination mt6789_if_comb[] = {
+@@ -1753,7 +1860,7 @@ static const struct ieee80211_iface_combination mt6789_if_comb[] = {
  	{
  		.limits = mt6789_if_limits,
  		.n_limits = ARRAY_SIZE(mt6789_if_limits),
@@ -374,7 +374,7 @@ index b421249a8..b89060ac7 100644
  		.num_different_channels = 2,
  	},
  };
-@@ -1767,7 +1874,10 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+@@ -1768,7 +1875,10 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
  	int band, i;
  
  	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
@@ -386,7 +386,7 @@ index b421249a8..b89060ac7 100644
  	wiphy->iface_combinations = mt6789_if_comb;
  	wiphy->n_iface_combinations = ARRAY_SIZE(mt6789_if_comb);
  	wiphy->max_ap_assoc_sta = MT6789_MAX_CLIENTS;
-@@ -1783,6 +1893,9 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+@@ -1784,6 +1894,9 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
  	wiphy->max_sched_scan_ie_len = 512;
  	wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR |
  			   NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
@@ -396,7 +396,7 @@ index b421249a8..b89060ac7 100644
  	wiphy->sar_capa = NULL;
  #ifdef CONFIG_PM
  	wiphy->wowlan = &mt6789_wowlan_support;
-@@ -1872,6 +1985,8 @@ const struct ieee80211_ops mt6789_ops = {
+@@ -1877,6 +1990,8 @@ const struct ieee80211_ops mt6789_ops = {
  	.config = mt6789_config,
  	.conf_tx = mt6789_conf_tx,
  	.bss_info_changed = mt6789_bss_info_changed,

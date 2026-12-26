@@ -14,9 +14,9 @@ AVCVLD, AVCMV, PP, and MISC MMIO blocks directly:
 - Exposes V4L2_PIX_FMT_H264_SLICE (Annex-B, frame-based, Media Request
   API) on OUTPUT_MPLANE and V4L2_PIX_FMT_MM21 (2-plane 16x32 block NV12)
   on CAPTURE_MPLANE.
-- Sets a 34-bit DMA mask when IOMMU-mapped so disp_iommu can allocate
-  IOVAs in SMI LARB4 Region 1 (4 GiB..8 GiB), stripping bank bit 32
-  before shifted hardware address fields.
+- Sets a 34-bit DMA mask so disp_iommu can allocate IOVAs in SMI LARB4
+  Region 1 (4 GiB..8 GiB), stripping bank bit 32 before shifted hardware
+  address fields.
 - Uses the AVCVLD hardware barrel shifter and reordering/weight-table
   engines for slice header parsing and triggers GIC SPI 458 completion.
 
@@ -38,6 +38,9 @@ Signed-off-by: sysretq0 <sysretq0@proton.me>
   import buffers of others. Refuse to probe without an IOMMU.
 - Start the watchdog after everything that can fail, and wait for the
   picture before system sleep and before the driver goes away.
+- Do not accept buffers of another size than the format, do not let the
+  end of a range wrap around at 8 GiB, and look at the runtime PM state
+  before the interrupt thread reads a register.
 - Move the shared parts to a header and what depends on the codec to a
   structure, for HEVC and VP9.
 On the Xiaomi Redmi Pad (MT8781) 28 of 28 clips match a software decoder
@@ -48,10 +51,10 @@ model of the hardware. Claude Code (Anthropic) wrote these changes.]
  .../media/platform/mediatek/vcodec/Makefile   |    1 +
  .../platform/mediatek/vcodec/mt6789/Kconfig   |   22 +
  .../platform/mediatek/vcodec/mt6789/Makefile  |    3 +
- .../vcodec/mt6789/mtk-vdec-mt6789-drv.c       | 2366 +++++++++++++++++
+ .../vcodec/mt6789/mtk-vdec-mt6789-drv.c       | 2383 +++++++++++++++++
  .../vcodec/mt6789/mtk-vdec-mt6789-regs.h      |  220 ++
- .../mediatek/vcodec/mt6789/mtk-vdec-mt6789.h  |  179 ++
- 7 files changed, 2793 insertions(+)
+ .../mediatek/vcodec/mt6789/mtk-vdec-mt6789.h  |  185 ++
+ 7 files changed, 2816 insertions(+)
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/Makefile
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
@@ -116,10 +119,10 @@ index 000000000..2df1cf8f1
 +obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VDEC) += mtk-vdec-mt6789.o
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
 new file mode 100644
-index 000000000..bbeded660
+index 000000000..456849e62
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
-@@ -0,0 +1,2366 @@
+@@ -0,0 +1,2383 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 (Helio G99) stateless V4L2 M2M H.264 video decoder driver.
@@ -348,7 +351,9 @@ index 000000000..bbeded660
 +	writel(MISC_BW_CFG_1080P, misc + MISC_BW_CFG);
 +
 +	writel(readl(ufo + UFO_CTRL) & ~UFO_CTRL_JUMP_MODE, ufo + UFO_CTRL);
-+	writel(readl(pp + PP_CTRL) & ~PP_CTRL_JUMP_MODE, pp + PP_CTRL);
++	/* The picture before may have been a larger one */
++	writel(readl(pp + PP_CTRL) & ~(PP_CTRL_JUMP_MODE | PP_CTRL_LARGE_RES),
++	       pp + PP_CTRL);
 +	writel(readl(mc + MC_UFO_CTRL) & ~BIT(0), mc + MC_UFO_CTRL);
 +
 +	writel(0, mc + MC_REF_LIST_P0_CFG);
@@ -371,8 +376,7 @@ index 000000000..bbeded660
 +	void __iomem *avcvld = vdec_avcvld(vdec);
 +	u64 bs_start64 = mtk_vdec_iova32(bs_dma);
 +	u64 bs_end64 = bs_start64 + bs_used;
-+	u64 max_end64 = min_t(u64, bs_start64 + PAGE_ALIGN(bs_buf_size),
-+			      0xffffffc0ULL);
++	u64 max_end64 = mtk_vdec_end32(bs_start64 + PAGE_ALIGN(bs_buf_size));
 +	u64 ring_end64 = min_t(u64, ALIGN(bs_end64 + MTK_VDEC_BS_RING_PAD, 64),
 +			       max_end64);
 +	u32 bs_start = (u32)bs_start64;
@@ -864,7 +868,7 @@ index 000000000..bbeded660
 +
 +	reg = readl(avcvld + AVCVLD_SLICE_FIRST_MB);
 +	reg &= ~GENMASK(16, 0);
-+	reg |= sh->first_mb_in_slice & 0x1fff;
++	reg |= sh->first_mb_in_slice & GENMASK(16, 0);
 +	writel(reg, avcvld + AVCVLD_SLICE_FIRST_MB);
 +
 +	reg = readl(avcvld + AVCVLD_SLICE_HDR);
@@ -1125,7 +1129,8 @@ index 000000000..bbeded660
 +	u32 dst_y32 = mtk_vdec_iova32(dst_y);
 +	u32 dst_c32 = mtk_vdec_iova32(dst_c);
 +	u32 fb_start = min(dst_y32, dst_c32);
-+	u32 fb_end = max(dst_y32 + y_size, dst_c32 + c_size);
++	u32 fb_end = mtk_vdec_end32(max((u64)dst_y32 + y_size,
++					(u64)dst_c32 + c_size));
 +	u32 mv32 = mtk_vdec_iova32(cur_mv);
 +	u32 buf_mb_w = DIV_ROUND_UP(aligned_w, 16);
 +	u32 mb_w = sps->pic_width_in_mbs_minus1 + 1;
@@ -1134,7 +1139,7 @@ index 000000000..bbeded660
 +	u32 pic_h = mb_h * 16;
 +	u32 mc_y_size = ctx->has_ref_c_offset ? ctx->ref_c_offset :
 +			(dst_c32 - dst_y32);
-+	u32 mv_start = mv32, mv_end = mv32 + (u32)ctx->mv_buf_size;
++	u32 mv_start = mv32, mv_end = mtk_vdec_end32((u64)mv32 + ctx->mv_buf_size);
 +	unsigned int i;
 +	u32 reg, val;
 +	int ret;
@@ -1254,7 +1259,8 @@ index 000000000..bbeded660
 +		if (!ctx->mv_bufs[i].va)
 +			continue;
 +		mv_start = min(mv_start, start);
-+		mv_end = max(mv_end, start + (u32)ctx->mv_bufs[i].size);
++		mv_end = max(mv_end, mtk_vdec_end32((u64)start +
++						    ctx->mv_bufs[i].size));
 +	}
 +	writel(mv_start, misc + MISC_MV_BOUND_START);
 +	writel(mv_end, misc + MISC_MV_BOUND_END);
@@ -1496,6 +1502,9 @@ index 000000000..bbeded660
 +	 * Whoever ends it may take the context away with it.
 +	 */
 +	start = vdec->core + ctx->codec->vld_base + ctx->codec->dec_start;
++	/* An interrupt of the preparation must not end the picture */
++	mtk_vdec_clear_irq(vdec);
++	synchronize_irq(vdec->irq);
 +	schedule_delayed_work(&vdec->watchdog_work,
 +			      msecs_to_jiffies(MTK_VDEC_TIMEOUT_MS));
 +	writel(1, start);
@@ -1512,16 +1521,20 @@ index 000000000..bbeded660
 +	u32 status, done_info, pic_done;
 +	enum vb2_buffer_state state;
 +
++	/* A late interrupt, the registers are off */
++	if (pm_runtime_get_if_active(vdec->dev) <= 0)
++		return IRQ_NONE;
++
 +	status = readl(vdec_misc(vdec) + MISC_IRQ_STATUS);
 +	mtk_vdec_clear_irq(vdec);
 +
 +	/* Otherwise no picture is running or the watchdog has given it up */
 +	if (!cancel_delayed_work(&vdec->watchdog_work))
-+		return IRQ_HANDLED;
++		goto out;
 +
 +	ctx = v4l2_m2m_get_curr_priv(vdec->m2m_dev);
 +	if (WARN_ON(!ctx))
-+		return IRQ_HANDLED;
++		goto out;
 +
 +	done_info = readl(vdec->core + ctx->codec->vld_base + AVCVLD_DEC_DONE_INFO);
 +	pic_done = readl(vdec->core + ctx->codec->vld_base + AVCVLD_PIC_COMPLETE);
@@ -1539,6 +1552,8 @@ index 000000000..bbeded660
 +	    ctx->codec->done(ctx))
 +		state = VB2_BUF_STATE_ERROR;
 +	mtk_vdec_job_finish(ctx, state);
++out:
++	pm_runtime_put_autosuspend(vdec->dev);
 +
 +	return IRQ_HANDLED;
 +}
@@ -1747,7 +1762,7 @@ index 000000000..bbeded660
 +				V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
 +	struct v4l2_ctrl *ctrl;
 +
-+	if (vb2_is_streaming(out_vq) || vb2_is_busy(cap_vq))
++	if (vb2_is_busy(out_vq) || vb2_is_busy(cap_vq))
 +		return -EBUSY;
 +
 +	mtk_vdec_try_fmt_out(file, priv, f);
@@ -1835,7 +1850,11 @@ index 000000000..bbeded660
 +		if (*num_planes != f->fmt.pix_mp.num_planes)
 +			return -EINVAL;
 +		for (i = 0; i < *num_planes; i++) {
-+			if (sizes[i] < f->fmt.pix_mp.plane_fmt[i].sizeimage)
++			unsigned int sizeimage = f->fmt.pix_mp.plane_fmt[i].sizeimage;
++
++			/* The luma plane sets the one chroma offset of all references */
++			if (V4L2_TYPE_IS_CAPTURE(vq->type) ?
++			    sizes[i] != sizeimage : sizes[i] < sizeimage)
 +				return -EINVAL;
 +		}
 +		return 0;
@@ -2210,7 +2229,7 @@ index 000000000..bbeded660
 +					    mtk_vdec_queue_init);
 +	if (IS_ERR(ctx->fh.m2m_ctx)) {
 +		ret = PTR_ERR(ctx->fh.m2m_ctx);
-+		goto err_free_ctx;
++		goto err_exit_fh;
 +	}
 +
 +	ret = mtk_vdec_init_ctrls(ctx);
@@ -2222,7 +2241,8 @@ index 000000000..bbeded660
 +
 +err_release_m2m:
 +	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
-+err_free_ctx:
++err_exit_fh:
++	v4l2_fh_exit(&ctx->fh);
 +	kfree(ctx);
 +	return ret;
 +}
@@ -2714,10 +2734,10 @@ index 000000000..31a3a8966
 +#endif /* _MTK_VDEC_MT6789_REGS_H_ */
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
 new file mode 100644
-index 000000000..24677e008
+index 000000000..8940509f8
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,185 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Shared parts of the MediaTek MT6789 stateless video decoder driver.
@@ -2850,6 +2870,12 @@ index 000000000..24677e008
 +static inline u32 mtk_vdec_iova32(dma_addr_t addr)
 +{
 +	return lower_32_bits(addr);
++}
++
++/* The end of a range. The addresses end at 8 GiB, which would become zero */
++static inline u32 mtk_vdec_end32(u64 end)
++{
++	return min_t(u64, end, 0xffffffc0);
 +}
 +
 +static inline void __iomem *vdec_vld(struct mtk_vdec_dev *vdec)

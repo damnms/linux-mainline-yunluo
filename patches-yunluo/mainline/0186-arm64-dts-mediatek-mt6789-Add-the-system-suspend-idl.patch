@@ -18,7 +18,7 @@ Xiaomi Redmi Pad (MT8781): it woke up from more than 50 sleeps, with the
  1 file changed, 36 insertions(+), 8 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
-index a39d3934e..cc565a3ff 100644
+index bb5630637..cb7b58bc8 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 +++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 @@ -124,6 +124,19 @@ mcusys_off: cluster-mcusys {

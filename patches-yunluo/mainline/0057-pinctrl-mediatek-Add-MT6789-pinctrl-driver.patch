@@ -12,9 +12,9 @@ pin table]
 ---
  drivers/pinctrl/mediatek/Kconfig              |   12 +
  drivers/pinctrl/mediatek/Makefile             |    1 +
- drivers/pinctrl/mediatek/pinctrl-mt6789.c     | 1255 +++++++++++++++
+ drivers/pinctrl/mediatek/pinctrl-mt6789.c     | 1254 +++++++++++++++
  drivers/pinctrl/mediatek/pinctrl-mtk-mt6789.h | 1396 +++++++++++++++++
- 4 files changed, 2664 insertions(+)
+ 4 files changed, 2663 insertions(+)
  create mode 100644 drivers/pinctrl/mediatek/pinctrl-mt6789.c
  create mode 100644 drivers/pinctrl/mediatek/pinctrl-mtk-mt6789.h
 
@@ -55,10 +55,10 @@ index 998286635..ae1c29e86 100644
  obj-$(CONFIG_PINCTRL_MT8189)            += pinctrl-mt8189.o
 diff --git a/drivers/pinctrl/mediatek/pinctrl-mt6789.c b/drivers/pinctrl/mediatek/pinctrl-mt6789.c
 new file mode 100644
-index 000000000..839b50249
+index 000000000..0128a205d
 --- /dev/null
 +++ b/drivers/pinctrl/mediatek/pinctrl-mt6789.c
-@@ -0,0 +1,1255 @@
+@@ -0,0 +1,1254 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (C) 2021 MediaTek Inc.
@@ -1246,7 +1246,6 @@ index 000000000..839b50249
 +	[PINCTRL_PIN_REG_DIR] = MTK_RANGE(mt6789_pin_dir_range),
 +	[PINCTRL_PIN_REG_DI] = MTK_RANGE(mt6789_pin_di_range),
 +	[PINCTRL_PIN_REG_DO] = MTK_RANGE(mt6789_pin_do_range),
-+	[PINCTRL_PIN_REG_SR] = MTK_RANGE(mt6789_pin_dir_range),
 +	[PINCTRL_PIN_REG_SMT] = MTK_RANGE(mt6789_pin_smt_range),
 +	[PINCTRL_PIN_REG_IES] = MTK_RANGE(mt6789_pin_ies_range),
 +	[PINCTRL_PIN_REG_PU] = MTK_RANGE(mt6789_pin_pu_range),

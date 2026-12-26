@@ -19,10 +19,10 @@ was not tested.
  1 file changed, 23 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index 72c027ad4..dfec0a0e4 100644
+index 2bd13a05a..ba3addee6 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -780,6 +780,29 @@ &i2c1 {
+@@ -777,6 +777,29 @@ &i2c1 {
  
  	status = "okay";
  

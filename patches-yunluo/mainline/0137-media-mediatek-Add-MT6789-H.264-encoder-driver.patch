@@ -34,11 +34,11 @@ Claude Code (Anthropic) wrote the code and this text.
  .../media/platform/mediatek/vcodec/Makefile   |    1 +
  .../platform/mediatek/vcodec/mt6789/Kconfig   |   17 +
  .../platform/mediatek/vcodec/mt6789/Makefile  |    2 +
- .../vcodec/mt6789/mtk-venc-mt6789-drv.c       | 1466 +++++++++++++++++
+ .../vcodec/mt6789/mtk-venc-mt6789-drv.c       | 1474 +++++++++++++++++
  .../vcodec/mt6789/mtk-venc-mt6789-h264.c      |  476 ++++++
  .../vcodec/mt6789/mtk-venc-mt6789-regs.h      |  114 ++
  .../mediatek/vcodec/mt6789/mtk-venc-mt6789.h  |  109 ++
- 7 files changed, 2185 insertions(+)
+ 7 files changed, 2193 insertions(+)
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-h264.c
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-regs.h
@@ -90,10 +90,10 @@ index 997d9f2a2..588fe0402 100644
 +obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VENC) += mtk-venc-mt6789.o
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c
 new file mode 100644
-index 000000000..80fe37020
+index 000000000..2fcdca299
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-venc-mt6789-drv.c
-@@ -0,0 +1,1466 @@
+@@ -0,0 +1,1474 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 stateful H.264 encoder.
@@ -1446,6 +1446,10 @@ index 000000000..80fe37020
 +	if (IS_ERR(venc->clk))
 +		return dev_err_probe(dev, PTR_ERR(venc->clk), "no clock\n");
 +
++	/* The hardware gets 32 bits of an address, only an IOVA fits */
++	if (!device_iommu_mapped(dev))
++		return dev_err_probe(dev, -ENODEV, "no IOMMU\n");
++
 +	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 +	if (ret)
 +		return dev_err_probe(dev, ret, "no DMA mask\n");
@@ -1517,10 +1521,14 @@ index 000000000..80fe37020
 +static int mtk_venc_suspend(struct device *dev)
 +{
 +	struct mtk_venc_dev *venc = dev_get_drvdata(dev);
++	int ret;
 +
 +	/* Waits for the picture in the hardware */
 +	v4l2_m2m_suspend(venc->m2m_dev);
-+	return pm_runtime_force_suspend(dev);
++	ret = pm_runtime_force_suspend(dev);
++	if (ret)
++		v4l2_m2m_resume(venc->m2m_dev);
++	return ret;
 +}
 +
 +static int mtk_venc_resume(struct device *dev)

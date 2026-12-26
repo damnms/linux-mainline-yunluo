@@ -13,12 +13,12 @@ Claude Code (Anthropic) wrote the code and this text.
 ---
  drivers/cpuidle/cpuidle-psci.c            |   3 +
  drivers/soc/mediatek/Makefile             |   2 +-
- drivers/soc/mediatek/mtk-lpm.c            |  27 +++-
+ drivers/soc/mediatek/mtk-lpm.c            |  36 ++++-
  drivers/soc/mediatek/yunluo-sleep.c       | 171 ++++++++++++++++++++++
  drivers/usb/musb/mediatek.c               |   7 +-
  drivers/usb/typec/wusb3801.c              |   2 +
  include/linux/soc/mediatek/yunluo-sleep.h |  18 +++
- 7 files changed, 224 insertions(+), 6 deletions(-)
+ 7 files changed, 229 insertions(+), 10 deletions(-)
  create mode 100644 drivers/soc/mediatek/yunluo-sleep.c
  create mode 100644 include/linux/soc/mediatek/yunluo-sleep.h
 
@@ -57,7 +57,7 @@ index 996d4ec85..8152b2702 100644
  obj-$(CONFIG_MTK_REGULATOR_COUPLER) += mtk-regulator-coupler.o
  obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
 diff --git a/drivers/soc/mediatek/mtk-lpm.c b/drivers/soc/mediatek/mtk-lpm.c
-index 30d42cbb0..1a8bc1aa2 100644
+index a1a5e80b6..1e2cbe760 100644
 --- a/drivers/soc/mediatek/mtk-lpm.c
 +++ b/drivers/soc/mediatek/mtk-lpm.c
 @@ -19,6 +19,7 @@
@@ -77,19 +77,17 @@ index 30d42cbb0..1a8bc1aa2 100644
  
  static unsigned long mtk_lpm_call(u32 id, unsigned long act,
  				  unsigned long val1, unsigned long val2)
-@@ -110,16 +113,33 @@ static irqreturn_t mtk_lpm_spm_irq(int irq, void *data)
+@@ -110,10 +113,34 @@ static irqreturn_t mtk_lpm_spm_irq(int irq, void *data)
  static int mtk_lpm_probe(struct platform_device *pdev)
  {
  	const struct mtk_lpm_data *data = of_device_get_match_data(&pdev->dev);
 -	struct device *dev = &pdev->dev;
--	unsigned long err;
--	int irq, ret;
- 
- 	/*
- 	 * An idle CPU without a timer has no limit for its sleep and would
- 	 * choose the suspend state, too. The suspend ignores this request.
- 	 */
- 	cpu_latency_qos_add_request(&mtk_lpm_qos_req, data->idle_latency_us);
++
++	/*
++	 * An idle CPU without a timer has no limit for its sleep and would
++	 * choose the suspend state, too. The suspend ignores this request.
++	 */
++	cpu_latency_qos_add_request(&mtk_lpm_qos_req, data->idle_latency_us);
 +	mtk_lpm_pdev = pdev;
 +
 +	return 0;
@@ -101,20 +99,32 @@ index 30d42cbb0..1a8bc1aa2 100644
 +	struct platform_device *pdev = mtk_lpm_pdev;
 +	const struct mtk_lpm_data *data;
 +	struct device *dev;
-+	unsigned long err;
-+	int irq, ret;
-+
+ 	unsigned long err;
+ 	int irq, ret;
+ 
 +	if (!pdev)
 +		return -ENODEV;
 +	if (mtk_lpm_started)
 +		return 0;
- 
++
 +	dev = &pdev->dev;
 +	data = of_device_get_match_data(dev);
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
+@@ -129,17 +156,12 @@ static int mtk_lpm_probe(struct platform_device *pdev)
+ 	/* Nothing takes these calls back, so only now */
  	mtk_lpm_set_irqs(data);
  
- 	irq = platform_get_irq(pdev, 0);
-@@ -139,6 +159,7 @@ static int mtk_lpm_probe(struct platform_device *pdev)
+-	/*
+-	 * An idle CPU without a timer has no limit for its sleep and would
+-	 * choose the suspend state, too. The suspend ignores this request.
+-	 */
+-	cpu_latency_qos_add_request(&mtk_lpm_qos_req, data->idle_latency_us);
+-
+ 	err = mtk_lpm_call(LPM_SPM_SET_PENDING_IRQ, LPM_ACT_SET,
+ 			   irqd_to_hwirq(irq_get_irq_data(irq)), 0);
  	if (err)
  		dev_warn(dev, "The firmware refuses the SPM interrupt: %ld\n",
  			 (long)err);

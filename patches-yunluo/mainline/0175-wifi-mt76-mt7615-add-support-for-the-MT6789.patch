@@ -45,18 +45,18 @@ the vendor driver.
  .../net/wireless/mediatek/mt76/mt7615/Kconfig |  11 +
  .../wireless/mediatek/mt76/mt7615/Makefile    |   2 +
  .../net/wireless/mediatek/mt76/mt7615/dma.c   | 126 +++++-
- .../net/wireless/mediatek/mt76/mt7615/mcu.c   |  55 ++-
+ .../net/wireless/mediatek/mt76/mt7615/mcu.c   |  60 ++-
  .../net/wireless/mediatek/mt76/mt7615/mmio.c  |  52 ++-
  .../wireless/mediatek/mt76/mt7615/mt6789.c    | 238 +++++++++++
  .../wireless/mediatek/mt76/mt7615/mt6789.h    | 143 +++++++
- .../mediatek/mt76/mt7615/mt6789_main.c        | 317 ++++++++++++++
+ .../mediatek/mt76/mt7615/mt6789_main.c        | 320 ++++++++++++++
  .../mediatek/mt76/mt7615/mt6789_mcu.c         | 349 +++++++++++++++
  .../mediatek/mt76/mt7615/mt6789_regd.c        | 404 ++++++++++++++++++
  .../wireless/mediatek/mt76/mt7615/mt7615.h    |  14 +-
  .../net/wireless/mediatek/mt76/mt7615/pci.c   |   2 +-
  .../net/wireless/mediatek/mt76/mt7615/regs.h  |  13 +
  .../net/wireless/mediatek/mt76/mt7615/soc.c   |   3 +-
- 14 files changed, 1701 insertions(+), 28 deletions(-)
+ 14 files changed, 1709 insertions(+), 28 deletions(-)
  create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
  create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
  create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
@@ -64,7 +64,7 @@ the vendor driver.
  create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt6789_regd.c
 
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
-index 8cc0c1b5c..c601252f6 100644
+index 8cc0c1b5c..f010d9fff 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
 @@ -29,6 +29,17 @@ config MT7622_WMAC
@@ -74,7 +74,7 @@ index 8cc0c1b5c..c601252f6 100644
 +config MT6789_WMAC
 +	bool "MT6789 (SoC) WMAC support"
 +	depends on MT7615E
-+	depends on MTK_CONNSYS=y || MTK_CONNSYS=MT7615E
++	depends on MTK_CONNSYS=y || MTK_CONNSYS=MT7615_COMMON
 +	help
 +	  This adds support for the built-in WMAC on MT6789 SoC devices.
 +	  It is a relative of the MT7663 with one stream. So far the driver
@@ -267,7 +267,7 @@ index 59d2b3e86..2bf7a4c7c 100644
  		   MT_WPDMA_GLO_CFG_TX_DMA_EN |
  		   MT_WPDMA_GLO_CFG_RX_DMA_EN);
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
-index aab4303fe..a4954839a 100644
+index aab4303fe..3b70308e8 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
 @@ -6,6 +6,7 @@
@@ -322,12 +322,17 @@ index aab4303fe..a4954839a 100644
  
  	ret = request_firmware(&fw, name, dev->mt76.dev);
  	if (ret)
-@@ -1569,6 +1585,17 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+@@ -1569,6 +1585,22 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
  		addr = le32_to_cpu(buf->img_dest_addr);
  		len = le32_to_cpu(buf->img_size);
  
 +		if (mt7615_is_mt6789(dev) &&
 +		    (buf->feature_set & MT6789_FW_FEATURE_EMI)) {
++			if ((u64)offset + len > fw->size) {
++				ret = -EINVAL;
++				goto out;
++			}
++
 +			ret = mtk_connsys_load(dev->connsys, addr,
 +					       fw->data + offset, len);
 +			if (ret)
@@ -340,7 +345,7 @@ index aab4303fe..a4954839a 100644
  		ret = mt76_connac_mcu_init_download(&dev->mt76, addr, len,
  						    mode);
  		if (ret) {
-@@ -1576,8 +1603,9 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+@@ -1576,8 +1608,9 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
  			goto out;
  		}
  
@@ -352,7 +357,7 @@ index aab4303fe..a4954839a 100644
  		if (ret) {
  			dev_err(dev->mt76.dev, "Failed to send firmware\n");
  			goto out;
-@@ -1664,9 +1692,15 @@ int __mt7663_load_firmware(struct mt7615_dev *dev)
+@@ -1664,9 +1697,15 @@ int __mt7663_load_firmware(struct mt7615_dev *dev)
  		return -EIO;
  	}
  
@@ -371,7 +376,7 @@ index aab4303fe..a4954839a 100644
  
  	ret = mt7663_load_n9(dev, n9_firmware);
  	if (ret)
-@@ -1739,6 +1773,9 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
+@@ -1739,6 +1778,9 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
  	dev_dbg(dev->mt76.dev, "Firmware init done\n");
  	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
  
@@ -893,10 +898,10 @@ index 000000000..144df0b3b
 +#endif
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 new file mode 100644
-index 000000000..0b211583b
+index 000000000..638335fdc
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,320 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/*
 + * mac80211 part of the MT6789
@@ -1165,6 +1170,8 @@ index 000000000..0b211583b
 +
 +	for (band = NL80211_BAND_2GHZ; band <= NL80211_BAND_5GHZ; band++) {
 +		sband = wiphy->bands[band];
++		if (!sband)
++			continue;
 +		sband->ht_cap.cap &= ~(IEEE80211_HT_CAP_LDPC_CODING |
 +				       IEEE80211_HT_CAP_GRN_FLD);
 +		sband->vht_cap.cap &= ~(IEEE80211_VHT_CAP_RXLDPC |
@@ -1179,7 +1186,8 @@ index 000000000..0b211583b
 +
 +	/* The limits end with channel 165 */
 +	sband = wiphy->bands[NL80211_BAND_5GHZ];
-+	while (sband->channels[sband->n_channels - 1].hw_value > 165)
++	while (sband && sband->n_channels &&
++	       sband->channels[sband->n_channels - 1].hw_value > 165)
 +		sband->n_channels--;
 +
 +	return 0;

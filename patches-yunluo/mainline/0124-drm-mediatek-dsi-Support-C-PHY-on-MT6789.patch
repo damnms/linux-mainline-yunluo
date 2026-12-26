@@ -22,9 +22,9 @@ Redmi Pad (MT8781), 1200x2000 with 970 Msym/s over three trios.
 ---
  drivers/gpu/drm/mediatek/Makefile       |   1 +
  drivers/gpu/drm/mediatek/mtk_dsi.c      | 164 +++++++++++++++++++++++-
- drivers/gpu/drm/mediatek/mtk_dsi_cphy.c |  93 ++++++++++++++
+ drivers/gpu/drm/mediatek/mtk_dsi_cphy.c |  98 ++++++++++++++
  drivers/gpu/drm/mediatek/mtk_dsi_cphy.h |  33 +++++
- 4 files changed, 286 insertions(+), 5 deletions(-)
+ 4 files changed, 291 insertions(+), 5 deletions(-)
  create mode 100644 drivers/gpu/drm/mediatek/mtk_dsi_cphy.c
  create mode 100644 drivers/gpu/drm/mediatek/mtk_dsi_cphy.h
 
@@ -41,7 +41,7 @@ index 952d29464..9529b94f3 100644
  		  mtk_ethdr.o \
  		  mtk_mdp_rdma.o \
 diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
-index c6887220b..f58589390 100644
+index 115245a69..7d88cc568 100644
 --- a/drivers/gpu/drm/mediatek/mtk_dsi.c
 +++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
 @@ -30,7 +30,10 @@
@@ -136,12 +136,12 @@ index c6887220b..f58589390 100644
 +static void mtk_dsi_cphy_log(struct mtk_dsi *dsi, const char *what,
 +			     u32 rate, const struct mtk_dsi_cphy_regs *w)
 +{
-+	dev_dbg(dsi->dev,
++	dev_dbg(dsi->host.dev,
 +		"%s: C-PHY %u trios, %u Msym/s, LPX %u, HS prepare %u, HS zero %u, HS trail %u, TA %u/%u/%u, HS exit %u, data_phy_cycle %u\n",
 +		what, dsi->lanes, (u32)DIV_ROUND_UP(rate, HZ_PER_MHZ), w->lpx,
 +		w->hs_prep, w->hs_zero, w->hs_trail, w->ta_go, w->ta_sure,
 +		w->ta_get, w->da_hs_exit, w->data_phy_cycle);
-+	dev_dbg(dsi->dev,
++	dev_dbg(dsi->host.dev,
 +		"%s: 0x110=0x%08x 0x114=0x%08x 0x120=0x%08x 0x1c=0x%08x 0x20=0x%08x 0x24=0x%08x 0x28=0x%08x 0x2c=0x%08x 0x38=0x%08x 0x50=0x%08x 0x54=0x%08x 0x58=0x%08x\n",
 +		what, w->timcon0, w->timcon1, w->cphy_con0,
 +		mtk_dsi_cphy_psctrl(dsi, w), w->vsa, w->vbp, w->vfp, w->vact,
@@ -267,7 +267,7 @@ index c6887220b..f58589390 100644
  	if (mode->clock * bpp / dsi->lanes > 1500000)
  		return MODE_CLOCK_HIGH;
  
-@@ -1566,6 +1710,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+@@ -1578,6 +1722,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
  {
  	struct mtk_dsi *dsi;
  	struct device *dev = &pdev->dev;
@@ -275,7 +275,7 @@ index c6887220b..f58589390 100644
  	int irq_num;
  	int ret;
  
-@@ -1599,6 +1744,15 @@ static int mtk_dsi_probe(struct platform_device *pdev)
+@@ -1611,6 +1756,15 @@ static int mtk_dsi_probe(struct platform_device *pdev)
  	if (IS_ERR(dsi->phy))
  		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
  
@@ -293,10 +293,10 @@ index c6887220b..f58589390 100644
  		return irq_num;
 diff --git a/drivers/gpu/drm/mediatek/mtk_dsi_cphy.c b/drivers/gpu/drm/mediatek/mtk_dsi_cphy.c
 new file mode 100644
-index 000000000..9c19d653d
+index 000000000..e1b60c789
 --- /dev/null
 +++ b/drivers/gpu/drm/mediatek/mtk_dsi_cphy.c
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,98 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Register values for MediaTek DSI with C-PHY (MT6789).
@@ -352,6 +352,11 @@ index 000000000..9c19d653d
 +	w->hs_prep = max(round_up_even(w->hs_prep), 6U);
 +	w->da_hs_exit = round_up_odd(w->da_hs_exit);
 +	w->data_phy_cycle = w->hs_prep + w->hs_zero + w->da_hs_exit + w->lpx + 5;
++
++	/* Every field has 8 bits */
++	if ((w->lpx | w->hs_prep | w->hs_zero | w->hs_trail | w->ta_go |
++	     w->ta_sure | w->ta_get | w->da_hs_exit) > 0xff)
++		return -EINVAL;
 +
 +	w->timcon0 = w->lpx | w->hs_prep << 8 | w->hs_zero << 16 |
 +		     w->hs_trail << 24;

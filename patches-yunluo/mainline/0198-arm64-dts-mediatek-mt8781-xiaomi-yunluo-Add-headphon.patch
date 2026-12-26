@@ -19,10 +19,10 @@ tablet without an adapter: the switch goes to audio and back.
  1 file changed, 73 insertions(+), 4 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index c7a1efb2e..72c027ad4 100644
+index 9012aae2f..2bd13a05a 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -416,7 +416,10 @@ sound {
+@@ -413,7 +413,10 @@ sound {
  			"SpkrLeft One IN", "LINEOUT L",
  			"SpkrLeft Two IN", "LINEOUT L",
  			"SpkrRight One IN", "Receiver",
@@ -34,7 +34,7 @@ index c7a1efb2e..72c027ad4 100644
  		pinctrl-0 = <&aud_clk_mosi_off>;
  		pinctrl-1 = <&aud_clk_mosi_on>;
  		pinctrl-2 = <&aud_clk_miso_off>;
-@@ -434,6 +437,7 @@ sound {
+@@ -431,6 +434,7 @@ sound {
  				"aud_dat_mosi_off",
  				"aud_dat_mosi_on";
  		mediatek,platform = <&afe>;
@@ -42,7 +42,7 @@ index c7a1efb2e..72c027ad4 100644
  
  		adda-dai-link {
  			link-name = "ADDA_BE";
-@@ -736,9 +740,33 @@ connector {
+@@ -733,9 +737,33 @@ connector {
  			vbus-supply = <&usb_otg_vbus>;
  			pd-disable;
  
@@ -79,7 +79,7 @@ index c7a1efb2e..72c027ad4 100644
  				};
  			};
  		};
-@@ -1035,6 +1063,26 @@ ktz8866: backlight@11 {
+@@ -1033,6 +1061,26 @@ ktz8866: backlight@11 {
  		default-brightness = <1023>;
  		#cooling-cells = <2>;
  	};
@@ -106,7 +106,7 @@ index c7a1efb2e..72c027ad4 100644
  };
  
  /* Speaker amplifiers of the right side */
-@@ -1179,6 +1227,14 @@ pins-clk {
+@@ -1177,6 +1225,14 @@ pins-clk {
  		};
  	};
  
@@ -121,7 +121,7 @@ index c7a1efb2e..72c027ad4 100644
  	/* MTKAIF to the MT6366 codec */
  	aud_clk_mosi_off: aud-clk-mosi-off-pins {
  		pins-clk {
-@@ -1378,6 +1434,19 @@ pmic: pmic {
+@@ -1376,6 +1432,19 @@ pmic: pmic {
  		interrupt-controller;
  		#interrupt-cells = <2>;
  

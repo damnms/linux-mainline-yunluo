@@ -188,6 +188,8 @@ static void soll_kaltstart(struct soll *s, int *zahl)
 	};
 	int i, n = 0;
 
+	/* Reset-Pin als Ausgang, frei; die Pulse danach zaehlen hier nicht */
+	s[n++] = (struct soll)RESET_FREI;
 	for (i = 0; i < ARRAY_SIZE(tabelle); i++)
 		s[n++] = X1(tabelle[i][0], tabelle[i][1]);
 	s[n++] = (struct soll){ MIPI_DSI_DCS_LONG_WRITE, 6, { 0x3b, 0x03, 0x08, 0x1a, 0x04, 0x04 } };
@@ -436,6 +438,7 @@ static void soll_44(struct soll *s, int *zahl, const u8 (*tabelle)[2], int m)
 	};
 	int i, n = 0;
 
+	s[n++] = (struct soll)RESET_FREI;
 	for (i = 0; i < m; i++)
 		s[n++] = X1(tabelle[i][0], tabelle[i][1]);
 	s[n++] = (struct soll){ MIPI_DSI_DCS_LONG_WRITE, 6, { 0x3b, 0x03, 0x0c, 0x1a, 0x04, 0x04 } };

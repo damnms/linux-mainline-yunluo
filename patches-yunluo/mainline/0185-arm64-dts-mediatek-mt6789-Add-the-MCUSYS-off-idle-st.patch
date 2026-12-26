@@ -18,7 +18,7 @@ missing.
  1 file changed, 18 insertions(+), 12 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
-index cf4f4892e..a39d3934e 100644
+index 72a90f717..bb5630637 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 +++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 @@ -76,10 +76,6 @@ core7 {

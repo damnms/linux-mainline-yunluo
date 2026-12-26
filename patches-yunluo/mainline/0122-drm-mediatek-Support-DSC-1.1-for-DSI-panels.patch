@@ -16,16 +16,17 @@ bypass mode.
 Signed-off-by: sysretq0 <sysretq0@proton.me>
 Signed-off-by: sysretq0 <324514544+sysretq0@users.noreply.github.com>
 [damnms: moved the DSI support for MT6789 and the general changes to
-patches of their own, use the encoder mode of the vendor driver for DSC
-1.1, new text by Claude Code (Anthropic). Not tested on
-the Xiaomi Redmi Pad (MT8781), whose panel does not use DSC.]
+patches of their own, refuse panels without slice parameters, use the
+encoder mode of the vendor driver for DSC 1.1, new text by Claude Code
+(Anthropic). Not tested on the Xiaomi Redmi Pad (MT8781), whose panel
+does not use DSC.]
 ---
  drivers/gpu/drm/mediatek/mtk_crtc.c     |   9 +
  drivers/gpu/drm/mediatek/mtk_ddp_comp.c | 214 ++++++++++++++++++++++--
  drivers/gpu/drm/mediatek/mtk_ddp_comp.h |  17 ++
  drivers/gpu/drm/mediatek/mtk_disp_drv.h |   3 +
- drivers/gpu/drm/mediatek/mtk_dsi.c      | 136 ++++++++++-----
- 5 files changed, 330 insertions(+), 49 deletions(-)
+ drivers/gpu/drm/mediatek/mtk_dsi.c      | 144 +++++++++++-----
+ 5 files changed, 338 insertions(+), 49 deletions(-)
 
 diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
 index 3cbe414e0..72487bd05 100644
@@ -434,7 +435,7 @@ index 2ac86a849..b3d90a52b 100644
  int mtk_gamma_clk_enable(struct device *dev);
  void mtk_gamma_clk_disable(struct device *dev);
 diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
-index 05941d18b..c6887220b 100644
+index 11921f551..115245a69 100644
 --- a/drivers/gpu/drm/mediatek/mtk_dsi.c
 +++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
 @@ -19,6 +19,7 @@
@@ -562,8 +563,7 @@ index 05941d18b..c6887220b 100644
 +
 +	if (dsi->dsc) {
 +		u32 hsa_byte, hbp_byte, hfp_byte;
- 
--	if (dsi->driver_data->support_per_frame_lp)
++
 +		if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
 +			hsa_byte = ALIGN(vm->hsync_len * 3 - 10, 4);
 +			hbp_byte = ALIGN(vm->hback_porch * 3 - 10, 4);
@@ -572,7 +572,8 @@ index 05941d18b..c6887220b 100644
 +			hbp_byte = ALIGN((vm->hback_porch + vm->hsync_len) * 3 - 10, 4);
 +		}
 +		hfp_byte = ALIGN(vm->hfront_porch * 3 - 12, 4);
-+
+ 
+-	if (dsi->driver_data->support_per_frame_lp)
 +		writel(hsa_byte, dsi->regs + DSI_HSA_WC);
 +		writel(hbp_byte, dsi->regs + DSI_HBP_WC);
 +		writel(hfp_byte, dsi->regs + DSI_HFP_WC);
@@ -638,7 +639,19 @@ index 05941d18b..c6887220b 100644
  static const struct drm_encoder_funcs mtk_dsi_encoder_funcs = {
  	.destroy = drm_encoder_cleanup,
  };
-@@ -1252,6 +1307,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+@@ -1252,10 +1307,19 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+ 	struct drm_device *drm = dsi->bridge.dev;
+ 	int ret;
+ 
++	if (device->dsc && (!device->dsc->slice_width ||
++			    !device->dsc->slice_height ||
++			    !device->dsc->slice_count ||
++			    !device->dsc->slice_chunk_size)) {
++		dev_err(dev, "DSC parameters of the panel are incomplete\n");
++		return -EINVAL;
++	}
++
+ 	dsi->lanes = device->lanes;
  	dsi->format = device->format;
  	dsi->mode_flags = device->mode_flags;
  	dsi->hs_rate = device->hs_rate;
@@ -646,7 +659,7 @@ index 05941d18b..c6887220b 100644
  	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
  	if (IS_ERR(dsi->next_bridge)) {
  		ret = PTR_ERR(dsi->next_bridge);
-@@ -1279,6 +1335,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+@@ -1283,6 +1347,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
  
  err_reset:
  	dsi->hs_rate = 0;
@@ -654,7 +667,7 @@ index 05941d18b..c6887220b 100644
  	return ret;
  }
  
-@@ -1290,6 +1347,7 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
+@@ -1294,6 +1359,7 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
  	component_del(host->dev, &mtk_dsi_component_ops);
  	drm_bridge_remove(&dsi->bridge);
  	dsi->hs_rate = 0;

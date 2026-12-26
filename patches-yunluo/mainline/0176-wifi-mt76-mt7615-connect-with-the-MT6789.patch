@@ -30,19 +30,19 @@ Redmi Pad (MT8781) together with the following patches: connect on 2.4 and
 ---
  .../net/wireless/mediatek/mt76/mt7615/Kconfig |    3 +-
  .../net/wireless/mediatek/mt76/mt7615/mac.c   |   12 +-
- .../wireless/mediatek/mt76/mt7615/mt6789.c    |   10 +-
- .../wireless/mediatek/mt76/mt7615/mt6789.h    |  256 +++++
- .../mediatek/mt76/mt7615/mt6789_main.c        | 1024 ++++++++++++++++-
+ .../wireless/mediatek/mt76/mt7615/mt6789.c    |   12 +-
+ .../wireless/mediatek/mt76/mt7615/mt6789.h    |  256 ++++
+ .../mediatek/mt76/mt7615/mt6789_main.c        | 1026 ++++++++++++++++-
  .../mediatek/mt76/mt7615/mt6789_mcu.c         |  496 +++++++-
  .../wireless/mediatek/mt76/mt7615/mt7615.h    |   17 +
- 7 files changed, 1785 insertions(+), 33 deletions(-)
+ 7 files changed, 1789 insertions(+), 33 deletions(-)
 
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
-index c601252f6..26966996c 100644
+index f010d9fff..ace56fb59 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
 @@ -35,8 +35,7 @@ config MT6789_WMAC
- 	depends on MTK_CONNSYS=y || MTK_CONNSYS=MT7615E
+ 	depends on MTK_CONNSYS=y || MTK_CONNSYS=MT7615_COMMON
  	help
  	  This adds support for the built-in WMAC on MT6789 SoC devices.
 -	  It is a relative of the MT7663 with one stream. So far the driver
@@ -89,7 +89,7 @@ index aad232c5a..ea73d5479 100644
  	mt76_worker_schedule(&dev->mt76.tx_worker);
  }
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
-index 69602c670..72c01af90 100644
+index 69602c670..8044cba6b 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
 @@ -22,10 +22,6 @@ static void mt6789_reset_work(struct work_struct *work)
@@ -103,16 +103,18 @@ index 69602c670..72c01af90 100644
  static void mt6789_dump(struct mt7615_dev *dev)
  {
  	dev_err(dev->mt76.dev,
-@@ -56,6 +52,8 @@ static void mt6789_dma_stop(struct mt7615_dev *dev)
+@@ -56,6 +52,10 @@ static void mt6789_dma_stop(struct mt7615_dev *dev)
  	cancel_work_sync(&dev->reset_work);
  	mt76_for_each_q_rx(&dev->mt76, i)
  		napi_disable(&dev->mt76.napi[i]);
 +	cancel_work_sync(&dev->mcu_work);
 +	skb_queue_purge(&dev->ba_event_list);
++	cancel_delayed_work_sync(&dev->coredump.work);
++	skb_queue_purge(&dev->coredump.msg_list);
  	mt7615_tx_token_put(dev);
  	mt7615_dma_cleanup(dev);
  	skb_queue_purge(&dev->mt76.mcu.res_q);
-@@ -114,7 +112,9 @@ int mt6789_register_device(struct mt7615_dev *dev)
+@@ -114,7 +114,9 @@ int mt6789_register_device(struct mt7615_dev *dev)
  
  	mt7615_init_device(dev);
  	INIT_WORK(&dev->reset_work, mt6789_reset_work);
@@ -418,7 +420,7 @@ index 144df0b3b..7cc40768a 100644
  
  #endif
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-index 0b211583b..599635613 100644
+index 638335fdc..28a7d534c 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 @@ -25,6 +25,8 @@ static void mt6789_stop(struct ieee80211_hw *hw, bool suspend)
@@ -447,7 +449,7 @@ index 0b211583b..599635613 100644
  static int mt6789_add_interface(struct ieee80211_hw *hw,
  				struct ieee80211_vif *vif)
  {
-@@ -65,6 +77,14 @@ static int mt6789_add_interface(struct ieee80211_hw *hw,
+@@ -65,6 +77,15 @@ static int mt6789_add_interface(struct ieee80211_hw *hw,
  	mvif->mt76.omac_idx = (mvif->mt76.idx + 1) % MT6789_MAX_INTERFACES;
  	mvif->mt76.wcid = wcid;
  
@@ -456,13 +458,14 @@ index 0b211583b..599635613 100644
 +	mvif->cipher = 0;
 +	mvif->connected = false;
 +
-+	/* The firmware watches the beacons */
-+	vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
++	/* The firmware watches the beacons of the access point */
++	if (vif->type == NL80211_IFTYPE_STATION)
++		vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
 +
  	INIT_LIST_HEAD(&wcid->poll_list);
  	wcid->idx = idx;
  	mt76_wcid_init(wcid, 0);
-@@ -92,11 +112,22 @@ static void mt6789_remove_interface(struct ieee80211_hw *hw,
+@@ -92,11 +113,22 @@ static void mt6789_remove_interface(struct ieee80211_hw *hw,
  	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
  	struct mt7615_dev *dev = mt7615_hw_dev(hw);
  	struct mt76_wcid *wcid = &mvif->sta.wcid;
@@ -485,7 +488,7 @@ index 0b211583b..599635613 100644
  	rcu_assign_pointer(dev->mt76.wcid[wcid->idx], NULL);
  	dev->mt76.vif_mask &= ~BIT_ULL(mvif->mt76.idx);
  	dev->mt76.wcid_mask[0] &= ~BIT(wcid->idx);
-@@ -115,16 +146,445 @@ static int mt6789_set_channel(struct mt76_phy *mphy)
+@@ -115,16 +147,445 @@ static int mt6789_set_channel(struct mt76_phy *mphy)
  	return 0;
  }
  
@@ -933,7 +936,7 @@ index 0b211583b..599635613 100644
  static void mt6789_configure_filter(struct ieee80211_hw *hw,
  				    unsigned int changed_flags,
  				    unsigned int *total_flags, u64 multicast)
-@@ -144,8 +604,9 @@ static int mt6789_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -144,8 +605,9 @@ static int mt6789_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  {
  	struct mt7615_dev *dev = mt7615_hw_dev(hw);
  
@@ -945,7 +948,7 @@ index 0b211583b..599635613 100644
  
  	guard(mutex)(&dev->mt76.mutex);
  
-@@ -162,10 +623,164 @@ static void mt6789_cancel_hw_scan(struct ieee80211_hw *hw,
+@@ -162,10 +624,164 @@ static void mt6789_cancel_hw_scan(struct ieee80211_hw *hw,
  	mt76_connac_mcu_cancel_hw_scan(hw->priv, vif);
  }
  
@@ -1110,7 +1113,7 @@ index 0b211583b..599635613 100644
  	ieee80211_free_txskb(hw, skb);
  }
  
-@@ -174,7 +789,329 @@ static int mt6789_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
+@@ -174,7 +790,329 @@ static int mt6789_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
  				 struct ieee80211_sta *sta,
  				 struct mt76_tx_info *tx_info)
  {
@@ -1441,7 +1444,7 @@ index 0b211583b..599635613 100644
  }
  
  /* The descriptor has five words, the fifth has nothing for us */
-@@ -200,13 +1137,14 @@ static void mt6789_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+@@ -200,13 +1138,14 @@ static void mt6789_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
  		skb_pull(skb, sizeof(*rxd));
  		break;
  	default:
@@ -1461,7 +1464,7 @@ index 0b211583b..599635613 100644
  }
  
  static void mt6789_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
-@@ -214,11 +1152,19 @@ static void mt6789_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
+@@ -214,11 +1153,19 @@ static void mt6789_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
  	mt76_connac_irq_enable(mdev, MT_INT_RX_DONE(q));
  }
  
@@ -1481,7 +1484,7 @@ index 0b211583b..599635613 100644
  	int ret;
  
  	guard(mutex)(&dev->mt76.mutex);
-@@ -227,18 +1173,35 @@ void mt6789_regd_notifier(struct wiphy *wiphy,
+@@ -227,18 +1174,35 @@ void mt6789_regd_notifier(struct wiphy *wiphy,
  	dev->mt76.region = request->dfs_region;
  
  	ret = mt6789_mcu_set_country(dev, request->alpha2);
@@ -1521,7 +1524,7 @@ index 0b211583b..599635613 100644
  
  	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
  	wiphy->iface_combinations = NULL;
-@@ -253,10 +1216,18 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+@@ -253,10 +1217,18 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
  			  WIPHY_FLAG_4ADDR_STATION);
  	wiphy->reg_notifier = mt6789_regd_notifier;
  	/* A beacon is no reason to transmit, only a known country is */
@@ -1541,7 +1544,7 @@ index 0b211583b..599635613 100644
  	__clear_bit(IEEE80211_HW_AMPDU_AGGREGATION, hw->flags);
  	__clear_bit(IEEE80211_HW_TX_AMSDU, hw->flags);
  	__clear_bit(IEEE80211_HW_TX_FRAG_LIST, hw->flags);
-@@ -272,10 +1243,6 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+@@ -274,10 +1246,6 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
  				IEEE80211_VHT_CAP_SHORT_GI_160 |
  				IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK);
  		sband->vht_cap.vht_mcs.tx_highest = 0;
@@ -1552,20 +1555,21 @@ index 0b211583b..599635613 100644
  	}
  
  	/* The limits end with channel 165 */
-@@ -283,6 +1250,12 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
- 	while (sband->channels[sband->n_channels - 1].hw_value > 165)
+@@ -286,6 +1254,13 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+ 	       sband->channels[sband->n_channels - 1].hw_value > 165)
  		sband->n_channels--;
  
 +	/* The limits for this band are for 20 MHz */
 +	sband = wiphy->bands[NL80211_BAND_2GHZ];
-+	sband->ht_cap.cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
-+			       IEEE80211_HT_CAP_DSSSCCK40 |
-+			       IEEE80211_HT_CAP_SGI_40);
++	if (sband)
++		sband->ht_cap.cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
++				       IEEE80211_HT_CAP_DSSSCCK40 |
++				       IEEE80211_HT_CAP_SGI_40);
 +
  	return 0;
  }
  
-@@ -296,6 +1269,9 @@ const struct mt76_driver_ops mt6789_drv_ops = {
+@@ -299,6 +1274,9 @@ const struct mt76_driver_ops mt6789_drv_ops = {
  	.rx_skb = mt6789_queue_rx_skb,
  	.rx_poll_complete = mt6789_rx_poll_complete,
  	.set_channel = mt6789_set_channel,
@@ -1575,7 +1579,7 @@ index 0b211583b..599635613 100644
  };
  
  const struct ieee80211_ops mt6789_ops = {
-@@ -310,6 +1286,16 @@ const struct ieee80211_ops mt6789_ops = {
+@@ -313,6 +1291,16 @@ const struct ieee80211_ops mt6789_ops = {
  	.add_interface = mt6789_add_interface,
  	.remove_interface = mt6789_remove_interface,
  	.config = mt6789_config,

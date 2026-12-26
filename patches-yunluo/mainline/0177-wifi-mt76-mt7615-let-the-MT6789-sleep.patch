@@ -44,7 +44,7 @@ index 5d4d69428..ffb6e313f 100644
  
  	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
-index 72c01af90..dff4d9f11 100644
+index 8044cba6b..d07d4af9e 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.c
 @@ -41,10 +41,186 @@ static void mt6789_dump(struct mt7615_dev *dev)
@@ -234,7 +234,7 @@ index 72c01af90..dff4d9f11 100644
  	mt76_wr(dev, MT6789_IRQ_ENABLE, 0);
  	mt76_wr(dev, MT_INT_MASK_CSR, 0);
  	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
-@@ -115,6 +291,8 @@ int mt6789_register_device(struct mt7615_dev *dev)
+@@ -117,6 +293,8 @@ int mt6789_register_device(struct mt7615_dev *dev)
  	INIT_WORK(&dev->mcu_work, mt6789_ba_work);
  	INIT_DELAYED_WORK(&dev->mphy.mac_work, mt6789_mac_work);
  	skb_queue_head_init(&dev->ba_event_list);
@@ -243,7 +243,7 @@ index 72c01af90..dff4d9f11 100644
  
  	/* The registers of the DMA engine need the driver as owner */
  	mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_DRV_OWN);
-@@ -145,6 +323,12 @@ int mt6789_register_device(struct mt7615_dev *dev)
+@@ -147,6 +325,12 @@ int mt6789_register_device(struct mt7615_dev *dev)
  	if (ret)
  		goto stop;
  
@@ -256,7 +256,7 @@ index 72c01af90..dff4d9f11 100644
  	return 0;
  
  stop:
-@@ -202,6 +386,10 @@ static int mt6789_wmac_probe(struct platform_device *pdev)
+@@ -204,6 +388,10 @@ static int mt6789_wmac_probe(struct platform_device *pdev)
  	if (ret)
  		return ret;
  
@@ -267,7 +267,7 @@ index 72c01af90..dff4d9f11 100644
  	/* Until the firmware for WLAN runs, nothing else wakes up the MCU */
  	mtk_connsys_keep_awake(connsys, true);
  	ret = mt7615_mmio_probe(dev, mem_base, irq, mt7663e_reg_map, connsys);
-@@ -216,7 +404,8 @@ static void mt6789_wmac_remove(struct platform_device *pdev)
+@@ -218,7 +406,8 @@ static void mt6789_wmac_remove(struct platform_device *pdev)
  
  	mt76_unregister_device(&dev->mt76);
  	mt6789_dma_stop(dev);
@@ -346,7 +346,7 @@ index 7cc40768a..c549475b7 100644
  
  void mt6789_tx_status(struct mt7615_dev *dev, struct mt6789_tx_status *event);
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-index 599635613..a0cdbe83c 100644
+index 28a7d534c..8d108d604 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 @@ -13,6 +13,14 @@
@@ -381,7 +381,7 @@ index 599635613..a0cdbe83c 100644
  }
  
  static int mt6789_wcid_alloc(struct mt7615_dev *dev)
-@@ -103,6 +116,13 @@ static int mt6789_add_interface(struct ieee80211_hw *hw,
+@@ -104,6 +117,13 @@ static int mt6789_add_interface(struct ieee80211_hw *hw,
  		mtxq->wcid = idx;
  	}
  
@@ -395,7 +395,7 @@ index 599635613..a0cdbe83c 100644
  	return 0;
  }
  
-@@ -585,13 +605,157 @@ void mt6789_ba_work(struct work_struct *work)
+@@ -586,13 +606,157 @@ void mt6789_ba_work(struct work_struct *work)
  	}
  }
  
@@ -554,7 +554,7 @@ index 599635613..a0cdbe83c 100644
  /* mac80211 wants this because the firmware controls the rate */
  static int mt6789_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
  				    u32 val)
-@@ -1172,8 +1336,12 @@ void mt6789_regd_notifier(struct wiphy *wiphy,
+@@ -1173,8 +1337,12 @@ void mt6789_regd_notifier(struct wiphy *wiphy,
  	memcpy(dev->mt76.alpha2, request->alpha2, sizeof(dev->mt76.alpha2));
  	dev->mt76.region = request->dfs_region;
  
@@ -568,7 +568,7 @@ index 599635613..a0cdbe83c 100644
  	if (!ret)
  		return;
  
-@@ -1209,7 +1377,7 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+@@ -1210,7 +1378,7 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
  	wiphy->max_sched_scan_reqs = 0;
  	wiphy->sar_capa = NULL;
  #ifdef CONFIG_PM
@@ -577,7 +577,7 @@ index 599635613..a0cdbe83c 100644
  #endif
  	wiphy->flags &= ~(WIPHY_FLAG_HAS_CHANNEL_SWITCH |
  			  WIPHY_FLAG_SUPPORTS_TDLS | WIPHY_FLAG_AP_UAPSD |
-@@ -1296,7 +1464,12 @@ const struct ieee80211_ops mt6789_ops = {
+@@ -1301,7 +1469,12 @@ const struct ieee80211_ops mt6789_ops = {
  	.set_key = mt6789_set_key,
  	.ampdu_action = mt6789_ampdu_action,
  	.flush = mt6789_flush,

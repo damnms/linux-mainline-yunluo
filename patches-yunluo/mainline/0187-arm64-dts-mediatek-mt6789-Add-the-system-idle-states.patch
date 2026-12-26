@@ -17,7 +17,7 @@ entered these states, and saved nothing that could be measured.
  1 file changed, 36 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
-index cc565a3ff..4bb64b5aa 100644
+index cb7b58bc8..0c0e835c2 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 +++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 @@ -125,6 +125,34 @@ mcusys_off: cluster-mcusys {

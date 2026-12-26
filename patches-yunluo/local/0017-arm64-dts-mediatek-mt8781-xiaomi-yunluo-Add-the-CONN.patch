@@ -17,10 +17,10 @@ Claude Code (Anthropic) wrote the code and this text.
  1 file changed, 95 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-index 1cff28635..78304084f 100644
+index e141adf9e..50c7b80cd 100644
 --- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
-@@ -1745,3 +1745,98 @@ lcd_bias: lcd-bias {
+@@ -1743,3 +1743,98 @@ lcd_bias: lcd-bias {
  		regulator-max-microvolt = <5600000>;
  	};
  };

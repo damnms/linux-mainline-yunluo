@@ -77,7 +77,7 @@ index 8abb381fc..476114bb9 100644
  #define DDP_COMPONENT_DRM_ID_MAX (DDP_COMPONENT_DRM_OVL_ADAPTOR + 1)
  
 diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
-index 203b8bf91..6f402c388 100644
+index e9815f9dd..b997e5d75 100644
 --- a/drivers/gpu/drm/mediatek/mtk_dsi.c
 +++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
 @@ -1292,8 +1292,42 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
@@ -98,21 +98,21 @@ index 203b8bf91..6f402c388 100644
 +		return 0;
 +
 +	if (!dsi->cphy) {
-+		dev_info(dsi->dev, "dry run: C-PHY only\n");
++		dev_info(dsi->host.dev, "dry run: C-PHY only\n");
 +		return -EINVAL;
 +	}
 +
 +	drm_display_mode_to_videomode(&crtc_state->adjusted_mode, &vm);
 +	ret = mtk_dsi_cphy_timing(dsi, &vm, dsi->hs_rate, &w);
 +	if (ret) {
-+		dev_info(dsi->dev, "dry run: no timing (%d)\n", ret);
++		dev_info(dsi->host.dev, "dry run: no timing (%d)\n", ret);
 +		return ret;
 +	}
 +
-+	dev_info(dsi->dev, "dry run: mode %ux%u, clock %lu kHz, flags 0x%lx\n",
++	dev_info(dsi->host.dev, "dry run: mode %ux%u, clock %lu kHz, flags 0x%lx\n",
 +		 vm.hactive, vm.vactive, vm.pixelclock / 1000, dsi->mode_flags);
 +	mtk_dsi_cphy_log(dsi, "dry run", dsi->hs_rate, &w);
-+	dev_info(dsi->dev, "dry run: modeset refused, nothing written\n");
++	dev_info(dsi->host.dev, "dry run: modeset refused, nothing written\n");
 +
 +	return -EBUSY;
 +}
@@ -123,7 +123,7 @@ index 203b8bf91..6f402c388 100644
  	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
  	.atomic_disable = mtk_dsi_bridge_atomic_disable,
  	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
-@@ -1446,7 +1480,8 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
+@@ -1450,7 +1484,8 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
  	if (ret)
  		return ret;
  

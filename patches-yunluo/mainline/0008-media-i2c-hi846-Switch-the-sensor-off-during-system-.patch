@@ -10,17 +10,19 @@ a reference to every device until the resume. The sensor keeps its supplies
 and its clock during the whole sleep.
 
 Use the same functions for system sleep, like the other sensor drivers.
+The sensor loses its registers then. If its receiver has not stopped it
+before the sleep, start the stream again after the resume.
 
 Claude Code (Anthropic) wrote the code and this text. Built only.
 ---
- drivers/media/i2c/hi846.c | 11 +++++------
- 1 file changed, 5 insertions(+), 6 deletions(-)
+ drivers/media/i2c/hi846.c | 26 ++++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
-index 833f27be1..283618033 100644
+index db4e74f09..6dce7387a 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -1651,7 +1651,7 @@ static int hi846_power_off(struct hi846 *hi846)
+@@ -1654,7 +1654,7 @@ static int hi846_power_off(struct hi846 *hi846)
  	return regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
  }
  
@@ -29,7 +31,7 @@ index 833f27be1..283618033 100644
  {
  	struct i2c_client *client = to_i2c_client(dev);
  	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-@@ -1660,7 +1660,7 @@ static int __maybe_unused hi846_suspend(struct device *dev)
+@@ -1663,7 +1663,7 @@ static int __maybe_unused hi846_suspend(struct device *dev)
  	return hi846_power_off(hi846);
  }
  
@@ -38,19 +40,35 @@ index 833f27be1..283618033 100644
  {
  	struct i2c_client *client = to_i2c_client(dev);
  	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-@@ -2130,9 +2130,8 @@ static void hi846_remove(struct i2c_client *client)
+@@ -2133,8 +2133,26 @@ static void hi846_remove(struct i2c_client *client)
  	mutex_destroy(&hi846->mutex);
  }
  
--static const struct dev_pm_ops hi846_pm_ops = {
++static int hi846_system_resume(struct device *dev)
++{
++	struct hi846 *hi846 = to_hi846(dev_get_drvdata(dev));
++	int ret;
++
++	ret = pm_runtime_force_resume(dev);
++	if (ret)
++		return ret;
++
++	/* The sensor has lost its registers. Not every receiver restarts it */
++	guard(mutex)(&hi846->mutex);
++	if (hi846->streaming)
++		ret = hi846_start_streaming(hi846);
++
++	return ret;
++}
++
+ static const struct dev_pm_ops hi846_pm_ops = {
 -	SET_RUNTIME_PM_OPS(hi846_suspend, hi846_resume, NULL)
--};
-+static DEFINE_RUNTIME_DEV_PM_OPS(hi846_pm_ops, hi846_suspend, hi846_resume,
-+				 NULL);
++	RUNTIME_PM_OPS(hi846_suspend, hi846_resume, NULL)
++	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, hi846_system_resume)
+ };
  
  static const struct of_device_id hi846_of_match[] = {
- 	{ .compatible = "hynix,hi846", },
-@@ -2143,7 +2142,7 @@ MODULE_DEVICE_TABLE(of, hi846_of_match);
+@@ -2146,7 +2164,7 @@ MODULE_DEVICE_TABLE(of, hi846_of_match);
  static struct i2c_driver hi846_i2c_driver = {
  	.driver = {
  		.name = "hi846",

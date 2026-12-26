@@ -21,10 +21,10 @@ Fixes: e8c0882685f9 ("media: i2c: add driver for the SK Hynix Hi-846 8M pixel ca
  1 file changed, 3 insertions(+), 19 deletions(-)
 
 diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
-index eb308cd6e..833f27be1 100644
+index 1e9a4c9d6..db4e74f09 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -66,7 +66,7 @@
+@@ -67,7 +67,7 @@
   */
  #define HI846_REG_EXPOSURE		0x0074
  #define HI846_EXPOSURE_MIN		6
@@ -33,7 +33,7 @@ index eb308cd6e..833f27be1 100644
  #define HI846_EXPOSURE_STEP		1
  
  /* Analog gain controls from sensor */
-@@ -1336,7 +1336,6 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
+@@ -1337,7 +1337,6 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
  	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
  	s64 exposure_max;
  	int ret = 0;
@@ -41,7 +41,7 @@ index eb308cd6e..833f27be1 100644
  
  	/* Propagate change of current control to all related controls */
  	if (ctrl->id == V4L2_CID_VBLANK) {
-@@ -1366,23 +1365,8 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
+@@ -1367,23 +1366,8 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
  		break;
  
  	case V4L2_CID_EXPOSURE:

@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v23-mainline`, `yunluo-7.4-v23-local` and `yunluo-7.4-v23` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v25-mainline`, `yunluo-7.4-v25-local` and `yunluo-7.4-v25` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -39,8 +39,8 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
 
 - Every one of the 227 states builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on).
 - Every group of `mainline/` was applied to v7.4 with nothing but the patches under `Apply first`; an earlier state of the series was also built that way, for the devicetree with the `dtb`.
-- In `qemu/` the tests of the charger, the devicetrees of the other models, DSI and panel, MediaTek's radio modules, USB roles, system sleep with USB and the KTZ8866 passed with this series. The others passed with an earlier state. The tests cover drivers with modelled hardware, not the tablet itself. No test there covers the video decoder and the open radio drivers.
-- On the tablet this series ran start, sleep, charging at a computer, WiFi scan and hotspot, Bluetooth on and off, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9.
+- In `qemu/` the driver tests passed with this series, except `hotspot-test.py`, which passed with an earlier state. The tests cover drivers with modelled hardware, not the tablet itself. No test there covers the video decoder. The open WiFi driver is covered by `hotspot-test.py` only, and the source of its simulated radio, `funk-emu`, is not in this repository.
+- On the tablet this series ran start, sleep, charging at a computer, WiFi scan, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9. Hotspot and Bluetooth ran with an earlier state.
 - `dt_binding_check` for all changed bindings and `dtbs_check` for both trees of the tablet report nothing.
 - `checkpatch.pl --strict` for `mainline/` and `local/`: the own patches lack the `Signed-off-by`, only a human can give it. New drivers lack an entry in `MAINTAINERS` for the same reason (`FILE_PATH_CHANGES`). What else is left is on purpose or wrong:
   - `mainline/0059`, `BIT_MACRO`: the new flag is written like the twelve above it.
@@ -448,7 +448,7 @@ Lists: `devicetree@vger.kernel.org`, `iommu@lists.linux.dev`
 
 ### 0077–0080 GPU
 
-Status: The compatible: **patches of sysretq0, needs their agreement**. The voltage fuses: **gaps, see text**, checked outside the kernel only. Expect the question whether they belong into the OPP core.
+Status: The compatible: **patches of sysretq0, needs their agreement**. The voltage fuses: **gaps, see text**, checked outside the kernel only. A fuse can only lower the voltage of the table; one that asks for more is ignored, because the table is meant to be enough for every chip. Expect the question whether they belong into the OPP core.
 
 Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`
 

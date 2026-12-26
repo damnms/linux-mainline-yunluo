@@ -9,16 +9,16 @@ the CAMSV DMA engines that write the raw image to memory.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---
- .../bindings/media/mediatek,mt6789-camif.yaml | 152 ++++++++++++++++++
- 1 file changed, 152 insertions(+)
+ .../bindings/media/mediatek,mt6789-camif.yaml | 156 ++++++++++++++++++
+ 1 file changed, 156 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml
 
 diff --git a/Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml b/Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml
 new file mode 100644
-index 000000000..ca3ba17d8
+index 000000000..492f85541
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,156 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -58,7 +58,7 @@ index 000000000..ca3ba17d8
 +      - const: camsv5
 +
 +  clocks:
-+    maxItems: 11
++    maxItems: 13
 +
 +  clock-names:
 +    items:
@@ -67,7 +67,9 @@ index 000000000..ca3ba17d8
 +      - const: cam
 +      - const: camtg
 +      - const: seninf-cg
-+      - const: camsv
++      - const: camsv1
++      - const: camsv2
++      - const: camsv3
 +      - const: camtm
 +      - const: seninf
 +      - const: seninf1
@@ -130,7 +132,7 @@ index 000000000..ca3ba17d8
 +
 +        camera-interface@1a004000 {
 +            compatible = "mediatek,mt6789-camif";
-+            reg = <0x0 0x1a004000 0x0 0xa000>,
++            reg = <0x0 0x1a004000 0x0 0x6000>,
 +                  <0x0 0x11c80000 0x0 0x10000>,
 +                  <0x0 0x1a094000 0x0 0x1000>,
 +                  <0x0 0x1a095000 0x0 0x1000>;
@@ -143,15 +145,17 @@ index 000000000..ca3ba17d8
 +                     <&camsys_main CLK_CAM_M_CAM>,
 +                     <&camsys_main CLK_CAM_M_CAMTG>,
 +                     <&camsys_main CLK_CAM_M_SENINF>,
++                     <&camsys_main CLK_CAM_M_CAMSV1>,
 +                     <&camsys_main CLK_CAM_M_CAMSV2>,
++                     <&camsys_main CLK_CAM_M_CAMSV3>,
 +                     <&topckgen CLK_TOP_CAMTM_SEL>,
 +                     <&topckgen CLK_TOP_SENINF_SEL>,
 +                     <&topckgen CLK_TOP_SENINF1_SEL>,
 +                     <&topckgen CLK_TOP_SENINF2_SEL>,
 +                     <&topckgen CLK_TOP_SENINF3_SEL>;
 +            clock-names = "gals", "larb", "cam", "camtg", "seninf-cg",
-+                          "camsv", "camtm", "seninf", "seninf1",
-+                          "seninf2", "seninf3";
++                          "camsv1", "camsv2", "camsv3", "camtm",
++                          "seninf", "seninf1", "seninf2", "seninf3";
 +            iommus = <&disp_iommu MTK_M4U_ID(13, 6)>,
 +                     <&disp_iommu MTK_M4U_ID(13, 7)>;
 +            power-domains = <&spm MT6789_POWER_DOMAIN_CAM>;

@@ -21,9 +21,9 @@ MHz oscillator off.
 ---
  drivers/soc/mediatek/Kconfig             |  10 ++
  drivers/soc/mediatek/Makefile            |   1 +
- drivers/soc/mediatek/mtk-lpm.c           | 180 +++++++++++++++++++++++
+ drivers/soc/mediatek/mtk-lpm.c           | 181 +++++++++++++++++++++++
  include/linux/soc/mediatek/mtk_sip_svc.h |   3 +
- 4 files changed, 194 insertions(+)
+ 4 files changed, 195 insertions(+)
  create mode 100644 drivers/soc/mediatek/mtk-lpm.c
 
 diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
@@ -61,10 +61,10 @@ index 0665573e3..073129a63 100644
  obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
 diff --git a/drivers/soc/mediatek/mtk-lpm.c b/drivers/soc/mediatek/mtk-lpm.c
 new file mode 100644
-index 000000000..30d42cbb0
+index 000000000..a1a5e80b6
 --- /dev/null
 +++ b/drivers/soc/mediatek/mtk-lpm.c
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,181 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek low power management
@@ -181,14 +181,6 @@ index 000000000..30d42cbb0
 +	unsigned long err;
 +	int irq, ret;
 +
-+	/*
-+	 * An idle CPU without a timer has no limit for its sleep and would
-+	 * choose the suspend state, too. The suspend ignores this request.
-+	 */
-+	cpu_latency_qos_add_request(&mtk_lpm_qos_req, data->idle_latency_us);
-+
-+	mtk_lpm_set_irqs(data);
-+
 +	irq = platform_get_irq(pdev, 0);
 +	if (irq < 0)
 +		return irq;
@@ -200,6 +192,15 @@ index 000000000..30d42cbb0
 +	ret = enable_irq_wake(irq);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "Cannot wake up with the SPM\n");
++
++	/* Nothing takes these calls back, so only now */
++	mtk_lpm_set_irqs(data);
++
++	/*
++	 * An idle CPU without a timer has no limit for its sleep and would
++	 * choose the suspend state, too. The suspend ignores this request.
++	 */
++	cpu_latency_qos_add_request(&mtk_lpm_qos_req, data->idle_latency_us);
 +
 +	err = mtk_lpm_call(LPM_SPM_SET_PENDING_IRQ, LPM_ACT_SET,
 +			   irqd_to_hwirq(irq_get_irq_data(irq)), 0);

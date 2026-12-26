@@ -32,8 +32,8 @@ tablet was at hand.
 ---
  drivers/gpu/drm/panel/Kconfig                 |  13 +
  drivers/gpu/drm/panel/Makefile                |   1 +
- .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 598 ++++++++++++++++++
- 3 files changed, 612 insertions(+)
+ .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 600 ++++++++++++++++++
+ 3 files changed, 614 insertions(+)
  create mode 100644 drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
 
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
@@ -74,10 +74,10 @@ index da5175909..dd6b4b42c 100644
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36672A) += panel-novatek-nt36672a.o
 diff --git a/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
 new file mode 100644
-index 000000000..c6d674f1c
+index 000000000..899f7f5de
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-xiaomi-l83-nt36523.c
-@@ -0,0 +1,598 @@
+@@ -0,0 +1,600 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Panels of the Xiaomi Redmi Pad (yunluo): Novatek NT36523, 1200x2000, DSI over
@@ -363,7 +363,10 @@ index 000000000..c6d674f1c
 +{
 +	int ret;
 +
-+	gpiod_set_value_cansleep(l83->reset_gpio, 0);
++	/* The bootloader may not have left it as an output */
++	ret = gpiod_direction_output(l83->reset_gpio, 0);
++	if (ret)
++		return ret;
 +	usleep_range(10000, 15000);
 +	gpiod_set_value_cansleep(l83->reset_gpio, 1);
 +	usleep_range(10000, 15000);
@@ -451,11 +454,10 @@ index 000000000..c6d674f1c
 +	 */
 +	l83->asleep = true;
 +	l83->from_bootloader = false;
-+	if (ctx.accum_err < 0) {
++	if (ctx.accum_err < 0)
 +		dev_err(&l83->dsi->dev, "sleep in failed: %d\n", ctx.accum_err);
-+		return ctx.accum_err;
-+	}
 +
++	/* Never fail: the DRM core would not call prepare again */
 +	return 0;
 +}
 +

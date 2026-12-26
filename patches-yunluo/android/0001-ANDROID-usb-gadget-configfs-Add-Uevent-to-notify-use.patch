@@ -28,10 +28,10 @@ Signed-off-by: Lee Jones <joneslee@google.com>
  drivers/usb/gadget/android_configfs_uevent.c  | 328 ++++++++++++++++++
  drivers/usb/gadget/android_configfs_uevent.h  | 150 ++++++++
  drivers/usb/gadget/composite.c                |   7 +
- drivers/usb/gadget/configfs.c                 |  24 +-
+ drivers/usb/gadget/configfs.c                 |  23 +-
  include/linux/usb/android_configfs_uevent.h   |  58 ++++
  include/linux/usb/composite.h                 |   3 +
- 9 files changed, 597 insertions(+), 1 deletion(-)
+ 9 files changed, 596 insertions(+), 1 deletion(-)
  create mode 100644 Documentation/ABI/testing/sysfs-class-android_usb
  create mode 100644 drivers/usb/gadget/android_configfs_uevent.c
  create mode 100644 drivers/usb/gadget/android_configfs_uevent.h
@@ -629,7 +629,7 @@ index de6776850..3ee220842 100644
  	 * disconnect callbacks?
  	 */
 diff --git a/drivers/usb/gadget/configfs.c b/drivers/usb/gadget/configfs.c
-index 568b2a0a6..0fc0e6ce1 100644
+index 568b2a0a6..9b178b5ce 100644
 --- a/drivers/usb/gadget/configfs.c
 +++ b/drivers/usb/gadget/configfs.c
 @@ -11,6 +11,7 @@
@@ -653,7 +653,7 @@ index 568b2a0a6..0fc0e6ce1 100644
  		ret = unregister_gadget(gi);
  		if (ret)
  			goto err;
-@@ -2047,10 +2052,16 @@ static struct config_group *gadgets_make(
+@@ -2047,8 +2052,13 @@ static struct config_group *gadgets_make(
  	if (!gi->composite.gadget_driver.function)
  		goto out_free_driver_name;
  
@@ -662,15 +662,12 @@ index 568b2a0a6..0fc0e6ce1 100644
 +
  	return &gi->group;
  
++out_free_driver_name_and_function:
++	kfree(gi->composite.gadget_driver.function);
  out_free_driver_name:
  	kfree(gi->composite.gadget_driver.driver.name);
-+out_free_driver_name_and_function:
-+	kfree(gi->composite.gadget_driver.driver.name);
-+	kfree(gi->composite.gadget_driver.function);
  err:
- 	kfree(gi);
- 	return ERR_PTR(-ENOMEM);
-@@ -2058,6 +2069,10 @@ static struct config_group *gadgets_make(
+@@ -2058,6 +2068,10 @@ static struct config_group *gadgets_make(
  
  static void gadgets_drop(struct config_group *group, struct config_item *item)
  {
@@ -681,7 +678,7 @@ index 568b2a0a6..0fc0e6ce1 100644
  	config_item_put(item);
  }
  
-@@ -2097,7 +2112,13 @@ static int __init gadget_cfs_init(void)
+@@ -2097,7 +2111,13 @@ static int __init gadget_cfs_init(void)
  
  	config_group_init(&gadget_subsys.su_group);
  
@@ -695,7 +692,7 @@ index 568b2a0a6..0fc0e6ce1 100644
  	return ret;
  }
  module_init(gadget_cfs_init);
-@@ -2105,5 +2126,6 @@ module_init(gadget_cfs_init);
+@@ -2105,5 +2125,6 @@ module_init(gadget_cfs_init);
  static void __exit gadget_cfs_exit(void)
  {
  	configfs_unregister_subsystem(&gadget_subsys);

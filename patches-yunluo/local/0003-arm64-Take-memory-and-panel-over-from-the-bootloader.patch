@@ -19,21 +19,25 @@ compatible of the panel, the voltage of its bias and the firmware of the
 touchscreen from it. An unknown name leaves the tree as it is, then the
 panel driver compares the vendor before it touches the panel.
 
+The bootloader also decides which A/B slot starts. It tells so only in
+the bootconfig behind its ramdisk. Take the slot from there and put it
+where Android looks for it, so that one boot image fits both slots.
+
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
 the tree of a tablet with 4 GB and panel 0x36, and with the same tree
-changed to 6 GB, to moved areas and to the other panels.
+changed to 6 GB, to moved areas, to the other panels and to both slots.
 ---
- arch/arm64/Kconfig                    |   9 +
+ arch/arm64/Kconfig                    |  10 +
  arch/arm64/include/asm/setup.h        |   4 +-
- arch/arm64/kernel/embedded_dtb.c      | 274 +++++++++++++++++++++++++-
+ arch/arm64/kernel/embedded_dtb.c      | 387 +++++++++++++++++++++++++-
  arch/arm64/kernel/embedded_dtb_data.S |   2 +-
- 4 files changed, 283 insertions(+), 6 deletions(-)
+ 4 files changed, 389 insertions(+), 14 deletions(-)
 
 diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
-index 88157b9af..0609525ae 100644
+index 88157b9af..757757f76 100644
 --- a/arch/arm64/Kconfig
 +++ b/arch/arm64/Kconfig
-@@ -2630,6 +2630,15 @@ config ARM64_EMBEDDED_DTB_SERIAL
+@@ -2630,6 +2630,16 @@ config ARM64_EMBEDDED_DTB_SERIAL
  	  tree of the bootloader into the embedded one. Android's init reads
  	  it there. The kernel does not log the number.
  
@@ -44,7 +48,8 @@ index 88157b9af..0609525ae 100644
 +	  The Xiaomi Redmi Pad comes with 4 or 6 GB of memory and with one of
 +	  three panels. Only the bootloader knows which ones. Take the size of
 +	  the memory and the areas it has reserved from its tree, and choose
-+	  the panel it names in its command line.
++	  the panel it names in its command line. Take the A/B slot it has
++	  started from the bootconfig behind its ramdisk.
 +
  config EFI_STUB
  	bool
@@ -65,10 +70,19 @@ index 5bdffd3ac..ef0da189b 100644
  #ifndef __ASSEMBLER__
  
 diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
-index 5f9ad61df..510a3f773 100644
+index 5f9ad61df..664e48765 100644
 --- a/arch/arm64/kernel/embedded_dtb.c
 +++ b/arch/arm64/kernel/embedded_dtb.c
-@@ -16,6 +16,7 @@
+@@ -9,13 +9,16 @@
+  */
+ #define pr_fmt(fmt) "embedded-dtb: " fmt
+ 
++#include <linux/bootconfig.h>
+ #include <linux/ctype.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/libfdt.h>
++#include <linux/minmax.h>
  #include <linux/printk.h>
  #include <linux/sizes.h>
  #include <linux/string.h>
@@ -76,7 +90,7 @@ index 5f9ad61df..510a3f773 100644
  
  #include <asm/early_ioremap.h>
  #include <asm/sections.h>
-@@ -24,6 +25,9 @@
+@@ -24,6 +27,9 @@
  /* The root node's own properties sit at the start of the structure block. */
  #define SCAN_SIZE	SZ_4K
  
@@ -86,7 +100,20 @@ index 5f9ad61df..510a3f773 100644
  static bool __init boot_fdt_matches(phys_addr_t fdt_phys)
  {
  	static const char want[] __initconst = CONFIG_ARM64_EMBEDDED_DTB_MATCH;
-@@ -83,9 +87,6 @@ static inline void arm_mtk_wdt(void) { }
+@@ -80,12 +86,19 @@ static void __init arm_mtk_wdt(void)
+ static inline void arm_mtk_wdt(void) { }
+ #endif
+ 
++#if defined(CONFIG_ARM64_EMBEDDED_DTB_SERIAL) || defined(CONFIG_ARM64_EMBEDDED_DTB_BOARD)
++static int __init subnode(void *fdt, int parent, const char *name)
++{
++	int node = fdt_subnode_offset(fdt, parent, name);
++
++	return node == -FDT_ERR_NOTFOUND ? fdt_add_subnode(fdt, parent, name) :
++					   node;
++}
++#endif
++
  #ifdef CONFIG_ARM64_EMBEDDED_DTB_SERIAL
  #define SERIAL_MAX	32
  
@@ -96,7 +123,22 @@ index 5f9ad61df..510a3f773 100644
  static bool __init read_serial(phys_addr_t fdt_phys, char *serial)
  {
  	const void *fdt;
-@@ -167,6 +168,272 @@ static void __init copy_serial(phys_addr_t fdt_phys)
+@@ -124,14 +137,6 @@ static bool __init read_serial(phys_addr_t fdt_phys, char *serial)
+ 	return len > 0;
+ }
+ 
+-static int __init subnode(void *fdt, int parent, const char *name)
+-{
+-	int node = fdt_subnode_offset(fdt, parent, name);
+-
+-	return node == -FDT_ERR_NOTFOUND ? fdt_add_subnode(fdt, parent, name) :
+-					   node;
+-}
+-
+ static void __init copy_serial(phys_addr_t fdt_phys)
+ {
+ 	char serial[SERIAL_MAX];
+@@ -167,6 +172,365 @@ static void __init copy_serial(phys_addr_t fdt_phys)
  static inline void copy_serial(phys_addr_t fdt_phys) { }
  #endif
  
@@ -330,6 +372,95 @@ index 5f9ad61df..510a3f773 100644
 +	return ret;
 +}
 +
++static u64 __init read_address(const void *fdt, int node, const char *name)
++{
++	const void *val;
++	int len;
++
++	val = fdt_getprop(fdt, node, name, &len);
++	if (val && len == 4)
++		return get_unaligned_be32(val);
++	if (val && len == 8)
++		return get_unaligned_be64(val);
++	return 0;
++}
++
++/*
++ * The bootloader appends its bootconfig to the ramdisk, which this kernel does
++ * not use: data, size, checksum, magic. The slot it has started is only there.
++ */
++static bool __init read_slot(const void *boot, char *slot)
++{
++	static const char key[] __initconst = "androidboot.slot_suffix";
++	int node = fdt_path_offset(boot, "/chosen");
++	u64 start, end, size;
++	const char *data, *p;
++	bool found = false;
++	u32 len;
++	int i;
++
++	if (node < 0)
++		return false;
++	start = read_address(boot, node, "linux,initrd-start");
++	end = read_address(boot, node, "linux,initrd-end");
++	if (!start || end <= start + BOOTCONFIG_FOOTER_SIZE)
++		return false;
++
++	size = min(end - start, (u64)SZ_64K);
++	data = early_memremap(end - size, size);
++	if (!data)
++		return false;
++
++	/* The end may be aligned to 4 bytes, as in get_boot_config_from_initrd() */
++	p = data + size - BOOTCONFIG_MAGIC_LEN;
++	for (i = 0; memcmp(p, BOOTCONFIG_MAGIC, BOOTCONFIG_MAGIC_LEN); i++, p--)
++		if (i == 3 || p - 8 <= data)
++			goto out;
++	p -= 8;
++	len = get_unaligned_le32(p);
++	if (len > p - data ||
++	    xbc_calc_checksum(p - len, len) != get_unaligned_le32(p + 4))
++		goto out;
++
++	p = strnstr(p - len, key, len);
++	if (!p)
++		goto out;
++	/* The footer behind the data ends this loop at the latest. */
++	for (p += sizeof(key) - 1; *p == ' ' || *p == '=' || *p == '"'; p++)
++		;
++	if (p[0] == '_' && (p[1] == 'a' || p[1] == 'b')) {
++		slot[0] = '_';
++		slot[1] = p[1];
++		slot[2] = '\0';
++		found = true;
++	}
++out:
++	early_memunmap((void *)data, size);
++	return found;
++}
++
++static int __init copy_slot(void *fdt, const void *boot)
++{
++	char slot[3];
++	int node, ret;
++
++	if (!read_slot(boot, slot))
++		return -FDT_ERR_NOTFOUND;
++
++	/* Android's init reads the properties of this node. */
++	node = subnode(fdt, 0, "firmware");
++	if (node >= 0)
++		node = subnode(fdt, node, "android");
++	if (node < 0)
++		return node;
++	ret = fdt_setprop_string(fdt, node, "compatible", "android,firmware");
++	if (!ret)
++		ret = fdt_setprop_string(fdt, node, "slot_suffix", slot);
++	if (!ret)
++		pr_info("slot %s\n", slot);
++	return ret;
++}
++
 +static void __init copy_board(phys_addr_t fdt_phys)
 +{
 +	void *fdt = embedded_dtb;
@@ -359,6 +490,10 @@ index 5f9ad61df..510a3f773 100644
 +	ret = choose_panel(fdt, boot);
 +	if (ret)
 +		pr_err("panel not taken over: %s\n", fdt_strerror(ret));
++
++	ret = copy_slot(fdt, boot);
++	if (ret)
++		pr_err("slot not taken over: %s\n", fdt_strerror(ret));
 +out:
 +	early_memunmap((void *)boot, size);
 +}
@@ -369,7 +504,7 @@ index 5f9ad61df..510a3f773 100644
  void __init select_embedded_dtb(void)
  {
  	if (!boot_fdt_matches(__fdt_pointer))
-@@ -176,5 +443,6 @@ void __init select_embedded_dtb(void)
+@@ -176,5 +540,6 @@ void __init select_embedded_dtb(void)
  		&__fdt_pointer, (size_t)(embedded_dtb_end - embedded_dtb));
  	arm_mtk_wdt();
  	copy_serial(__fdt_pointer);

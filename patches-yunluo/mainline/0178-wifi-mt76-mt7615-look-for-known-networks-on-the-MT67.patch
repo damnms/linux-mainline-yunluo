@@ -37,10 +37,10 @@ index c549475b7..06464a1b0 100644
  		      bool connected);
  int mt6789_mcu_set_roc(struct mt7615_dev *dev, struct mt7615_vif *mvif,
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-index a0cdbe83c..b2db0c1f1 100644
+index 8d108d604..b4d752fe9 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-@@ -787,6 +787,37 @@ static void mt6789_cancel_hw_scan(struct ieee80211_hw *hw,
+@@ -788,6 +788,37 @@ static void mt6789_cancel_hw_scan(struct ieee80211_hw *hw,
  	mt76_connac_mcu_cancel_hw_scan(hw->priv, vif);
  }
  
@@ -78,7 +78,7 @@ index a0cdbe83c..b2db0c1f1 100644
  /* mac80211 gets an answer even when the firmware does not send one */
  void mt6789_mac_work(struct work_struct *work)
  {
-@@ -1374,7 +1405,9 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
+@@ -1375,7 +1406,9 @@ int mt6789_init_wiphy(struct mt76_dev *mdev)
  	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
  	wiphy->iface_combinations = NULL;
  	wiphy->n_iface_combinations = 0;
@@ -89,7 +89,7 @@ index a0cdbe83c..b2db0c1f1 100644
  	wiphy->sar_capa = NULL;
  #ifdef CONFIG_PM
  	wiphy->wowlan = &mt6789_wowlan_support;
-@@ -1473,4 +1506,6 @@ const struct ieee80211_ops mt6789_ops = {
+@@ -1478,4 +1511,6 @@ const struct ieee80211_ops mt6789_ops = {
  	.set_rts_threshold = mt6789_set_rts_threshold,
  	.hw_scan = mt6789_hw_scan,
  	.cancel_hw_scan = mt6789_cancel_hw_scan,

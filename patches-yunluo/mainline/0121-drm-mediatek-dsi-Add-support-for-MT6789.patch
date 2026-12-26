@@ -34,11 +34,11 @@ support", new text by Claude Code (Anthropic)]
   only if it is on.
 Claude Code (Anthropic) wrote these changes.]
 ---
- drivers/gpu/drm/mediatek/mtk_dsi.c | 364 ++++++++++++++++++++++++++---
- 1 file changed, 329 insertions(+), 35 deletions(-)
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 368 ++++++++++++++++++++++++++---
+ 1 file changed, 333 insertions(+), 35 deletions(-)
 
 diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
-index 758fcf5ea..05941d18b 100644
+index 758fcf5ea..11921f551 100644
 --- a/drivers/gpu/drm/mediatek/mtk_dsi.c
 +++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
 @@ -34,6 +34,7 @@
@@ -462,7 +462,7 @@ index 758fcf5ea..05941d18b 100644
  	/* set the lane number as 0 to pull down mipi */
  	writel(0, dsi->regs + DSI_TXRX_CTRL);
  
-@@ -982,6 +1173,45 @@ unsigned int mtk_dsi_encoder_index(struct device *dev)
+@@ -982,6 +1173,49 @@ unsigned int mtk_dsi_encoder_index(struct device *dev)
  	return encoder_index;
  }
  
@@ -474,13 +474,14 @@ index 758fcf5ea..05941d18b 100644
 +	if (!dsi->driver_data->mt6789_dphy_timing)
 +		return;
 +
-+	if (clk_prepare_enable(dsi->engine_clk) < 0)
++	if (pm_runtime_resume_and_get(dsi->host.dev) < 0)
 +		return;
 +
-+	if (clk_prepare_enable(dsi->digital_clk) < 0) {
-+		clk_disable_unprepare(dsi->engine_clk);
-+		return;
-+	}
++	if (clk_prepare_enable(dsi->engine_clk) < 0)
++		goto err_pm;
++
++	if (clk_prepare_enable(dsi->digital_clk) < 0)
++		goto err_engine_clk;
 +
 +	if (dsi->driver_data->has_shadow_ctl)
 +		writel(BYPASS_SHADOW | READ_WORKING,
@@ -502,13 +503,16 @@ index 758fcf5ea..05941d18b 100644
 +	}
 +
 +	clk_disable_unprepare(dsi->digital_clk);
++err_engine_clk:
 +	clk_disable_unprepare(dsi->engine_clk);
++err_pm:
++	pm_runtime_put(dsi->host.dev);
 +}
 +
  static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
  {
  	int ret;
-@@ -992,6 +1222,8 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
+@@ -992,6 +1226,8 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
  	if (ret)
  		return ret;
  
@@ -517,7 +521,7 @@ index 758fcf5ea..05941d18b 100644
  	return device_reset_optional(dev);
  }
  
-@@ -1019,16 +1251,19 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+@@ -1019,16 +1255,19 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
  	dsi->lanes = device->lanes;
  	dsi->format = device->format;
  	dsi->mode_flags = device->mode_flags;
@@ -540,7 +544,7 @@ index 758fcf5ea..05941d18b 100644
  	}
  
  	drm_bridge_add(&dsi->bridge);
-@@ -1037,10 +1272,14 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+@@ -1037,10 +1276,14 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
  	if (ret) {
  		drm_err(drm, "failed to add dsi_host component: %d\n", ret);
  		drm_bridge_remove(&dsi->bridge);
@@ -556,7 +560,7 @@ index 758fcf5ea..05941d18b 100644
  }
  
  static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
-@@ -1050,6 +1289,7 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
+@@ -1050,6 +1293,7 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
  
  	component_del(host->dev, &mtk_dsi_component_ops);
  	drm_bridge_remove(&dsi->bridge);
@@ -564,7 +568,7 @@ index 758fcf5ea..05941d18b 100644
  	return 0;
  }
  
-@@ -1137,9 +1377,50 @@ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
+@@ -1137,9 +1381,50 @@ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
  {
  	mtk_dsi_wait_for_idle(dsi);
  	mtk_dsi_irq_data_clear(dsi, flag);
@@ -615,7 +619,7 @@ index 758fcf5ea..05941d18b 100644
  	if (!mtk_dsi_wait_for_irq_done(dsi, flag, 2000))
  		return -ETIME;
  	else
-@@ -1324,6 +1605,18 @@ static const struct mtk_dsi_driver_data mt8183_dsi_driver_data = {
+@@ -1324,6 +1609,18 @@ static const struct mtk_dsi_driver_data mt8183_dsi_driver_data = {
  	.has_size_ctl = true,
  };
  
@@ -634,7 +638,7 @@ index 758fcf5ea..05941d18b 100644
  static const struct mtk_dsi_driver_data mt8186_dsi_driver_data = {
  	.reg_cmdq_off = 0xd00,
  	.reg_vm_cmd_off = 0x200,
-@@ -1344,6 +1637,7 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
+@@ -1344,6 +1641,7 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
  
  static const struct of_device_id mtk_dsi_of_match[] = {
  	{ .compatible = "mediatek,mt2701-dsi", .data = &mt2701_dsi_driver_data },

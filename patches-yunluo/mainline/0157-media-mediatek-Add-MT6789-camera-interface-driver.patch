@@ -30,11 +30,11 @@ tested in QEMU with a stand-in for the hardware only.
  drivers/media/platform/mediatek/Makefile      |   1 +
  drivers/media/platform/mediatek/camif/Kconfig |  17 +
  .../media/platform/mediatek/camif/Makefile    |   3 +
- .../mediatek/camif/mt6789-camif-main.c        | 408 +++++++++
- .../platform/mediatek/camif/mt6789-camif.h    | 150 ++++
- .../platform/mediatek/camif/mt6789-camsv.c    | 782 ++++++++++++++++++
+ .../mediatek/camif/mt6789-camif-main.c        | 414 ++++++++++
+ .../platform/mediatek/camif/mt6789-camif.h    | 152 ++++
+ .../platform/mediatek/camif/mt6789-camsv.c    | 761 ++++++++++++++++++
  .../platform/mediatek/camif/mt6789-seninf.c   | 512 ++++++++++++
- 8 files changed, 1874 insertions(+)
+ 8 files changed, 1861 insertions(+)
  create mode 100644 drivers/media/platform/mediatek/camif/Kconfig
  create mode 100644 drivers/media/platform/mediatek/camif/Makefile
  create mode 100644 drivers/media/platform/mediatek/camif/mt6789-camif-main.c
@@ -98,10 +98,10 @@ index 000000000..a2146a4ca
 +obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_CAMIF) += mt6789-camif.o
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif-main.c b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
 new file mode 100644
-index 000000000..6f4c33c11
+index 000000000..06753fd10
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,414 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 (ISP 6s) camera interface: probe, media graph, debugfs.
@@ -229,7 +229,11 @@ index 000000000..6f4c33c11
 +	si->sensor_pad = pad;
 +	dev_info(camif->dev, "%s on %s\n", sensor->name, si->sd.name);
 +
-+	return v4l2_device_register_subdev_nodes(&camif->v4l2_dev);
++	ret = v4l2_device_register_subdev_nodes(&camif->v4l2_dev);
++	if (ret)
++		si->sensor = NULL;	/* there is no unbind after an error */
++
++	return ret;
 +}
 +
 +static void camif_unbind(struct v4l2_async_notifier *notifier,
@@ -489,6 +493,8 @@ index 000000000..6f4c33c11
 +		camif_seninf_unregister(&camif->si[i]);
 +	v4l2_device_unregister(&camif->v4l2_dev);
 +	media_device_cleanup(&camif->mdev);
++	/* A stream until now ends with an asynchronous put */
++	pm_runtime_suspend(camif->dev);
 +}
 +
 +static const struct of_device_id camif_of_match[] = {
@@ -512,10 +518,10 @@ index 000000000..6f4c33c11
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif.h b/drivers/media/platform/mediatek/camif/mt6789-camif.h
 new file mode 100644
-index 000000000..6c8d19f35
+index 000000000..0a71342bc
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-camif.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,152 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * MediaTek MT6789 (ISP 6s) camera interface: SENINF CSI-2 receiver and
@@ -527,6 +533,7 @@ index 000000000..6c8d19f35
 +#include <linux/bitfield.h>
 +#include <linux/clk.h>
 +#include <linux/device.h>
++#include <linux/interrupt.h>
 +#include <linux/io.h>
 +#include <linux/list.h>
 +#include <linux/mutex.h>
@@ -608,6 +615,7 @@ index 000000000..6c8d19f35
 +	/* Statistics, shown in debugfs */
 +	u32 n_irq, n_sof, n_done, n_lost, n_reused, n_err;
 +	u32 last_err;
++	bool frame_err;		/* in the active frame */
 +	unsigned long storm_start;
 +	u32 storm_count;
 +};
@@ -668,10 +676,10 @@ index 000000000..6c8d19f35
 +#endif
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-camsv.c b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
 new file mode 100644
-index 000000000..082090cc4
+index 000000000..388fc2c91
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
-@@ -0,0 +1,782 @@
+@@ -0,0 +1,761 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 CAMSV: writes the raw stream of one CAM mux to memory.
@@ -712,8 +720,7 @@ index 000000000..082090cc4
 +#define  SV_INT_OVERRUN		BIT(17)
 +#define  SV_INT_ERR		(SV_INT_TG_ERR | SV_INT_TG_GBERR | \
 +				 SV_INT_DMA_ERR | SV_INT_OVERRUN)
-+#define  SV_INT_ALL		(SV_INT_VS | SV_INT_SOF | SV_INT_HW_DONE | \
-+				 SV_INT_SW_DONE | SV_INT_ERR)
++#define  SV_INT_ALL		(SV_INT_SOF | SV_INT_SW_DONE | SV_INT_ERR)
 +#define SV_SW_CTL		0x020
 +#define SV_IMGO_FBC		0x02c
 +#define  SV_RCNT_INC		BIT(0)
@@ -916,13 +923,15 @@ index 000000000..082090cc4
 +		buf->vb.vb2_buf.timestamp = ktime_get_ns();
 +		buf->vb.sequence = sv->sequence;
 +		buf->vb.field = V4L2_FIELD_NONE;
-+		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
++		vb2_buffer_done(&buf->vb.vb2_buf, sv->frame_err ?
++				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 +	}
 +
 +	if (sv->skip_frame)
 +		sv->skip_frame = false;
 +	else
 +		sv->sequence++;
++	sv->frame_err = false;
 +}
 +
 +/* Frame N is on the wire, its address is latched. Prepare frame N + 1. */
@@ -978,6 +987,7 @@ index 000000000..082090cc4
 +	sv->n_irq++;
 +	if (sv_storm(sv)) {
 +		writel(0, sv->base + SV_INT_EN);
++		vb2_queue_error(&sv->queue);
 +		dev_err_ratelimited(sv->camif->dev,
 +				    "%s: interrupt storm (0x%08x), masked\n",
 +				    sv->vdev.name, st);
@@ -985,6 +995,7 @@ index 000000000..082090cc4
 +	if (st & SV_INT_ERR) {
 +		sv->n_err++;
 +		sv->last_err = st;
++		sv->frame_err = true;
 +		dev_warn_ratelimited(sv->camif->dev,
 +				     "%s: error 0x%08x, frame size 0x%08x\n",
 +				     sv->vdev.name, st,
@@ -1143,6 +1154,7 @@ index 000000000..082090cc4
 +	sv->n_reused = 0;
 +	sv->n_err = 0;
 +	sv->last_err = 0;
++	sv->frame_err = false;
 +	ret = sv_hw_start(sv);
 +	if (ret)
 +		goto err_pipeline;
@@ -1295,26 +1307,6 @@ index 000000000..082090cc4
 +	return 0;
 +}
 +
-+static int sv_enum_input(struct file *file, void *fh, struct v4l2_input *in)
-+{
-+	if (in->index)
-+		return -EINVAL;
-+	in->type = V4L2_INPUT_TYPE_CAMERA;
-+	strscpy(in->name, "SENINF", sizeof(in->name));
-+	return 0;
-+}
-+
-+static int sv_g_input(struct file *file, void *fh, unsigned int *i)
-+{
-+	*i = 0;
-+	return 0;
-+}
-+
-+static int sv_s_input(struct file *file, void *fh, unsigned int i)
-+{
-+	return i ? -EINVAL : 0;
-+}
-+
 +static const struct v4l2_ioctl_ops sv_ioctl_ops = {
 +	.vidioc_querycap = sv_querycap,
 +	.vidioc_enum_fmt_vid_cap = sv_enum_fmt,
@@ -1322,9 +1314,6 @@ index 000000000..082090cc4
 +	.vidioc_g_fmt_vid_cap = sv_g_fmt,
 +	.vidioc_s_fmt_vid_cap = sv_s_fmt,
 +	.vidioc_try_fmt_vid_cap = sv_try_fmt,
-+	.vidioc_enum_input = sv_enum_input,
-+	.vidioc_g_input = sv_g_input,
-+	.vidioc_s_input = sv_s_input,
 +	.vidioc_reqbufs = vb2_ioctl_reqbufs,
 +	.vidioc_create_bufs = vb2_ioctl_create_bufs,
 +	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
@@ -1334,8 +1323,6 @@ index 000000000..082090cc4
 +	.vidioc_expbuf = vb2_ioctl_expbuf,
 +	.vidioc_streamon = vb2_ioctl_streamon,
 +	.vidioc_streamoff = vb2_ioctl_streamoff,
-+	.vidioc_subscribe_event = v4l2_ctrl_subscribe_event,
-+	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
 +};
 +
 +static const struct v4l2_file_operations sv_fops = {

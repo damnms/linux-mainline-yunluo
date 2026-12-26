@@ -61,10 +61,10 @@ index 06464a1b0..59e28616f 100644
  		       struct ieee80211_sta *sta,
  		       struct ieee80211_key_conf *key, u8 wlan_idx, bool add);
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-index b2db0c1f1..a6f7aa61a 100644
+index b4d752fe9..a8820ef06 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_main.c
-@@ -293,6 +293,10 @@ static int mt6789_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -294,6 +294,10 @@ static int mt6789_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  	if (!dev->tx_allowed)
  		return -EPERM;
  
@@ -75,7 +75,7 @@ index b2db0c1f1..a6f7aa61a 100644
  	idx = mt6789_wcid_alloc(dev);
  	if (idx < 0)
  		return idx;
-@@ -308,6 +312,8 @@ static int mt6789_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -309,6 +313,8 @@ static int mt6789_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  		ret = mt6789_mcu_set_ap_power_limit(dev, vif);
  	if (ret)
  		dev->mt76.wcid_mask[0] &= ~BIT(idx);
@@ -84,7 +84,7 @@ index b2db0c1f1..a6f7aa61a 100644
  
  	return ret;
  }
-@@ -331,10 +337,12 @@ static void mt6789_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -332,10 +338,12 @@ static void mt6789_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  			      struct ieee80211_sta *sta)
  {
  	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
@@ -99,7 +99,7 @@ index b2db0c1f1..a6f7aa61a 100644
  	mt6789_roc_abort(dev, (struct mt7615_vif *)vif->drv_priv);
  
  	spin_lock_bh(&mdev->sta_poll_lock);
-@@ -536,7 +544,7 @@ static struct mt76_wcid *mt6789_wcid_by_sta_idx(struct mt7615_dev *dev,
+@@ -537,7 +545,7 @@ static struct mt76_wcid *mt6789_wcid_by_sta_idx(struct mt7615_dev *dev,
  			continue;
  
  		msta = container_of(wcid, struct mt7615_sta, wcid);

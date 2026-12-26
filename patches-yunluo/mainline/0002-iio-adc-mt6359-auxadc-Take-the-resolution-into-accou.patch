@@ -8,7 +8,7 @@ The scale is the reference voltage times the divider ratio. Raw value times
 scale has to give millivolts, but the result is too high by the factor
 2^15 or 2^12, depending on the channel. Divide the scale by the resolution.
 
-No devicetree in the kernel uses a channel of these PMICs yet. User space
+No devicetree in v7.4 uses a channel of these PMICs. User space
 that divides the result by the resolution on its own has to stop that.
 
 Claude Code (Anthropic) wrote the code and this text. Only built.

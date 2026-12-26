@@ -30,7 +30,7 @@ simulated charger only.
  1 file changed, 298 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
-index f49858495..116369333 100644
+index 600e52dcc..4d26ef2d1 100644
 --- a/drivers/power/supply/bq25890_charger.c
 +++ b/drivers/power/supply/bq25890_charger.c
 @@ -37,6 +37,7 @@
@@ -440,7 +440,7 @@ index f49858495..116369333 100644
  	POWER_SUPPLY_PROP_VOLTAGE_NOW,
  	POWER_SUPPLY_PROP_CURRENT_NOW,
  	POWER_SUPPLY_PROP_TEMP,
-@@ -1470,7 +1754,7 @@ static int bq25890_sy6970_boost_on(struct bq25890_device *bq)
+@@ -1472,7 +1756,7 @@ static int bq25890_sy6970_boost_on(struct bq25890_device *bq)
  	ret = bq25890_get_chip_state(bq, &state);
  	if (ret)
  		return ret;
@@ -449,15 +449,15 @@ index f49858495..116369333 100644
  		return -EBUSY;
  
  	/* Without an input the ADC runs only on demand */
-@@ -2006,6 +2290,7 @@ static int bq25890_probe(struct i2c_client *client)
+@@ -2010,6 +2294,7 @@ static int bq25890_probe(struct i2c_client *client)
  	INIT_DELAYED_WORK(&bq->pump_express_work, bq25890_pump_express_work);
  	INIT_DELAYED_WORK(&bq->detect_work, bq25890_detect_work);
  	INIT_DELAYED_WORK(&bq->boost_work, bq25890_boost_work);
 +	INIT_DELAYED_WORK(&bq->hv_work, bq25890_hv_work);
  
- 	bq->rmap = devm_regmap_init_i2c(client, &bq25890_regmap_config);
- 	if (IS_ERR(bq->rmap))
-@@ -2100,11 +2385,13 @@ static void bq25890_remove(struct i2c_client *client)
+ 	/* Keeps the system awake while the boost mode feeds a device */
+ 	ret = devm_device_init_wakeup(dev);
+@@ -2109,11 +2394,13 @@ static void bq25890_remove(struct i2c_client *client)
  
  	/* Without a driver nobody watches the battery and the USB port */
  	if (bq->chip_version == SY6970) {
@@ -471,7 +471,7 @@ index f49858495..116369333 100644
  		cancel_delayed_work_sync(&bq->detect_work);
  		cancel_delayed_work_sync(&bq->boost_work);
  		bq25890_field_write(bq, F_CHG_CFG, 0);
-@@ -2131,6 +2418,9 @@ static void bq25890_shutdown(struct i2c_client *client)
+@@ -2140,6 +2427,9 @@ static void bq25890_shutdown(struct i2c_client *client)
  	 * power-up again.
  	 */
  	bq25890_set_otg_cfg(bq, 0);
@@ -481,11 +481,11 @@ index f49858495..116369333 100644
  }
  
  #ifdef CONFIG_PM_SLEEP
-@@ -2141,6 +2431,7 @@ static int bq25890_suspend(struct device *dev)
+@@ -2150,6 +2440,7 @@ static int bq25890_suspend(struct device *dev)
  
  	/* Nobody notices another source from here on, so back to 500 mA */
  	if (bq->chip_version == SY6970) {
 +		bq25890_hv_leave_sync(bq);
  		scoped_guard(mutex, &bq->lock) {
- 			/* Nobody would watch the output either */
+ 			/* Whoever does not look at wakeup sources comes here */
  			if (bq->boost)

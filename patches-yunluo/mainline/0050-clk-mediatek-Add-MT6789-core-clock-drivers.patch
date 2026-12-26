@@ -27,8 +27,8 @@ Claude Code (Anthropic) wrote these changes.]
  drivers/clk/mediatek/Makefile                |   2 +
  drivers/clk/mediatek/clk-mt6789-apmixedsys.c | 176 ++++
  drivers/clk/mediatek/clk-mt6789-infra_ao.c   | 255 ++++++
- drivers/clk/mediatek/clk-mt6789-topckgen.c   | 876 +++++++++++++++++++
- 5 files changed, 1320 insertions(+)
+ drivers/clk/mediatek/clk-mt6789-topckgen.c   | 884 +++++++++++++++++++
+ 5 files changed, 1328 insertions(+)
  create mode 100644 drivers/clk/mediatek/clk-mt6789-apmixedsys.c
  create mode 100644 drivers/clk/mediatek/clk-mt6789-infra_ao.c
  create mode 100644 drivers/clk/mediatek/clk-mt6789-topckgen.c
@@ -513,10 +513,10 @@ index 000000000..46b6cb0e3
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/clk/mediatek/clk-mt6789-topckgen.c b/drivers/clk/mediatek/clk-mt6789-topckgen.c
 new file mode 100644
-index 000000000..1b871b2f2
+index 000000000..8eeecbc96
 --- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6789-topckgen.c
-@@ -0,0 +1,876 @@
+@@ -0,0 +1,884 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +//
 +// Copyright (c) 2022 MediaTek Inc.
@@ -1243,6 +1243,7 @@ index 000000000..1b871b2f2
 +
 +struct mt6789_mfg_mux_nb {
 +	struct notifier_block nb;
++	struct clk_hw_onecell_data *clk_data;
 +	void __iomem *base;
 +	bool parked;
 +};
@@ -1338,20 +1339,24 @@ index 000000000..1b871b2f2
 +	}
 +	mfg_nb->base = base;
 +	mfg_nb->nb.notifier_call = mt6789_mfg_mux_notifier_cb;
-+	r = devm_clk_notifier_register(&pdev->dev,
-+				       top_clk_data->hws[CLK_TOP_MFGPLL]->clk,
-+				       &mfg_nb->nb);
++	mfg_nb->clk_data = top_clk_data;
++	/* Not devm: the notifier has to go before the clock */
++	r = clk_notifier_register(top_clk_data->hws[CLK_TOP_MFGPLL]->clk,
++				  &mfg_nb->nb);
 +	if (r)
 +		goto unregister_composites;
 +
 +	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, top_clk_data);
 +	if (r)
-+		goto unregister_composites;
++		goto unregister_notifier;
 +
-+	platform_set_drvdata(pdev, top_clk_data);
++	platform_set_drvdata(pdev, mfg_nb);
 +
 +	return 0;
 +
++unregister_notifier:
++	clk_notifier_unregister(top_clk_data->hws[CLK_TOP_MFGPLL]->clk,
++				&mfg_nb->nb);
 +unregister_composites:
 +	mtk_clk_unregister_composites(top_composites, ARRAY_SIZE(top_composites), top_clk_data);
 +unregister_muxes:
@@ -1365,10 +1370,13 @@ index 000000000..1b871b2f2
 +
 +static void clk_mt6789_topck_remove(struct platform_device *pdev)
 +{
-+	struct clk_hw_onecell_data *top_clk_data = platform_get_drvdata(pdev);
++	struct mt6789_mfg_mux_nb *mfg_nb = platform_get_drvdata(pdev);
++	struct clk_hw_onecell_data *top_clk_data = mfg_nb->clk_data;
 +	struct device_node *node = pdev->dev.of_node;
 +
 +	of_clk_del_provider(node);
++	clk_notifier_unregister(top_clk_data->hws[CLK_TOP_MFGPLL]->clk,
++				&mfg_nb->nb);
 +	mtk_clk_unregister_composites(top_composites, ARRAY_SIZE(top_composites), top_clk_data);
 +	mtk_clk_unregister_muxes(top_muxes, ARRAY_SIZE(top_muxes), top_clk_data);
 +	mtk_clk_unregister_factors(top_divs, ARRAY_SIZE(top_divs), top_clk_data);

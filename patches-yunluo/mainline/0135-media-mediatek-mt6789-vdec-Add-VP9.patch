@@ -21,9 +21,9 @@ tested in QEMU with a stand-in for the hardware only.
  .../platform/mediatek/vcodec/mt6789/Makefile  |    3 +-
  .../vcodec/mt6789/mtk-vdec-mt6789-drv.c       |   16 +
  .../vcodec/mt6789/mtk-vdec-mt6789-regs.h      |  101 ++
- .../vcodec/mt6789/mtk-vdec-mt6789-vp9.c       | 1222 +++++++++++++++++
+ .../vcodec/mt6789/mtk-vdec-mt6789-vp9.c       | 1223 +++++++++++++++++
  .../mediatek/vcodec/mt6789/mtk-vdec-mt6789.h  |    2 +
- 6 files changed, 1345 insertions(+), 2 deletions(-)
+ 6 files changed, 1346 insertions(+), 2 deletions(-)
  create mode 100644 drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c
 
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig b/drivers/media/platform/mediatek/vcodec/mt6789/Kconfig
@@ -54,10 +54,10 @@ index 4274337b3..997d9f2a2 100644
 +		     mtk-vdec-mt6789-vp9.o
  obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_VDEC) += mtk-vdec-mt6789.o
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
-index 97b215cf7..5ab620771 100644
+index 604c9853f..21f5653c4 100644
 --- a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
 +++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-drv.c
-@@ -1302,6 +1302,7 @@ static const struct mtk_vdec_codec mtk_vdec_h264_codec = {
+@@ -1305,6 +1305,7 @@ static const struct mtk_vdec_codec mtk_vdec_h264_codec = {
  static const struct mtk_vdec_codec *const mtk_vdec_codecs[] = {
  	&mtk_vdec_h264_codec,
  	&mtk_vdec_hevc_codec,
@@ -65,7 +65,7 @@ index 97b215cf7..5ab620771 100644
  };
  
  static int mtk_vdec_prepare_picture(struct mtk_vdec_ctx *ctx,
-@@ -1612,6 +1613,8 @@ static bool mtk_vdec_is_ten_bit(const struct v4l2_ctrl *ctrl,
+@@ -1624,6 +1625,8 @@ static bool mtk_vdec_is_ten_bit(const struct v4l2_ctrl *ctrl,
  	switch (ctrl->id) {
  	case V4L2_CID_STATELESS_HEVC_SPS:
  		return p.p_hevc_sps->bit_depth_luma_minus8;
@@ -74,7 +74,7 @@ index 97b215cf7..5ab620771 100644
  	default:
  		return false;
  	}
-@@ -1986,6 +1989,8 @@ static int mtk_vdec_try_ctrl(struct v4l2_ctrl *ctrl)
+@@ -2002,6 +2005,8 @@ static int mtk_vdec_try_ctrl(struct v4l2_ctrl *ctrl)
  		if (!ctrl->p_new.p_hevc_sps->pic_width_in_luma_samples)
  			return 0;
  		return mtk_vdec_hevc_check_sps(ctrl->p_new.p_hevc_sps);
@@ -83,7 +83,7 @@ index 97b215cf7..5ab620771 100644
  	default:
  		return 0;
  	}
-@@ -2086,6 +2091,17 @@ static const struct v4l2_ctrl_config mtk_vdec_ctrls[] = {
+@@ -2102,6 +2107,17 @@ static const struct v4l2_ctrl_config mtk_vdec_ctrls[] = {
  		.max = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10,
  		.menu_skip_mask = BIT(V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE),
  	},
@@ -270,10 +270,10 @@ index 29c01bb63..5472ecab9 100644
  #define MTK_VDEC_VLD_WRAP_SIZE			0x1e000
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c
 new file mode 100644
-index 000000000..fe681764c
+index 000000000..8fe763547
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789-vp9.c
-@@ -0,0 +1,1222 @@
+@@ -0,0 +1,1223 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 stateless video decoder driver, VP9 part.
@@ -803,8 +803,9 @@ index 000000000..fe681764c
 +	void __iomem *vp9vld = vdec_vp9vld(vdec);
 +	u32 start = mtk_vdec_iova32(job->bs_dma);
 +	u32 pos = start + offset;
-+	u32 end = start + min_t(u32, ALIGN(job->bs_used + MTK_VDEC_BS_RING_PAD, 64),
-+				PAGE_ALIGN(job->bs_size));
++	u32 end = mtk_vdec_end32((u64)start +
++				 min_t(u32, ALIGN(job->bs_used + MTK_VDEC_BS_RING_PAD, 64),
++				       PAGE_ALIGN(job->bs_size)));
 +	unsigned int i;
 +	u32 val;
 +	int ret;
@@ -1497,10 +1498,10 @@ index 000000000..fe681764c
 +	.dec_start = VP9VLD_DEC_START,
 +};
 diff --git a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
-index 22bab3398..1090bb842 100644
+index 3de361771..3170959cd 100644
 --- a/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
 +++ b/drivers/media/platform/mediatek/vcodec/mt6789/mtk-vdec-mt6789.h
-@@ -178,7 +178,9 @@ int mtk_vdec_dma_alloc(struct mtk_vdec_dev *vdec, struct mtk_vdec_dma_buf *buf,
+@@ -184,7 +184,9 @@ int mtk_vdec_dma_alloc(struct mtk_vdec_dev *vdec, struct mtk_vdec_dma_buf *buf,
  void mtk_vdec_dma_free(struct mtk_vdec_dev *vdec, struct mtk_vdec_dma_buf *buf);
  
  int mtk_vdec_hevc_check_sps(const struct v4l2_ctrl_hevc_sps *sps);

@@ -4,7 +4,7 @@
 anderen Modellen: 6 GB, verschobene Bereiche, andere Displays. Prueft den eingebetteten Baum, den der Kernel daraus macht, und dass er
 damit weiterstartet. Die umgebauten Werte sind angenommen, ein solches Tablet lag nie vor.
 Der Baum des Bootloaders enthaelt die Seriennummer: sie wird nie ausgegeben, alle Kopien werden geloescht."""
-import os, re, socket, subprocess, sys, tempfile, time
+import os, re, socket, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 T = os.path.abspath('../tmp'); os.makedirs(T, exist_ok=True)
@@ -12,6 +12,9 @@ BAU = sys.argv[1] if len(sys.argv) > 1 else 'out-android-alltag'
 FDT = os.environ.get('TABLET_FDT', '../tablet/fdt.dtb')
 GB = 1 << 30
 P36, PB, PC = (f'panel-l83-{x}-cphy-vdo.' for x in ('36-02-0a', '44-02-0b', '44-02-0c'))
+# Bootconfig hinter der Ramdisk des Bootloaders: daraus nimmt der Kernel den gestarteten Slot
+def konfig(text, summe=0, rest=b''): return text + struct.pack('<II', len(text), sum(text) + summe) + b'#BOOTCONFIG\n' + rest
+VOR = b'androidboot.hardware=mt6789\nandroidboot.boot_devices=soc/11270000.ufshci\n'; NACH = b'androidboot.verifiedbootstate=orange\n'
 #        RAM, Umbau {Bereich: neue Lage}, Panel im Startbefehl
 FAELLE = {
     'echt': (4, {}, P36),
@@ -20,6 +23,9 @@ FAELLE = {
     '44c': (4, {}, PC),
     'unbekannt': (4, {}, 'panel-anderer-hersteller.'),
 }
+# Ende der Ramdisk, Slot, der im Baum stehen muss
+SLOTS = {'echt': (konfig(VOR + b'androidboot.slot_suffix=_b\n' + NACH), '_b'), '6gb-44b': (konfig(VOR + b'androidboot.slot_suffix = "_a"\n' + NACH + b'\0' * 7, rest=b'\0' * 3), '_a'),
+    '44c': (konfig(VOR + b'androidboot.slot_suffix=_a\n', summe=1), None), 'unbekannt': (konfig(VOR + b'androidboot.slot_suffix=_c\n'), None)}
 def sh(*a): return subprocess.run(a, capture_output=True, text=True, check=True).stdout
 def zahl(z): return [int(x, 0) for x in z]
 def baum(dts):
@@ -39,8 +45,10 @@ def lauf(name):
         if gb != 4: dts = re.sub(r'(\n\tmemory \{.*?\breg = )<[^>]*>', rf'\1<0x0 0x40000000 {gb * GB >> 32:#x} {gb * GB & 0xffffffff:#x}>', dts, count=1, flags=re.S)
         assert P36 in dts; dts = dts.replace(P36, panel); soll = baum(dts)
         subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', S + '.dtb'], input=dts, text=True, check=True)
+        ende = zahl([re.search(r'linux,initrd-end = <([^>]*)>', dts)[1]])[0]; k = SLOTS[name][0]; open(S + '.rd', 'wb').write(b'\x5a' * 70000 + k)
         q = subprocess.Popen(['qemu-system-aarch64', '-machine', 'virt,gic-version=3', '-cpu', 'cortex-a76', '-smp', '8', '-m', f'{gb}G', '-display', 'none',
-            '-serial', 'none', '-monitor', f'unix:{S},server,nowait', '-no-reboot', '-nic', 'none', '-kernel', f'../bau/{BAU}/arch/arm64/boot/Image', '-dtb', S + '.dtb'], stderr=subprocess.PIPE)
+            '-serial', 'none', '-monitor', f'unix:{S},server,nowait', '-no-reboot', '-nic', 'none', '-kernel', f'../bau/{BAU}/arch/arm64/boot/Image', '-dtb', S + '.dtb',
+            '-device', f'loader,file={S}.rd,addr={ende - 70000 - len(k):#x},force-raw=on'], stderr=subprocess.PIPE)
         time.sleep(9); m = socket.socket(socket.AF_UNIX); m.connect(S); time.sleep(.3); m.recv(4096)
         m.sendall(f'pmemsave 0x40000000 0x8000000 "{S}.roh"\n'.encode()); time.sleep(4); m.close(); q.terminate(); q.communicate()
         d = open(S + '.roh', 'rb').read()
@@ -55,7 +63,7 @@ def lauf(name):
         log = sorted({x.decode() for x in re.findall(rb'(?:embedded-dtb: |Kernel panic - not|Unable to handle|Internal error|OF: reserved mem: (?:OVERLAP|Res)|Root IRQ handler: gic|GICv3: \d|Linux version )[\x20-\x7e]{0,150}', d)} )
         return soll, ist, [x for x in log if '%' not in x]
     finally:
-        for e in ('', '.dtb', '.roh'):
+        for e in ('', '.dtb', '.roh', '.rd'):
             if os.path.exists(S + e): os.unlink(S + e)
 gut = True
 def pruef(t, ok, wenn=''):
@@ -81,6 +89,7 @@ for n, (soll, ist, log) in erg.items():
     r = sorted((x[0], x[1]) for x in hat.values()); pruef(f'{n}: keine Ueberschneidung', all(x + g <= y for (x, g), (y, _) in zip(r, r[1:])), [(hex(x), hex(g)) for x, g in r])
     # In QEMU endet der Start immer an der gleichen Stelle: die Hardware des Tablets fehlt
     pruef(f'{n}: Kernel startet wie bisher', any('Undefined instruction' in x for x in log) and not any('Unable to handle' in x for x in log), log)
+    s = SLOTS[n][1]; x = re.findall(r'slot_suffix = "([^"]*)"', ist); pruef(f'{n}: Slot {s or "fehlt und wird gemeldet"}', x == ([s] if s else []) and any(('slot not taken over' in z) == (not s) for z in log if 'slot' in z), (x, log))
     if n == 'unbekannt': pruef('unbekannt: meldet es', any('panel not taken over' in x for x in log), log)
     if n in ('echt', '6gb-44b'): print('      ', '\n       '.join(x for x in log if 'embedded' in x))
 print('MODELLTEST', 'BESTANDEN' if gut else 'FEHLGESCHLAGEN'); sys.exit(not gut)
