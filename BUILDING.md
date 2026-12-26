@@ -2,11 +2,11 @@
 
 This describes the kernel alone, the rescue system and Android for the Xiaomi Redmi Pad (`yunluo`). **Flashing is at your own risk.** Read [Save first](#save-first) and [Way back](#way-back) before the first write. **You can lose all data and, with a wrong write, the tablet.** Write only to slot B, slot A is the way back.
 
-Only the maintainer has built this so far, on one PC and for one tablet. On 25 December 2026 the commands of [Kernel only](#kernel-only) and [Rescue system](#rescue-system) and 14 of the 19 QEMU tests ran from a copy of this repository, without access to the maintainer's other files except BusyBox and the files from the tablet. The other five tests need an Android build or files from the tablet. Android was only built in the maintainer's own folder.
+Only the maintainer has built this so far, on one PC and for one tablet. On 25 December 2026 the commands of [Kernel only](#kernel-only) and [Rescue system](#rescue-system) and 14 of the 23 QEMU tests ran from a copy of this repository, without access to the maintainer's other files except BusyBox and the files from the tablet. Of the other nine, five need an Android build or files from the tablet, and four are newer (`hotspot`, `kopfhoerer`, `reset`, `tippen`). Android was only built in the maintainer's own folder.
 
 ## What you need
 
-- A Redmi Pad with an unlocked bootloader, 4 GB of memory and the panel with vendor number `0x36`. Other panels get no picture from this kernel.
+- A Redmi Pad with an unlocked bootloader, with 4 or 6 GB of memory. The kernel takes the size of the memory and the panel from the bootloader. Only 4 GB and the panel of the vendor `0x36` were tested on a tablet.
 - Root on the running Android, to save the partitions and to read files.
 - A microSD card is optional. It stores the kernel log and can hold a second system.
 - Debian 13 or a similar system with `gcc-aarch64-linux-gnu`, `make`, `flex`, `bison`, `bc`, `libssl-dev`, `libelf-dev`, `python3`, `cpio`, `rsync`, `openssl`, `adb`, `fastboot`, NetworkManager for the USB network. For the tests: `qemu-system-arm`, `device-tree-compiler`, `python3-cryptography`, `curl`, `gpgv`.
@@ -25,11 +25,11 @@ Large trees lie next to the checkout by default. Every default can be changed:
 | `WIDEVINE`, `TEE` | `../yunluo-tee/geschlossen/…` | closed files from the own tablet |
 | `VULKAN` | `../yunluo-vulkan/ausgabe/vulkan.panfrost.so` | PanVK library |
 | `KERNEL` | `../yunluo-linux` | kernel repository, only for `serie.py schreiben` |
-| `LAND` | `CH` | WiFi country of the rescue system, and of Android with the open drivers. **Set your own country** |
+| `LAND` | `CH` | WiFi country of the rescue system. **Set your own country** |
 | `APK_SCHLUESSEL` | public test key of AOSP | key for the overlays in `vendor-module.sh`, path without `.pk8` and `.x509.pem` |
 | `JOBS` | 16 to 28 | parallel jobs |
 
-The [open drivers](#open-drivers-for-wifi-and-bluetooth) take the country that is fixed when building. With MediaTek's WiFi driver it follows the settings of Android.
+In Android, Android itself sets the WiFi country, see [open drivers](#open-drivers-for-wifi-and-bluetooth).
 
 ## Save first
 
@@ -56,7 +56,8 @@ None of these files is in this repository. Do not add them: they are closed sour
 
 | File | Kind | Where it goes | Where it comes from | Needed for |
 |---|---|---|---|---|
-| `novatek_nt36523_L83_fw01.bin` | closed source | `touch/firmware/` | `/vendor/firmware` | touchscreen |
+| `novatek_nt36523_L83_fw01.bin` | closed source | `touch/firmware/` | `/vendor/firmware` | touchscreen, panel `0x36` |
+| `novatek_nt36523_L83_fw02.bin` | closed source | `touch/firmware/` | `/vendor/firmware` | touchscreen, panels `0x44` |
 | `WIFI_RAM_CODE_soc2_2_1d_1.bin`, `soc2_2_ram_wifi_1d_1_hdr.bin`, `soc2_2_ram_mcu_1d_1_hdr.bin`, `soc2_2_ram_bt_1d_1_hdr.bin`, `WMT_SOC.cfg`, `txpowerctrl.cfg`, `wifi.cfg` | closed source | `wlan/firmware/` | `/vendor/firmware` | WiFi, Bluetooth, with both sets of drivers; the build scripts need them |
 | `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | **unique to each tablet** | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, only for a system on the microSD card. On the internal storage Android reads them from `nvdata` at every start |
 | Widevine and TEE | closed source | `../yunluo-tee/geschlossen/` | `android/geschlossen-holen.sh` with `QUELLE=` the unpacked `vendor` partition | only with `YUNLUO_WIDEVINE` and `YUNLUO_TEE` |
@@ -68,6 +69,7 @@ The files were tested with these versions (start of the sha256):
 | File | sha256 |
 |---|---|
 | `novatek_nt36523_L83_fw01.bin` | `def8335c681eebb6` |
+| `novatek_nt36523_L83_fw02.bin` | `fa2f35fb9811355d` |
 | `WIFI_RAM_CODE_soc2_2_1d_1.bin` | `4400d29682daee66` |
 | `soc2_2_ram_wifi_1d_1_hdr.bin` | `8b5e8b54782568f3` |
 | `soc2_2_ram_mcu_1d_1_hdr.bin` | `97c34ee277bb8bf4` |
@@ -87,7 +89,7 @@ cd linux
 git am $REPO/patches-yunluo/mainline/*.patch $REPO/patches-yunluo/local/*.patch
 ```
 
-The series `android/` is only needed for Android. The bootloader hands over the devicetree of the vendor kernel, so the first patch of `local/` builds the right one into the image.
+The series `android/` is only needed for Android. The bootloader hands over the devicetree of the vendor kernel, so the first patch of `local/` builds the right one into the image. The third takes the memory, the reserved areas and the panel over from the bootloader.
 
 Create a directory `ramdisk` next to `linux` with the initramfs. It needs an executable `init` that mounts `/dev` and feeds the watchdog, see [Start](#start-of-a-kernel-from-slot-b). Then:
 
@@ -133,7 +135,7 @@ git init -q quellen/advan-x1-mainline
 git -C quellen/advan-x1-mainline fetch --depth 1 https://github.com/sysretq0/advan-x1-mainline ba9ac113115d45cbced20d51c66b50f45e84de26
 ```
 
-Then build. Set your own country:
+Then build. Set your own country for the rescue system:
 
 ```
 git clone --branch v7.4 --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git bau/linux
@@ -160,6 +162,8 @@ The system offers a serial console and a network over USB. `werkzeuge/seriell.py
 
 ## Android
 
+Set `LINEAGE` to the source tree first, also if you built the rescue system with `boot-tools`: `export LINEAGE=$(realpath ..)/lineage`.
+
 1. Get LineageOS 24 and the projects for mainline devices, in the folder of `LINEAGE`:
 
    ```
@@ -182,7 +186,7 @@ The system offers a serial console and a network over USB. `werkzeuge/seriell.py
    PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android LLVM=1
    ```
 
-4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection) `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it) and, for Widevine, `hardware/interfaces`:
+4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it) and, for Widevine, `hardware/interfaces`:
 
    ```
    android/tablet/bauen-alles.sh
@@ -199,13 +203,13 @@ The system offers a serial console and a network over USB. `werkzeuge/seriell.py
 | `android-6-intern-mediatek` | MediaTek's radio drivers instead of the open ones |
 | `android-6-intern-permissiv` | SELinux only reports; if a rule keeps Android from starting |
 
-`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0082`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
+`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0087`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
 
 ### Open drivers for WiFi and Bluetooth
 
 The system contains the open drivers and MediaTek's. The devicetree in the boot image picks the set; system and vendor stay the same. The images of `bauen-alles.sh` use the open drivers, only `android-6-intern-mediatek` uses MediaTek's. In a single build with `bau/android-start.sh` the switch `funk-offen` picks the open ones, without it MediaTek's run. To change, flash the other `boot_b.img`.
 
-- **Country:** `LAND` at the last build of the rescue system before the Android build. It ends up in `/vendor/firmware/wifi.cfg`, Android cannot change it while running. The driver knows the power limits for AL, AT, BA, BE, BG, CH, CY, CZ, DE, DK, EE, ES, FI, FR, GR, HR, HU, IE, IS, IT, LT, LU, LV, MT, NL, NO, PL, PT, SE, SI and SK. **In all other countries it does not transmit**, WiFi then finds networks but does not connect.
+- **Country:** Android sets it: from the last known one or from the networks around, the one that most of them name. The driver has the channels and power limits of 232 countries from MediaTek's driver, and the rules of Linux (`regulatory.db`) apply on top. As long as the country is not known, and in the 56 countries that `regulatory.db` does not have, the rules for the whole world and the lowest limits of all countries apply.
 - **Files:** the same firmware, `WIFI` and `BT_Addr` as for MediaTek's driver.
 - **Hotspot:** with the open drivers it runs on `wlan1` beside the WiFi connection and takes its channel. If that channel needs radar detection (52 to 144), the hotspot uses another one of the chosen band and the radio shares its time between both. Wi-Fi Direct is off meanwhile. With MediaTek's drivers the WiFi connection ends while the hotspot runs, and there is no 5 GHz.
 - **Wi-Fi Direct:** works only with the open drivers.
@@ -224,7 +228,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 | Switch | Effect |
 |---|---|
 | `tee` | Android starts with KeyMint and Gatekeeper of the TEE. The gate in `treiber/isee-rpmb` refuses every write to the RPMB, so a PIN cannot be set |
-| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet; with the daily version only that the PIN opens the lock screen |
+| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet, with the development and the daily version |
 
 **Read this before you use `tee-schreiben`:**
 
@@ -237,7 +241,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 
 ### Daily version
 
-`android/tablet/bauen-alles.sh alltag` builds the variant `user` with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs, no root over adb. The results are `images/android-6-alltag`, `-cfi-melden` for the first start (it reports a wrong call instead of stopping) and `-mediatek`. It overwrites the images of the development version in the LineageOS tree. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file. This variant ran on the tablet for a quarter of an hour: its check (`android/tablet/pruefen.sh ohne-root`), a photo, a video, a sleep without a cable and tap to wake passed, and the kernel log has no CFI failure.
+`android/tablet/bauen-alles.sh alltag` builds the variant `user` with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs, no root over adb. The results are `images/android-6-alltag`, `-cfi-melden` for the first start (it reports a wrong call instead of stopping) and `-mediatek`. It overwrites the images of the development version in the LineageOS tree. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file. On the tablet its check (`android/tablet/pruefen.sh ohne-root`), a photo, a video, a sleep without a cable and tap to wake passed, and the kernel log has no CFI failure.
 
 ## Install on the internal storage
 
@@ -265,7 +269,7 @@ adb reboot sideload
 adb sideload mainline.zip
 ```
 
-Before the first write the ZIP checks that the panel is the supported one, that the firmware is that of the release, that the battery has 30 % and no update is waiting, and that slot B fits into `super`. It compares every partition after writing and selects slot B last. If it stops, the old system starts again.
+Before the first write the ZIP checks that the panel is one of the three known ones, that the firmware is that of the release, that the battery has 30 % and no update is waiting, and that slot B fits into `super`. It writes `system`, `system_ext`, `product` and `vendor` of slot B in `super`, `boot_b`, and the slot in `misc`. Where slot B has other versions of the bootloader, the firmware of the helper processors, `dtbo`, `vendor_boot` or `vbmeta*`, it copies those of slot A. The preloader is only compared. It compares every partition after writing and selects slot B last. If it stops, the old system starts again.
 
 Back to the old system, with the data: `fastboot set_active a`, `fastboot reboot`. Tested in both directions on one tablet with a PIN, files, a photo and a key in the TEE.
 
@@ -299,7 +303,7 @@ Back to the old system, with the data: `fastboot set_active a`, `fastboot reboot
 
 Android reads the calibration of the WiFi from `nvdata` by itself. A system on the microSD card needs it in `/data`, once after every `leeren`: `android/funkdaten.sh`.
 
-For an update build again and repeat steps 1, 3 and 4 with `super` alone. Only changed blocks are transferred.
+For an update build again and repeat steps 1, 3 and 4 with `super` alone. Only changed blocks are transferred. Data written with a kernel before `yunluo-7.4-v20` has another format and needs `leeren` once.
 
 A change of the kernel alone needs no Android build. Build the kernel and the drivers, put the modules into a copy of `vendor.img`, and build the boot image that belongs to it. The maintainer's tablet was updated this way:
 
@@ -309,11 +313,13 @@ bau/android-start.sh RAMDISK TARGET intern encoder schlaf-a schlaf-b schlaf-c sc
 BILD=FOLDER android/intern-schreiben.sh super
 ```
 
-`vendor-module.sh` replaces the kernel modules, `fstab.yunluo`, `yunluo-module.sh`, `yunluo-funk.sh`, the start file of the TEE and the overlay with the settings of Android's framework, and adds what the open radio drivers, hotspot and Wi-Fi Direct need in `vendor`. Everything else stays, also the country in `wifi.cfg`. It needs `java` and always `LINEAGE`. Without `APK_SCHLUESSEL` the overlays carry the public test key of AOSP: any app could replace them, so use that for tests only. The patches for `packages/modules/Wifi` belong to the system and need an Android build. If it reports that `wpa_supplicant.conf` is missing, `OLD_VENDOR.img` is too old: build the system again.
+Use the same switches as the boot image that runs now. Without `tee-schreiben` the data of an install with the ZIP cannot be opened.
+
+`vendor-module.sh` replaces the kernel modules, `fstab.yunluo`, `yunluo-module.sh`, `yunluo-funk.sh`, the start file of the TEE, `sensors.conf`, the sound profile in `ucm/` and the overlay with the settings of Android's framework, and adds the touch firmware and what the open radio drivers, hotspot and Wi-Fi Direct need in `vendor`. Everything else stays. It needs `java` and always `LINEAGE`. Without `APK_SCHLUESSEL` the overlays carry the public test key of AOSP: any app could replace them, so use that for tests only. The patches for `packages/modules/Wifi` belong to the system and need an Android build. If it reports that `wpa_supplicant.conf` is missing, `OLD_VENDOR.img` is too old: build the system again.
 
 `FOLDER` holds `system.img`, `system_ext.img`, `product.img` and the new file as `vendor.img`.
 
-On the maintainer's tablet the development version runs with an erased and encrypted `/data`. The first installation there copied `/data` from a microSD card, so these steps have not been tested in one go on a tablet with the original system.
+The first installation on the maintainer's tablet copied `/data` from a microSD card, so these steps have not been tested in one go on a tablet with the original system.
 
 **Do not start slot A afterwards if the boot image has no `tee`.** Its Android cannot open the data of slot B and asks for a factory reset; after that `leeren` is needed again. The bootloader also changes the slot by itself, see [below](#start-of-a-kernel-from-slot-b).
 
@@ -359,6 +365,7 @@ The internal storage (UFS) also holds the preloader and the calibration data. A 
 - `ufshcd_core.bringup_ro=1` refuses all commands that change data.
 - `ufshcd_core.write_lun=2` allows them for LUN 2 only, which holds the Android partitions. The LUNs with the preloader stay closed.
 - `android/vorstufe/intern` locks the partitions of the device. Only `misc`, `metadata`, `super`, `userdata` and `boot_b` stay writable.
+- The install ZIP runs in the recovery of LineageOS, without these locks.
 
 **The two parameters are off by default.** If you load the driver without the scripts, set one of them and check it in `/sys/module/ufshcd_core/parameters/` before any disk is added.
 

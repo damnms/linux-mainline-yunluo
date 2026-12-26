@@ -1,6 +1,6 @@
 # Hardware of the Redmi Pad and its state with mainline Linux
 
-State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
+State: 26 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
 
 | State | Meaning |
 |---|---|
@@ -25,9 +25,9 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Watchdog, restart mode | `watchdog@10007000` | works | |
 | PMIC wrapper, MT6366 | `pwrap@10026000` | works | regulators, keys, ADC, sound |
 | eFuse | `efuse@11c10000` | works | |
-| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0043` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0082` they return no value after the first deep sleep; Android also starts without them |
+| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0045` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0087` they return no value after the first deep sleep; Android also starts without them |
 | Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
-| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0037`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
+| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0039`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
 | Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | missing | |
 | GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan is built in, off and not tested |
 | GPU at 976 and 1003 MHz | `gpufreq` | missing | needs `vsram` to follow |
@@ -61,11 +61,12 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Panel `0x36`, DSI over C-PHY | `dsi@14013000/panel1@0` | works | 1200 × 2000, 90 and 60 Hz |
-| Other panels (`0x44`) | `panel2@0`, `panel3@0` | missing | tablets with them get no picture |
+| Panels `0x44`, two versions | `panel2@0`, `panel3@0` | untested | built in with the values of Xiaomi's kernel. The kernel picks the panel, its supply voltage and the touch firmware by the name the bootloader passes. The commands were compared in QEMU, no such tablet was here |
+| Memory size, 4 or 6 GB | `/memory` | partly | taken from the bootloader, with all areas it has reserved. 4 GB works, 6 GB ran only in QEMU |
 | Display path OVL0 to DITHER | `disp_ovl0@14005000` … | works | |
 | Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | missing | the blocks pass the picture through |
 | OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | not needed | the GPU does this work |
-| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0035`: 2048 steps, the slider reaches the last one |
+| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0037`: 2048 steps, the slider reaches the last one |
 
 ## Input and sensors
 
@@ -107,17 +108,17 @@ State: 25 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 
 ## Radio
 
-There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0162` to `0178`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0166` to `0182`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
 
 The column "State" holds for both sets unless the notes say something else.
 
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
-| WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; transmits only in 31 countries |
+| WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; Android sets the country, with the limits of 232 countries and never above those of `regulatory.db` |
 | Bluetooth | `btif@1100c000` | partly | finds devices; pairing and sound not tested |
 | Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. With the open driver it runs beside the WiFi connection, on the same channel or, if that one needs radar detection, on another; tested beside channel 100. With MediaTek's driver the WiFi connection ends while it runs |
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
-| Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts one answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
+| Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts of one test and in none of 25 later ones an answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
 | Miracast | – | missing | |
 
 ## USB and storage

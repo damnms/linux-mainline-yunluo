@@ -2,23 +2,24 @@
 
 Linux 7.4 and LineageOS 24 (Android 17) on the Xiaomi Redmi Pad, codename `yunluo`, with the MediaTek Helio G99 (MT8781 / MT6789) and a Mali-G57 MC2. The kernel is the official one plus the patches in this repository, not Xiaomi's 5.10 vendor kernel.
 
-This repository is for two groups:
+This repository is for three groups:
 
 - **Kernel developers:** `patches-yunluo/` holds MT6789 support, drivers, fixes and the devicetree as patches on top of v7.4. Start with [For kernel developers](#for-kernel-developers). Nothing has been sent to a mailing list yet. Take what you need.
-- **Owners of the tablet:** [BUILDING.md](BUILDING.md) describes how to build the kernel and Android, what to save first, and the way back. There are no finished images, and some files [have to come from your own tablet](#what-you-have-to-add-yourself).
+- **Owners of the tablet:** [BUILDING.md](BUILDING.md) describes how to build the kernel and Android, what to save first, and the way back. If you build it yourself, some files [have to come from your own tablet](#what-you-have-to-add-yourself).
+- **Testers:** the [releases](https://github.com/damnms/android_releases_yunluo/releases) have a test ZIP for tablets that run LineageOS 24, build 20261220-3, from slot A. It keeps the data and checks the tablet before it writes. Read the notes there first.
 
 **Help is welcome**, most of all with the open drivers for WiFi and Bluetooth, which work here and still have to get into Linux. [HELP-WANTED.md](HELP-WANTED.md) lists what still has to get into Linux and every closed part of the tablet, with what is known about it.
 
 ## Warning
 
-**Flashing is at your own risk.** You can lose your data and, with a wrong write to the internal storage, the tablet. This is an experiment on one single device, not a finished ROM.
+**Flashing is at your own risk.** You can lose your data and, with a wrong write to the internal storage, the tablet. This was tested on one single device and is not a finished ROM.
 
 - The bootloader has to be unlocked. That deletes all data.
-- The display works only with the panel of vendor number `0x36`. The tablet was built with other panels, too, and those stay as the bootloader set them. The devicetree describes the model with 4 GB of memory.
+- The tablet comes with 4 or 6 GB of memory and with one of three panels. The kernel supports all of them, but only 4 GB and the panel of the vendor `0x36` were tested on a tablet. If yours is another one, the screen may stay black: the way back works without a picture.
 - Make your own backup of the partitions named in [BUILDING.md](BUILDING.md#save-first) before the first write, and keep it on another computer. The calibration partitions exist only once, nobody can replace them.
 - Write only to slot B. Slot A keeps the original system, it is the way back.
 - Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) for LineageOS 24 keeps it, the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
-- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. On an empty `/data` they also delete the PIN entries of the system on slot A. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
+- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system on slot A. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
 ## What you have to add yourself
 
@@ -26,7 +27,7 @@ This repository is for two groups:
 
 | Part | Why it is not here | Where it comes from | Without it |
 |---|---|---|---|
-| Touch firmware, `novatek_nt36523_L83_fw01.bin` | **closed source**, belongs to Novatek and Xiaomi | your own tablet, `/vendor/firmware` | no touch |
+| Touch firmware, `novatek_nt36523_L83_fw01.bin` and `_fw02.bin` | **closed source**, belongs to Novatek and Xiaomi | your own tablet, `/vendor/firmware` | no touch |
 | Firmware of WiFi and Bluetooth, `WIFI_RAM_CODE_soc2_2_1d_1.bin` and `soc2_2_ram_*` | **closed source**, belongs to MediaTek | your own tablet, `/vendor/firmware` | no WiFi, no Bluetooth, and the build scripts stop |
 | Widevine | **closed source**, belongs to Google | your own tablet, `vendor` partition; optional | no protected video |
 | Programs of the TEE | **closed source**, belong to MICROTRUST and Xiaomi | your own tablet, `vendor` partition; optional | no key store in the TEE |
@@ -38,7 +39,7 @@ This repository is for two groups:
 - **Closed source:** there is no license that allows to pass these files on. They are the same on every tablet of this model.
 - **Unique to each tablet:** the files of another tablet do not fit. The calibration would give wrong radio power, the address would exist twice.
 
-Do not add any of them to this repository.
+Do not add any of them to this repository. The ZIP in the releases does contain the closed files, unchanged, because the system does not work without them. The license of this repository does not cover them, and no license of their owners is known. It contains nothing that is unique to a tablet: calibration and address are read from the tablet it runs on.
 
 [BUILDING.md](BUILDING.md#files-from-your-own-tablet) names every file, its place and its checksum. Display, GPU, storage, USB, sound, cameras, sensors and the video codecs need no firmware. [HELP-WANTED.md](HELP-WANTED.md#closed-parts) says what each closed part does.
 
@@ -58,11 +59,6 @@ The hardware can do this, the software here cannot:
 | Less transmit power near a body | the sensor at the antennas measures, but nothing uses it yet, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 | Memory clock scaling (DVFSRC) | the clock stays as the bootloader set it |
 
-And two limits that can hit you with another tablet or in another country:
-
-- **Other panels** than `0x36` are not driven by this kernel.
-- **WiFi with the open driver** transmits only in 31 European countries.
-
 More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Not tested yet
@@ -70,6 +66,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | What | What is known |
 |---|---|
 | Bluetooth: pairing and sound | finds devices with both drivers |
+| WiFi connection with a random address | each network sees another address, scanning works with it |
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Volume keys, cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
@@ -89,11 +86,11 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
-| Cameras | both, autofocus on the rear |
+| Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound |
 | Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service |
 | USB | adb, MTP; standby with USB |
 | Settings | "Erase all data", without a recovery: the first stage of the boot image does it |
-| Key store in the TEE | off by default. A PIN works, also after a restart; needs writes to the RPMB |
+| Key store in the TEE | off by default, on in the install ZIP. A PIN works, also after a restart; needs writes to the RPMB |
 | Daily version | hardened kernel, no debug access. Start, PIN, photo, video with sound and sleep passed, the long test ran on the development version only |
 
 ### Tests
@@ -115,32 +112,47 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 Some results under "Works" come from earlier versions; the [patch list](patches-yunluo/README.md) and the patches say which.
 
-**Two sets of radio drivers:** the system contains the open drivers (`mt7615e`, `btmtkuart`) and MediaTek's. The boot image picks one of them, the open ones are the default. The open ones transmit only in 31 European countries. See [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth).
+### Messages that stay in the kernel log
+
+Photo, video, playback, browser and settings bring no warning. The start brings these, all of them harmless:
+
+| Message | Cause |
+|---|---|
+| `Unprivileged eBPF is enabled` | Android switches it on |
+| irc and pptp conntrack helper, PFKEY, tracing in debugfs | Android needs these old interfaces |
+| `bcdVersion must be 0x0100` | adbd, with USB debugging only |
+| `loading out-of-tree module taints kernel` | driver of the TEE |
+| `IOMMU driver was not able to establish FW requested direct mapping` | the driver builds its page tables only when a device is attached; the kernel maps the picture of the bootloader right after that |
+| `broken local ext features page 2` | firmware of the Bluetooth chip |
+| `SYS_ID_AA64PFR1_EL1[11:8]: forced to 0` | the bootloader passes `arm64.nomte`, which switches off memory tagging |
+| `usb_phy_generic: dummy supplies not allowed` | the PHY has no supply of its own |
+
+**Two sets of radio drivers:** the system contains the open drivers (`mt7615e`, `btmtkuart`) and MediaTek's. The boot image picks one of them, the open ones are the default. Both follow the country that Android sets. See [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth).
 
 ## For kernel developers
 
-220 patches on v7.4 (`87b69755cfd3`): 196 in `mainline/`, 20 in `local/` with workarounds that stay out, 4 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+227 patches on v7.4 (`87b69755cfd3`): 200 in `mainline/`, 21 in `local/` with workarounds that stay out, 6 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
-| Fixes and small changes, useful without the MT6789 | `0001`–`0043` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
-| Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0044`–`0089` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
-| USB: PHY, host mode, sleep | `0090`–`0101` | host mode ran only with simulated chips |
-| Display and touch | `0102`–`0127` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0128`–`0133` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0134`–`0159` | one driver or property each |
-| Deep sleep of the SoC | `0160`, `0161` | needs the idle states `0181`–`0183` |
-| WiFi and Bluetooth | `0162`–`0178` | start of the radio `0162`–`0167`, Bluetooth `0168`, `0169`, WiFi `0170`–`0178`. Each works only with those before it |
-| Devicetree | `0179`–`0184` | needs all bindings before it |
-| Headphones at USB-C | `0185`–`0194` | not tested with an adapter; `0185` to `0188`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0195`, `0196` | one ID for an existing driver, and its node |
+| Fixes and small changes, useful without the MT6789 | `0001`–`0048` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
+| Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0049`–`0094` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
+| USB: PHY, host mode, sleep | `0095`–`0106` | host mode ran only with simulated chips |
+| Display and touch | `0107`–`0132` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0133`–`0138` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0139`–`0164` | one driver or property each |
+| Deep sleep of the SoC | `0165`, `0166` | needs the idle states `0186`–`0188` |
+| WiFi and Bluetooth | `0167`–`0183` | start of the radio `0167`–`0172`, Bluetooth `0173`, `0174`, WiFi `0175`–`0183`. Each works only with those before it |
+| Devicetree | `0184`–`0189` | needs all bindings before it |
+| Headphones at USB-C | `0190`–`0199` | not tested with an adapter; `0190` to `0193`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0200`, `0201` | one ID for an existing driver, and its node |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 135 and 19 are by damnms, written with Claude Code. Three in `android/` are by Google.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 139, 20 and one in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
-- **Checked on the PC:** each of the 220 states builds alone with `W=1`; `dt_binding_check` reports nothing.
+- **Checked on the PC:** each of the 227 states builds alone with `W=1`; `dt_binding_check` reports nothing.
 - **Open questions:** in the status line of each group in the patch list, and for the radio in [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth).
 
 ## Layout
@@ -174,4 +186,4 @@ Every file names its license or is listed in `REUSE.toml`: GPL-2.0-only for kern
 
 ## Contact
 
-Please open an issue in this repository. Name the memory size and the build, and attach the kernel log. With an unsupported panel it says `panel vendor 0x… is not supported`. Remove serial number, MAC addresses and network names first: `werkzeuge/schwaerzen.py LOG CLEANED` replaces addresses and network names, check the result yourself.
+Please open an issue in this repository. Name the memory size and the build, and attach the kernel log. If the picture is missing, name the panel, too: `ls /sys/bus/mipi-dsi/drivers/*/*.dsi.*` shows it on the old system. Remove serial number, MAC addresses and network names first: `werkzeuge/schwaerzen.py LOG CLEANED` replaces addresses and network names, check the result yourself.
