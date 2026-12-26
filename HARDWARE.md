@@ -128,7 +128,7 @@ The column "State" holds for both sets unless the notes say something else.
 | USB host, 5 V output | same | untested | tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role not |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | |
-| Encryption in the UFS controller | same | missing | the CPU encrypts, 280 to 334 MB/s |
+| Encryption in the UFS controller | same | missing | the CPU encrypts, 203 MB/s when writing, 413 MB/s when reading |
 | microSD | `mmc@11240000` | works | up to SDR104, 84 MiB/s |
 
 ## Security

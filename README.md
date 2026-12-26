@@ -17,8 +17,8 @@ This repository is for two groups:
 - The display works only with the panel of vendor number `0x36`. The tablet was built with other panels, too, and those stay as the bootloader set them. The devicetree describes the model with 4 GB of memory.
 - Make your own backup of the partitions named in [BUILDING.md](BUILDING.md#save-first) before the first write, and keep it on another computer. The calibration partitions exist only once, nobody can replace them.
 - Write only to slot B. Slot A keeps the original system, it is the way back.
-- Installing Android on the internal storage deletes the data of the system on slot A, both slots share `/data`. The bootloader changes to slot A by itself after seven failed starts; a system that starts there can make the data of slot B unreadable.
-- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some, and the first one deletes the PIN entries of the system on slot A, too. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
+- Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) for LineageOS 24 keeps it, the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
+- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. On an empty `/data` they also delete the PIN entries of the system on slot A. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
 ## What you have to add yourself
 
@@ -98,7 +98,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the development version with the open radio drivers, the key store in the TEE and tap to wake switched on, on 25 December 2026, with the kernel `yunluo-7.4-v18`. The test took under three hours and had no crash. After it only the brightness and the dimming changed (`yunluo-7.4-v19`), they were tested alone, see the last row:
+**Which state was tested:** the development version with the open radio drivers, the key store in the TEE and tap to wake switched on, on 25 December 2026, with the kernel `yunluo-7.4-v18`. The test took under three hours and had no crash. After it only the brightness and the dimming changed (`yunluo-7.4-v19`), they were tested alone, see the last rows. `yunluo-7.4-v20` changed the encryption of files and was tested with the change from LineageOS 24 and back and with a short load on the storage:
 
 | Test | Result |
 |---|---|
@@ -109,6 +109,8 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Camera recordings of both cameras | 30 pictures per second, none missing in the file, at most 52 °C |
 | 100 keys in the TEE, right and wrong PIN | as expected; of the RPMB only a block that is allowed has changed, read again with `yunluo-7.4-v19` |
 | Three failed starts | the fourth stops in the bootloader. The rescue system reads the storage, and the tablet goes back to Android with its data |
+| Change from LineageOS 24 and back, `yunluo-7.4-v20` | data, PIN and a key in the TEE stayed in both directions, also with the install ZIP on the way to mainline |
+| Four writers on the storage for 35 s, `yunluo-7.4-v20` | no wrong file, 203 MB/s written and 413 MB/s read afterwards |
 | Video at full brightness on battery, 15 minutes | 4.2 W for the whole tablet, case 32 °C, no dimming. The home screen takes 1.0 W at the lowest brightness and 3.3 W at the highest |
 
 Some results under "Works" come from earlier versions; the [patch list](patches-yunluo/README.md) and the patches say which.

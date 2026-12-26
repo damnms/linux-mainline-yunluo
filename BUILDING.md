@@ -229,7 +229,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 **Read this before you use `tee-schreiben`:**
 
 - The RPMB is a protected part of the storage chip. **It can be neither saved nor restored**, and every write counts up a counter that never goes back.
-- The first write deletes all PIN entries, **also those of the system on slot A**, which shares the RPMB.
+- With an empty `/data`, Android deletes all PIN entries before it sets the first PIN, **also those of the system on slot A**, which shares the RPMB. With the data of the system on slot A it keeps them.
 - The two blocks were found on one tablet. Whether other tablets use the same ones is unknown. On a tablet with other blocks the PIN does not work, or the writes hit something else.
 - Never write the key of the RPMB. The gate refuses that in every mode.
 - Use only the programs of the TEE from your own tablet, never newer ones.
@@ -241,7 +241,37 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 
 ## Install on the internal storage
 
-**This deletes the data of the system on slot A.** Its system partitions stay, but both slots share `/data`. The installation writes `boot_b`, `misc`, `metadata`, `userdata` and slot B in `super`.
+Both slots share `/data`. There are two ways:
+
+| Way | Data | Needs |
+|---|---|---|
+| [Install ZIP](#install-zip-for-the-recovery) | stays | LineageOS 24, build 20261220-3, running from slot A; writes to the RPMB |
+| [Scripts](#scripts) | **is deleted**, also that of the system on slot A | the rescue system |
+
+### Install ZIP for the recovery
+
+The ZIP installs to slot B from the recovery of LineageOS 24. Slot A stays as it is, and both systems use the same data, with the same PIN. It needs a boot image with `tee-schreiben`: read [Key store in the TEE](#key-store-in-the-tee) first.
+
+```
+bau/android-start.sh RAMDISK IMAGES intern encoder schlaf-a schlaf-b schlaf-c schlaf-d funk-offen tee-schreiben
+LINEAGE=SOURCE_TREE SCHLUESSEL=KEY ALT="lineage-24.0-20261220-3" STAND="my build" \
+    android/installation/bauen.sh PACKAGE IMAGES/boot_b.img RELEASE mainline.zip
+```
+
+`PACKAGE` holds `system.img`, `system_ext.img`, `product.img` and `vendor.img`, `RELEASE` the unpacked images of the build on slot A (`ota_extractor`). `KEY` is the path of the signing key without `.pk8` and `.x509.pem`; use the one of the release. With another key the recovery asks before it installs, and Android does not accept the data of its system apps.
+
+```
+adb reboot sideload
+adb sideload mainline.zip
+```
+
+Before the first write the ZIP checks that the panel is the supported one, that the firmware is that of the release, that the battery has 30 % and no update is waiting, and that slot B fits into `super`. It compares every partition after writing and selects slot B last. If it stops, the old system starts again.
+
+Back to the old system, with the data: `fastboot set_active a`, `fastboot reboot`. Tested in both directions on one tablet with a PIN, files, a photo and a key in the TEE.
+
+### Scripts
+
+**This deletes the data of the system on slot A.** Its system partitions stay. The installation writes `boot_b`, `misc`, `metadata`, `userdata` and slot B in `super`.
 
 1. Start the rescue system. The script reboots a running Android into the bootloader, flashes `images/boot_b-test.img` to `boot_b`, starts it and turns on card and internal storage:
 
@@ -279,13 +309,13 @@ bau/android-start.sh RAMDISK TARGET intern encoder schlaf-a schlaf-b schlaf-c sc
 BILD=FOLDER android/intern-schreiben.sh super
 ```
 
-`vendor-module.sh` replaces the kernel modules, `yunluo-module.sh`, `yunluo-funk.sh`, the start file of the TEE and the overlay with the settings of Android's framework, and adds what the open radio drivers, hotspot and Wi-Fi Direct need in `vendor`. Everything else stays, also the country in `wifi.cfg`. It needs `java` and always `LINEAGE`. Without `APK_SCHLUESSEL` the overlays carry the public test key of AOSP: any app could replace them, so use that for tests only. The patches for `packages/modules/Wifi` belong to the system and need an Android build. If it reports that `wpa_supplicant.conf` is missing, `OLD_VENDOR.img` is too old: build the system again.
+`vendor-module.sh` replaces the kernel modules, `fstab.yunluo`, `yunluo-module.sh`, `yunluo-funk.sh`, the start file of the TEE and the overlay with the settings of Android's framework, and adds what the open radio drivers, hotspot and Wi-Fi Direct need in `vendor`. Everything else stays, also the country in `wifi.cfg`. It needs `java` and always `LINEAGE`. Without `APK_SCHLUESSEL` the overlays carry the public test key of AOSP: any app could replace them, so use that for tests only. The patches for `packages/modules/Wifi` belong to the system and need an Android build. If it reports that `wpa_supplicant.conf` is missing, `OLD_VENDOR.img` is too old: build the system again.
 
 `FOLDER` holds `system.img`, `system_ext.img`, `product.img` and the new file as `vendor.img`.
 
 On the maintainer's tablet the development version runs with an erased and encrypted `/data`. The first installation there copied `/data` from a microSD card, so these steps have not been tested in one go on a tablet with the original system.
 
-**Do not start slot A afterwards.** Its Android encrypts `/data` with its own key, and the data of slot B is lost. Then `metadata` and `leeren` are needed again. The bootloader also changes the slot by itself, see [below](#start-of-a-kernel-from-slot-b).
+**Do not start slot A afterwards if the boot image has no `tee`.** Its Android cannot open the data of slot B and asks for a factory reset; after that `leeren` is needed again. The bootloader also changes the slot by itself, see [below](#start-of-a-kernel-from-slot-b).
 
 ### On a microSD card
 
@@ -314,11 +344,12 @@ Hold volume down and power until fastboot appears.
 | Situation | Step |
 |---|---|
 | Only `boot_b` was flashed | `fastboot flash boot_b boot_b-original.img`, `fastboot set_active a`, `fastboot reboot` |
-| Android was installed on the internal storage | the same. The original system then finds data it cannot read and has to be reset to factory settings |
+| Android was installed with the ZIP | `fastboot set_active a`, `fastboot reboot`. The data stays |
+| Android was installed with the scripts | as in the first row. The original system then finds data it cannot read and has to be reset to factory settings |
 | Android does not start | flash the rescue system, or `android-6-intern-permissiv`, to `boot_b` |
 | The slot changed by itself | `fastboot set_active b` |
 
-The way back to the original system with a reset was not tested after an installation on the internal storage.
+The way back with a reset of the original system was not tested.
 
 ## Protection of the internal storage
 
@@ -357,7 +388,7 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
-- There is no recovery. "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
+- There is no recovery on slot B, the one of slot A stays. "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
 - When the display turns on, the IOMMU seldom reports one read fault. The picture is right.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.
 - In very low light the cameras are dark, the front one more than the rear.
