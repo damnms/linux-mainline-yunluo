@@ -6,7 +6,10 @@ set -eu
 hier=$(cd "$(dirname "$0")" && pwd); aus=$hier/${1:?Ziel, zum Beispiel out}
 export KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=
 rm -rf "$aus"; mkdir -p "$aus/module"
-[ "$1" != out-qemu ] || set -- "$@" KCFLAGS="-include $hier/pruefung.h" KBUILD_EXTRA_SYMBOLS="$hier/../bau/pruefung/Module.symvers"
+# Ohne pfad stuenden die Ordner dieses PCs in den Modulen
+pfad=-ffile-prefix-map=$(cd "$hier/../bau/linux" && pwd -P)/=
+[ "$1" = out-qemu ] || set -- "$@" KCFLAGS="$pfad"
+[ "$1" != out-qemu ] || set -- "$@" KCFLAGS="$pfad -include $hier/pruefung.h" KBUILD_EXTRA_SYMBOLS="$hier/../bau/pruefung/Module.symvers"
 ziel=$1; shift
 nice -n 10 make -C "$hier/../bau/linux" O="$hier/../bau/$ziel" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 	-j"${JOBS:-28}" M="$hier/connsys" MO="$aus/obj" "$@" modules

@@ -8,6 +8,8 @@ awk '/^SwapTotal:/ {exit $2 < 30000000}' /proc/meminfo || { echo "Zu wenig Swap,
 hier=$(cd "$(dirname "$0")" && pwd)
 export LINEAGE=${LINEAGE:-$(cd "$hier/../.." && pwd)/lineage}
 export ART=${ART:-userdebug}
+# Stehen in build.prop: Name und Rechner sollen nicht in den Images landen
+export BUILD_USERNAME=bau BUILD_HOSTNAME=yunluo-mainline
 "$hier/kopieren.sh" $([ "$ART" != user ] || echo alltag) || exit 1
 # Muss im Quellbaum liegen: Siso findet seine Einstellungen sonst nicht. Der normale Bau ueberspringt den Ordner (.out-dir).
 export OUT_DIR=${BAUORDNER:-out-mainline} ZIELE="${*:-superimage ramdisk}"

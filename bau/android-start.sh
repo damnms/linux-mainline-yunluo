@@ -102,7 +102,7 @@ aus=out-android-start${3:+-$3}${alltag:+-alltag}
 [ -z "$alltag" ] || "$hier/modulschluessel.sh"
 clang=$werk/clang/host/linux-x86/clang-r547379
 export PATH="$clang/bin:$PATH" LIBCLANG_PATH="$clang/lib" KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=
-export LLVM_BAU="LLVM=1 RUSTC=$HOME/.cargo/bin/rustc BINDGEN=$werk/clang-tools/linux-x86/bin/bindgen"
+export LLVM_BAU="LLVM=1 RUSTC=$HOME/.cargo/bin/rustc BINDGEN=$werk/clang-tools/linux-x86/bin/bindgen KRUSTFLAGS=--remap-path-prefix=$HOME/.rustup=/rustup"
 "$hier/konfigurieren.sh" "$aus" android-start.config
 nice -n 15 make -s -C "$hier/linux" O="$hier/$aus" ARCH=arm64 $LLVM_BAU -j"${JOBS:-20}" Image Image.gz mediatek/$dtb.dtb
 export TMPDIR="$wurzel/tmp"; mkdir -p "$TMPDIR"; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT

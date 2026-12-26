@@ -9,7 +9,7 @@ hier=$(cd "$(dirname "$0")" && pwd)
 werk=${LINEAGE:-$(cd "$hier/../.." && pwd)/lineage}/prebuilts
 clang=$werk/clang/host/linux-x86/clang-r547379
 export PATH="$clang/bin:$PATH" LIBCLANG_PATH="$clang/lib" KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=
-export LLVM_BAU="LLVM=1 RUSTC=$HOME/.cargo/bin/rustc BINDGEN=$werk/clang-tools/linux-x86/bin/bindgen"
+export LLVM_BAU="LLVM=1 RUSTC=$HOME/.cargo/bin/rustc BINDGEN=$werk/clang-tools/linux-x86/bin/bindgen KRUSTFLAGS=--remap-path-prefix=$HOME/.rustup=/rustup"
 aus=out-android${1:+-$1}
 [ "${1:-}" != alltag ] || "$hier/modulschluessel.sh"
 "$hier/konfigurieren.sh" "$aus" android.config ${1:+"android-$1.config"}
