@@ -16,6 +16,8 @@ on early-fs && property:ro.boot.yunluo.tee=1
 
 on post-fs-data && property:ro.boot.yunluo.tee=1
     mkdir /data/vendor/thh 0770 system system
+    # LineageOS on slot A uses another label for this folder and sets it back at its own start
+    restorecon_recursive /data/vendor/thh
 
 service teei_daemon /vendor/bin/teei_daemon \
     -r 020b0000000000000000000000000000 \

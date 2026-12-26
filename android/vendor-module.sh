@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # vendor-module.sh QUELLE ZIEL [alltag]: vendor.img mit den Modulen des neuen Kernels, ohne Android-Bau und ohne root.
-# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, tee.rc, sensors.conf, ucm/ und das Overlay fuers Framework.
+# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, fstab.yunluo, tee.rc, sensors.conf, ucm/ und das Overlay fuers Framework.
 # Ergaenzt die Teile fuer Hotspot und Wi-Fi Direct. Braucht LINEAGE fuer aapt2, apksigner und die Datei der Faehigkeit; gebaut wird dort nichts.
 # APK_SCHLUESSEL=PFAD ohne Endung (.pk8, .x509.pem): Schluessel fuer die Overlays, ohne ihn der oeffentliche Testschluessel.
 # Legt den Ordner an, in dem die offenen Funktreiber ihre Firmware suchen, wenn er fehlt.
@@ -35,6 +35,7 @@ printf 'u:object_r:vendor_file:s0\0' >"$t/kontext"
 cat >"$t/dateien" <<'D'
 /bin/yunluo-module.sh init/yunluo-module.sh 0755 2000 yunluo_start_exec
 /bin/yunluo-funk.sh init/yunluo-funk.sh 0755 2000 yunluo_start_exec
+/etc/fstab.yunluo init/fstab.yunluo 0644 0 vendor_configs_file
 /etc/init/yunluo-tee.rc tee/tee.rc 0644 0 vendor_configs_file
 /etc/sensors/sensors.conf sensors.conf 0644 0 vendor_configs_file
 /etc/alsa/ucm2/conf.d/mt6789-mt6366/mt6789-mt6366.conf ucm/mt6789-mt6366.conf 0644 0 vendor_configs_file
