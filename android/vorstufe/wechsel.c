@@ -51,9 +51,9 @@ int main(void)
 		while ((r = lsetxattr(typ[i][0], "security.selinux", s, n + 1, 0)) && errno == EOPNOTSUPP && warten++ < 5000)
 			usleep(1000);
 		if (r && errno != ENOENT)
-			dprintf(1, "rettung: %s nicht beschriftet: %s\n", typ[i][0], strerror(errno));
+			dprintf(1, "<3>rettung: %s nicht beschriftet: %s\n", typ[i][0], strerror(errno));
 	}
 	execl("/bin/busybox", "busybox", "sh", "/bin/rettung", NULL);
-	dprintf(1, "rettung: Wechsel gescheitert: %s\n", strerror(errno));
+	dprintf(1, "<3>rettung: Wechsel gescheitert: %s\n", strerror(errno));
 	return 1;
 }

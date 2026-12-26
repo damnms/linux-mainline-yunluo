@@ -2,7 +2,7 @@
 # rettung: Watchdog, Konsole ueber USB (nicht im Alltag), Neustart in den Bootloader nach 15 min. Laeuft in der SELinux-Domaene yunluo_rettung.
 # Android meldet ueber /dev/kmsg "rettung: bleib", das hebt die Frist auf. Den USB-Anschluss schaltet yunluo-entwicklung.sh um.
 # Dateien schreiben darf die Domaene nicht, auch nicht auf dem eigenen tmpfs.
-sag() { echo "rettung: $*" >/dev/kmsg; }
+sag() { echo "<6>rettung: $*" >/dev/kmsg; }
 read -r k </proc/self/attr/current
 case $k in u:r:yunluo_rettung:*) [ -e /alltag ] || sag "Domaene $k" ;; *) sag "falsche Domaene $k" ;; esac
 bleib=; trap 'bleib=1' USR1

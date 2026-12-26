@@ -6,7 +6,7 @@ on init
     mkdir /dev/yunluo-waerme 0750 root system
     # Der USB-Dienst bricht ohne den Namen des Anschlusses ab
     setprop sys.usb.controller musb-hdrc.4.auto
-    write /dev/kmsg "rettung: init laeuft"
+    write /dev/kmsg "<6>rettung: init laeuft"
     # Mindesttakt fuer die Bildaufbereitung der Kameras. Ohne ihn fehlt bei der Aufnahme mit dem Encoder in Hardware jedes 25. Bild
     write /dev/cpuctl/camera-daemon/cpu.uclamp.min 50
     # Warten, bis Bild, GPU und Touch da sind: SurfaceFlinger braucht sie
@@ -45,7 +45,7 @@ on post-fs-data
     start yunluo-kernellog
 
 on property:sys.boot_completed=1
-    write /dev/kmsg "rettung: bleib"
+    write /dev/kmsg "<6>rettung: bleib"
     swapon_all /vendor/etc/fstab.yunluo
 
 # Vom internen Speicher: Slot B als gut eintragen, Zaehler der Fehlstarts zuruecksetzen

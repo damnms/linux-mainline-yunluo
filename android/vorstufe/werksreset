@@ -4,7 +4,7 @@
 # "Alle Daten loeschen" schreibt boot-recovery und --wipe_data nach misc (bootloader_message.h). Nur das loescht, und nur mit
 # bekannten Zusaetzen. Alles andere, auch --prompt_and_wipe_data (hier kann niemand gefragt werden), loescht nichts. Die Nachricht kommt in jedem Fall weg.
 # Reihenfolge: Schluessel von /data, /data, zuletzt die Nachricht. Nach einem Stromausfall beginnt der naechste Start damit von vorn.
-sag() { echo "rettung: Werksreset: $*" >/dev/kmsg; }
+sag() { echo "<6>rettung: Werksreset: $*" >/dev/kmsg; }
 if [ -e /alltag ]; then info() { :; }; else info() { sag "$@"; }; fi
 # Mit halb geloeschten Daten oder stehengebliebener Nachricht darf Android nicht starten
 fehler() { sag "$*, Neustart in den Bootloader"; sleep 1; neustart bootloader; sleep 60; exit 1; }

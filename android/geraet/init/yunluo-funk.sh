@@ -5,8 +5,8 @@
 # /vendor/firmware. Der Kernel darf sie sonst nirgends lesen. Sie stehen in nvdata, das init dafuer kurz nur lesend einbindet:
 # So ueberstehen sie einen Werksreset. Ohne internen Speicher liegen sie in /data/vendor/firmware (android/funkdaten.sh).
 M=/vendor/lib/modules
-sag() { echo "yunluo-funk: $*" >/dev/kmsg; }
-ende() { sag "ABBRUCH: $*"; exit 1; }
+sag() { echo "<${stufe:-6}>yunluo-funk: $*" >/dev/kmsg; }
+ende() { stufe=3; sag "ABBRUCH: $*"; exit 1; }
 lade() { for m; do [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.ko" 2>/dev/kmsg || ende "Modul $m"; done; }
 # Das Startbild waehlt den Treibersatz: nur einer der beiden Knoten ist eingeschaltet (bau/android-start.sh ... funk-offen)
 offen() {

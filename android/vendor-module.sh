@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # vendor-module.sh QUELLE ZIEL [alltag]: vendor.img mit den Modulen des neuen Kernels, ohne Android-Bau und ohne root.
-# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, fstab.yunluo, tee.rc, sensors.conf, ucm/ und das Overlay fuers Framework.
+# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, fstab.yunluo, tee.rc, sensors.conf, ucm/, die Firmware des Touchscreens und das Overlay fuers Framework.
 # Ergaenzt die Teile fuer Hotspot und Wi-Fi Direct. Braucht LINEAGE fuer aapt2, apksigner und die Datei der Faehigkeit; gebaut wird dort nichts.
 # APK_SCHLUESSEL=PFAD ohne Endung (.pk8, .x509.pem): Schluessel fuer die Overlays, ohne ihn der oeffentliche Testschluessel.
 # Legt den Ordner an, in dem die offenen Funktreiber ihre Firmware suchen, wenn er fehlt.
@@ -36,6 +36,7 @@ cat >"$t/dateien" <<'D'
 /bin/yunluo-module.sh init/yunluo-module.sh 0755 2000 yunluo_start_exec
 /bin/yunluo-funk.sh init/yunluo-funk.sh 0755 2000 yunluo_start_exec
 /etc/fstab.yunluo init/fstab.yunluo 0644 0 vendor_configs_file
+/etc/init/hw/init.yunluo.rc init/init.yunluo.rc 0644 0 vendor_configs_file
 /etc/init/yunluo-tee.rc tee/tee.rc 0644 0 vendor_configs_file
 /etc/sensors/sensors.conf sensors.conf 0644 0 vendor_configs_file
 /etc/alsa/ucm2/conf.d/mt6789-mt6366/mt6789-mt6366.conf ucm/mt6789-mt6366.conf 0644 0 vendor_configs_file
@@ -66,13 +67,18 @@ cat >"$t/fw.xml" <<'M'
 </manifest>
 M
 overlay "$hier/geraet/overlay-framework/frameworks/base/core/res" "$t/fw.xml" $fw "$L/device/mainline/common/overlays/overlay/frameworks/base/core/res"
-cp "$L/frameworks/native/data/etc/android.hardware.wifi.direct.xml" "$hier/geraet/p2p_supplicant_overlay.conf" "$t/geraet/"
+cp "$L/frameworks/native/data/etc/android.hardware.wifi.direct.xml" "$hier/geraet/p2p_supplicant_overlay.conf" "$hier/geraet/media_profiles_V1_0.xml" "$t/geraet/"
 cp -r "$hier/geraet/init" "$hier/geraet/tee" "$hier/geraet/ucm" "$hier/geraet/sensors.conf" "$t/geraet/"
-# Eigenschaft fuer Wi-Fi Direct aus vendor.prop anhaengen, wenn sie fehlt
+# Eigenschaften fuer Wi-Fi Direct und Bluetooth aus vendor.prop anhaengen, wenn sie fehlen
 debugfs -R 'cat /build.prop' "$1" 2>/dev/null >"$t/geraet/build.prop"
-grep -q '^wifi.direct.interface=' "$t/geraet/build.prop" || grep '^wifi.direct.interface=' "$hier/geraet/vendor.prop" >>"$t/geraet/build.prop"
+for e in wifi.direct.interface bluetooth.device.class_of_device; do
+	grep -q "^$e=" "$t/geraet/build.prop" || grep "^$e=" "$hier/geraet/vendor.prop" >>"$t/geraet/build.prop"
+done
+# Firmware des Touchscreens, je nach Display eine andere
+for f in "$hier"/../touch/firmware/*.bin; do cp "$f" "$t/geraet/"; echo "/firmware/${f##*/} ${f##*/} 0644 0 vendor_firmware_file" >>"$t/dateien"; done
 cat >>"$t/dateien" <<'D'
 /build.prop build.prop 0600 0 vendor_file
+/etc/media_profiles_V1_0.xml media_profiles_V1_0.xml 0644 0 vendor_configs_file
 /etc/permissions/android.hardware.wifi.direct.xml android.hardware.wifi.direct.xml 0644 0 vendor_configs_file
 /etc/wifi/p2p_supplicant_overlay.conf p2p_supplicant_overlay.conf 0644 0 vendor_configs_file
 /overlay/WifiResOverlayYunluoMainline.apk WifiResOverlayYunluoMainline.apk 0644 0 vendor_overlay_file

@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:30:00 +0100
+Subject: [PATCH] wifi: set the MAC address without a vendor HAL
+
+Android gives every network a random address of its own, but only the
+vendor HAL can set it. Without one, the device shows its real address
+everywhere.
+
+Set the address through rtnetlink, as for every network interface, and
+read the address the interface came with there, too.
+
+A device without a vendor HAL is not an error. Do not report it as one
+at every call, and neither a band the driver does not have.
+---
+ .../com/android/server/wifi/WifiNative.java   | 96 +++++++++++++++++++
+ .../android/server/wifi/WifiVendorHal.java    |  1 +
+ .../com/android/server/wifi/hal/WifiHal.java  |  5 +-
+ .../server/wifi/nl80211/Nl80211Native.java    |  2 +-
+ 4 files changed, 101 insertions(+), 3 deletions(-)
+
+diff --git a/service/java/com/android/server/wifi/WifiNative.java b/service/java/com/android/server/wifi/WifiNative.java
+index 79be2cd..543763c 100644
+--- a/service/java/com/android/server/wifi/WifiNative.java
++++ b/service/java/com/android/server/wifi/WifiNative.java
+@@ -67,6 +67,9 @@ import android.os.IBinder;
+ import android.os.Parcel;
+ import android.os.SystemClock;
+ import android.os.WorkSource;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
+ import android.text.TextUtils;
+ import android.util.ArrayMap;
+ import android.util.ArraySet;
+@@ -80,6 +83,11 @@ import com.android.internal.annotations.Immutable;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.util.HexDump;
+ import com.android.modules.utils.build.SdkLevel;
++import com.android.net.module.util.SocketUtils;
++import com.android.net.module.util.netlink.NetlinkConstants;
++import com.android.net.module.util.netlink.NetlinkUtils;
++import com.android.net.module.util.netlink.StructNlAttr;
++import com.android.net.module.util.netlink.StructNlMsgHdr;
+ import com.android.server.wifi.SupplicantStaIfaceHal.QosPolicyStatus;
+ import com.android.server.wifi.WifiLinkLayerStats.ScanResultWithSameFreq;
+ import com.android.server.wifi.hal.WifiChip;
+@@ -102,10 +110,13 @@ import com.android.server.wifi.util.NetdWrapper.NetdEventObserver;
+ import com.android.wifi.flags.Flags;
+ import com.android.wifi.resources.R;
+ 
++import java.io.FileDescriptor;
++import java.io.InterruptedIOException;
+ import java.io.PrintWriter;
+ import java.io.StringWriter;
+ import java.lang.annotation.Retention;
+ import java.lang.annotation.RetentionPolicy;
++import java.net.SocketException;
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
+ import java.text.SimpleDateFormat;
+@@ -133,6 +144,10 @@ import java.util.function.Predicate;
+  */
+ public class WifiNative {
+     private static final String TAG = "WifiNative";
++    // From linux/rtnetlink.h and linux/if_link.h
++    private static final int IFINFOMSG_SIZE = 16;
++    private static final short IFLA_ADDRESS = 1;
++    private static final short IFLA_PERM_ADDRESS = 54;
+ 
+     private final SupplicantStaIfaceHal mSupplicantStaIfaceHal;
+     private final HostapdHal mHostapdHal;
+@@ -2671,9 +2686,87 @@ public class WifiNative {
+         // Trigger an explicit disconnect to avoid losing the disconnect event reason (if currently
+         // connected) from supplicant if the interface is brought down for MAC address change.
+         disconnect(interfaceName);
++        if (!mWifiVendorHal.isVendorHalSupported()) {
++            return setMacAddressWithoutHal(interfaceName, mac);
++        }
+         return mWifiVendorHal.setStaMacAddress(interfaceName, mac);
+     }
+ 
++    /**
++     * Without a vendor HAL the kernel sets the address, as for every network interface. Most
++     * drivers can only change it while the interface is down.
++     */
++    private static boolean setMacAddressWithoutHal(@NonNull String interfaceName,
++            @NonNull MacAddress mac) {
++        int index = Os.if_nametoindex(interfaceName);
++        if (index == 0) return false;
++        if (!sendLinkMessage(createLinkMessage(NetlinkConstants.RTM_NEWLINK, index,
++                0 /* flags */, OsConstants.IFF_UP, null))) {
++            return false;
++        }
++        boolean changed = sendLinkMessage(createLinkMessage(NetlinkConstants.RTM_NEWLINK, index,
++                0 /* flags */, 0 /* change */, new StructNlAttr(IFLA_ADDRESS, mac)));
++        return sendLinkMessage(createLinkMessage(NetlinkConstants.RTM_NEWLINK, index,
++                OsConstants.IFF_UP, OsConstants.IFF_UP, null)) && changed;
++    }
++
++    /**
++     * Returns a message with struct ifinfomsg. StructIfinfoMsg cannot be used here, it needs
++     * annotations which are not kept in this module.
++     */
++    private static byte[] createLinkMessage(short type, int index, int flags, int change,
++            @Nullable StructNlAttr attribute) {
++        int length = IFINFOMSG_SIZE + (attribute == null ? 0 : attribute.getAlignedLength());
++        ByteBuffer message = ByteBuffer.allocate(StructNlMsgHdr.STRUCT_SIZE + length);
++        message.order(ByteOrder.nativeOrder());
++        new StructNlMsgHdr(length, type, StructNlMsgHdr.NLM_F_REQUEST_ACK, 1 /* seq */)
++                .pack(message);
++        message.put((byte) OsConstants.AF_UNSPEC).put((byte) 0).putShort((short) 0 /* type */);
++        message.putInt(index).putInt(flags).putInt(change);
++        if (attribute != null) attribute.pack(message);
++        return message.array();
++    }
++
++    private static boolean sendLinkMessage(byte[] message) {
++        try {
++            NetlinkUtils.sendOneShotKernelMessage(OsConstants.NETLINK_ROUTE, message);
++            return true;
++        } catch (ErrnoException e) {
++            Log.e(TAG, "Cannot change the interface", e);
++            return false;
++        }
++    }
++
++    /** Without a vendor HAL the kernel knows the address the interface came with. */
++    @Nullable
++    private static MacAddress getFactoryMacAddressWithoutHal(@NonNull String interfaceName) {
++        int index = Os.if_nametoindex(interfaceName);
++        if (index == 0) return null;
++        FileDescriptor fd = null;
++        try {
++            fd = NetlinkUtils.netlinkSocketForProto(OsConstants.NETLINK_ROUTE);
++            NetlinkUtils.connectToKernel(fd);
++            byte[] bytes = createLinkMessage(NetlinkConstants.RTM_GETLINK, index, 0 /* flags */,
++                    0 /* change */, null);
++            NetlinkUtils.sendMessage(fd, bytes, 0, bytes.length, NetlinkUtils.IO_TIMEOUT_MS);
++            ByteBuffer reply = NetlinkUtils.recvMessage(fd, NetlinkUtils.DEFAULT_RECV_BUFSIZE,
++                    NetlinkUtils.IO_TIMEOUT_MS);
++            StructNlMsgHdr header = StructNlMsgHdr.parse(reply);
++            if (header == null || header.nlmsg_type != NetlinkConstants.RTM_NEWLINK
++                    || reply.remaining() < IFINFOMSG_SIZE) {
++                return null;
++            }
++            reply.position(reply.position() + IFINFOMSG_SIZE);
++            StructNlAttr address = StructNlAttr.findNextAttrOfType(IFLA_PERM_ADDRESS, reply);
++            return address == null ? null : address.getValueAsMacAddress();
++        } catch (ErrnoException | InterruptedIOException | SocketException e) {
++            Log.e(TAG, "Cannot read the factory address", e);
++            return null;
++        } finally {
++            SocketUtils.closeSocketQuietly(fd);
++        }
++    }
++
+     /**
+      * Set MAC address of the given interface
+      * @param interfaceName Name of the interface
+@@ -2699,6 +2792,9 @@ public class WifiNative {
+      * @return factory MAC address, or null on a failed call or if feature is unavailable.
+      */
+     public MacAddress getStaFactoryMacAddress(@NonNull String interfaceName) {
++        if (!mWifiVendorHal.isVendorHalSupported()) {
++            return getFactoryMacAddressWithoutHal(interfaceName);
++        }
+         return mWifiVendorHal.getStaFactoryMacAddress(interfaceName);
+     }
+ 
+diff --git a/service/java/com/android/server/wifi/WifiVendorHal.java b/service/java/com/android/server/wifi/WifiVendorHal.java
+index 13b659f..4eed027 100644
+--- a/service/java/com/android/server/wifi/WifiVendorHal.java
++++ b/service/java/com/android/server/wifi/WifiVendorHal.java
+@@ -763,6 +763,7 @@ public class WifiVendorHal {
+         synchronized (sLock) {
+             WifiStaIface iface = getStaIface(ifaceName);
+             if (iface == null) {
++                if (!isVendorHalSupported()) return;
+                 mLog.err("STA iface object is NULL - Failed to enable link layer stats")
+                         .flush();
+                 return;
+diff --git a/service/java/com/android/server/wifi/hal/WifiHal.java b/service/java/com/android/server/wifi/hal/WifiHal.java
+index 67fba9d..adc4640 100644
+--- a/service/java/com/android/server/wifi/hal/WifiHal.java
++++ b/service/java/com/android/server/wifi/hal/WifiHal.java
+@@ -139,14 +139,15 @@ public class WifiHal {
+         } else if (WifiHalAidlImpl.serviceDeclared()) {
+             return new WifiHalAidlImpl(context, ssidTranslator);
+         } else {
+-            Log.e(TAG, "No HIDL or AIDL service available for the Wifi Vendor HAL.");
++            Log.i(TAG, "No HIDL or AIDL service available for the Wifi Vendor HAL.");
+             return null;
+         }
+     }
+ 
+     private <T> T validateAndCall(String methodStr, T defaultVal, @NonNull Supplier<T> supplier) {
+         if (mWifiHal == null) {
+-            Log.wtf(TAG, "Cannot call " + methodStr + " because mWifiHal is null");
++            // A device whose driver needs no vendor HAL. The constructor has already said so.
++            Log.d(TAG, "Cannot call " + methodStr + " because mWifiHal is null");
+             return defaultVal;
+         }
+         return supplier.get();
+diff --git a/service/java/com/android/server/wifi/nl80211/Nl80211Native.java b/service/java/com/android/server/wifi/nl80211/Nl80211Native.java
+index 663c40d..b9aa7dd 100644
+--- a/service/java/com/android/server/wifi/nl80211/Nl80211Native.java
++++ b/service/java/com/android/server/wifi/nl80211/Nl80211Native.java
+@@ -2010,7 +2010,7 @@ public class Nl80211Native {
+             if (!mIsInitialized) return new int[0];
+ 
+             if (mBandToWiphyIndex.indexOfKey(band) < 0) {
+-                Log.e(TAG, "getChannelsMhzForBand: Wiphy index not recorded for band " + band);
++                Log.d(TAG, "getChannelsMhzForBand: Wiphy index not recorded for band " + band);
+                 return new int[0];
+             }
+             int wiphyIndex = mBandToWiphyIndex.get(band);

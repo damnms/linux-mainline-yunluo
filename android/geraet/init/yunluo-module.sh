@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Treiber in fester Reihenfolge laden, wie licht, laden, bild 4, grafik und touch-start im Mini-Linux.
 M=/vendor/lib/modules
-sag() { echo "yunluo-module: $*" >/dev/kmsg; }
+sag() { echo "<${stufe:-6}>yunluo-module: $*" >/dev/kmsg; }
 # In der Alltagsversion nur Fehler melden
 if [ "$(getprop ro.build.type)" = user ]; then info() { :; }; else info() { sag "$@"; }; fi
-lade() { m=$1; shift; insmod $M/$m.ko "$@" 2>/dev/kmsg || sag "FEHLT $m"; }
-warte() { i=0; while [ ! -e "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; [ -e "$1" ] || sag "FEHLT $1"; }
+lade() { m=$1; shift; insmod $M/$m.ko "$@" 2>/dev/kmsg || stufe=3 sag "FEHLT $m"; }
+warte() { i=0; while [ ! -e "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; [ -e "$1" ] || stufe=3 sag "FEHLT $1"; }
 
 # "kernellog": Kernel-Log nach /data, wenn die Vorstufe keine Karte mit der Partition kernellog gefunden hat
 if [ "$1" = kernellog ]; then
@@ -75,9 +75,8 @@ for m in matrix-keymap mt6779-keypad gpio_keys; do lade $m; done
 for m in usb-storage snd-hwdep snd-usbmidi-lib snd-usb-audio fsa4480 wusb3801; do lade $m; done
 # Vor dem Systemdienst: er fragt nl80211 nur einmal beim Start ab
 lade rfkill
-# Offene Funktreiber (yunluo-funk.sh) senden nur in einem Land, dessen Grenzen sie kennen. Es steht dort, wo auch MediaTeks Treiber es liest
-land=; [ ! -d /sys/bus/platform/devices/18002000.connectivity ] || land=$(sed -n 's/^Country \([A-Z][A-Z]\).*/\1/p' /vendor/firmware/wifi.cfg)
-lade cfg80211 ${land:+ieee80211_regdom=$land}
+# Das Land setzt Android, sobald es eins erkennt. Bis dahin gelten die Regeln, die ueberall erlaubt sind
+lade cfg80211
 lade spi-mt65xx
 lade novatek-nt36523
 # Antippen zum Aufwecken schaltet der Power-HAL, er laeuft als system
@@ -104,7 +103,7 @@ waerme() {
 	while t=" $(echo $(cat /sys/class/thermal/thermal_zone*/type)) "; set --
 		for n in $l; do case $t in *" $n "*) ;; *) set -- "$@" $n ;; esac; done
 		[ $# -gt 0 ] && [ $i -lt 10 ]; do sleep 0.1; i=$((i + 1)); done
-	[ $# = 0 ] || sag "FEHLT Waermezonen: $*"
+	[ $# = 0 ] || stufe=3 sag "FEHLT Waermezonen: $*"
 	s=; for n; do s="$s/{\"Name\": \"$n\"/d;"; done
 	sed "$s" $E | tr -d '\n' | sed 's/, *\]/ ]/g' >/dev/yunluo-waerme/config.json; chmod 0644 /dev/yunluo-waerme/config.json
 }

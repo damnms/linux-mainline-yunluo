@@ -4,12 +4,13 @@
 # Drei Starts hintereinander ohne "bleib": Bootloader. Sonst wechselt der nach sieben Versuchen auf Slot A.
 export PATH=/bin
 /bin/busybox --install -s /bin
-sag() { echo "rettung: $*" >/dev/kmsg; }
+sag() { echo "<6>rettung: $*" >/dev/kmsg; }
+fehl() { echo "<3>rettung: $*" >/dev/kmsg; }
 # Die Alltagsversion meldet nur Fehler und hat keine Konsole ueber USB
 if [ -e /alltag ]; then info() { :; }; else info() { sag "$@"; }; fi
 info "laeuft"
 # Nur die gebrauchten Geraete, unter festem Namen. Spaeter darf die Domaene keine mehr anlegen
-knoten() { mknod -m 600 /dev/$2 $1 $(tr : ' ' <$3/dev) || sag "kein /dev/$2"; }
+knoten() { mknod -m 600 /dev/$2 $1 $(tr : ' ' <$3/dev) || fehl "kein /dev/$2"; }
 knoten c watchdog0 /sys/class/watchdog/watchdog0
 
 if [ ! -e /alltag ]; then
@@ -32,7 +33,7 @@ fi
 zaehle() {
 	n=$(dd if=$1 bs=512 skip=$2 count=1 2>/dev/null | head -n1 | tr -dc 0-9); n=$((${n:-0} + 1)); [ $n -lt 100 ] || n=1
 	z=$n; [ $n -le 3 ] || z=0
-	echo "$3$z" | dd of=$1 bs=512 seek=$2 conv=sync,notrunc,fsync 2>/dev/null || sag "Zaehler der Fehlstarts nicht geschrieben"
+	echo "$3$z" | dd of=$1 bs=512 seek=$2 conv=sync,notrunc,fsync 2>/dev/null || fehl "Zaehler der Fehlstarts nicht geschrieben"
 	if [ $n -gt 3 ]; then sag "dreimal nicht fertig gestartet, Neustart in den Bootloader"; sleep 1; neustart bootloader; sleep 60; fi
 	info "Fehlstarts davor: $((n - 1))"
 }

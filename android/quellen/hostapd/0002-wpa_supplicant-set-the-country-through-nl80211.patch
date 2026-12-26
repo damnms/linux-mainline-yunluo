@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:30:00 +0100
+Subject: [PATCH] wpa_supplicant: set the country through nl80211 without the
+ driver command
+
+The AIDL service sets the country with the driver command COUNTRY, which
+only the WiFi drivers of Android vendors have. With a driver of mainline
+Linux it fails, and the device stays with the rules for the whole world.
+
+Ask nl80211 for the country when the command fails.
+---
+ wpa_supplicant/aidl/sta_iface.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/wpa_supplicant/aidl/sta_iface.cpp b/wpa_supplicant/aidl/sta_iface.cpp
+index 3627bbe1..95a1a8d2 100644
+--- a/wpa_supplicant/aidl/sta_iface.cpp
++++ b/wpa_supplicant/aidl/sta_iface.cpp
+@@ -1443,10 +1443,11 @@ ndk::ScopedAStatus StaIface::setCountryCodeInternal(
+ 	if (code.size() != 2) {
+ 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+ 	}
++	const std::string alpha2(std::begin(code), std::end(code));
+ 	ndk::ScopedAStatus status = doOneArgDriverCommand(
+-		wpa_s, kSetCountryCode,
+-		std::string(std::begin(code), std::end(code)));
+-	if (!status.isOk()) {
++		wpa_s, kSetCountryCode, alpha2);
++	// Drivers of mainline Linux have no such command, cfg80211 does it for them.
++	if (!status.isOk() && wpa_drv_set_country(wpa_s, alpha2.c_str()) < 0) {
+ 		return status;
+ 	}
+ 	struct p2p_data *p2p = wpa_s->global->p2p;
+-- 

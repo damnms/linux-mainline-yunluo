@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:30:00 +0100
+Subject: [PATCH] dumb: do not report a GPU as an error
+
+The generic driver tries every DRM node. The node of a GPU has no dumb
+buffers, so each process that maps a buffer logged three errors.
+---
+ dumb_driver.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dumb_driver.c b/dumb_driver.c
+index 35f6060..1263e2f 100644
+--- a/dumb_driver.c
++++ b/dumb_driver.c
+@@ -53,7 +53,7 @@ static int dumb_driver_check_caps(struct driver *drv)
+ 	    drmGetCap(drv->fd, DRM_CAP_PRIME, &prime_cap) ||
+ 	    (prime_cap & (DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT)) !=
+ 		    (DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT)) {
+-		drv_loge("dumb backend requires dumb buffers and PRIME import/export\n");
++		drv_logd("dumb backend requires dumb buffers and PRIME import/export\n");
+ 		return -ENODEV;
+ 	}
+ 

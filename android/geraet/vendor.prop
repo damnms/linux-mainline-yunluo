@@ -20,3 +20,5 @@ qemu.hw.mainkeys=0
 ro.vendor.v4l2_codec2.encode_concurrent_instances=4
 # Wi-Fi Direct sucht ueber eine eigene Schnittstelle ohne Netzwerkgeraet, wlan0 bleibt daneben verbunden
 wifi.direct.interface=p2p-dev-wlan0
+# Bluetooth-Geraeteklasse: Computer, Bauform Tablet. Dienste: Vernetzung, Aufnahme, Dateiuebertragung, Telefonie
+bluetooth.device.class_of_device=90,1,28

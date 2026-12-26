@@ -2,7 +2,7 @@
 # intern WURZEL: internen Speicher einbinden. Nur LUN 2 bekommt ein Blockgeraet (scsi_mod.scan=manual), die Boot-LUNs nie.
 # Danach sind alle Partitionen schreibgeschuetzt, die Android nicht gehoeren: Kalibrierung, Bootloader, Slot A.
 B=/rettung/busybox; R=$1
-sag() { echo "rettung: $*"; }
+sag() { echo "<3>rettung: $*"; }
 i=0; until $B ls $R/sys/bus/scsi/devices 2>/dev/null | $B grep -q ':49488$'; do
 	[ $i -lt 150 ] || { sag "interner Speicher meldet sich nicht"; exit 1; }
 	$B sleep 0.1; i=$((i + 1))
@@ -23,4 +23,4 @@ for p in $D/$d/$d*; do
 		$B rm -f $R/dev/$g ;;
 	esac
 done
-[ -e /rettung/alltag ] || sag "interner Speicher $d, beschreibbar:$frei, gesperrt: $zu"
+[ -e /rettung/alltag ] || echo "<6>rettung: interner Speicher $d, beschreibbar:$frei, gesperrt: $zu"

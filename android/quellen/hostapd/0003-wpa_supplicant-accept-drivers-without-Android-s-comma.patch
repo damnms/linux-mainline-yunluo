@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:30:00 +0100
+Subject: [PATCH] wpa_supplicant: accept drivers without Android's commands
+
+The AIDL service asks the driver for the MAC address and gives it hints
+about filters, power save and the coexistence with Bluetooth, all with
+private commands of Android. A driver of mainline Linux has none of them,
+so every call failed.
+
+Take the address from the supplicant itself. Treat the hints as done if
+the driver knows no private command at all, it decides on its own.
+---
+ wpa_supplicant/aidl/sta_iface.cpp | 40 ++++++++++++++++++++++++-------
+ 1 file changed, 32 insertions(+), 8 deletions(-)
+
+diff --git a/wpa_supplicant/aidl/sta_iface.cpp b/wpa_supplicant/aidl/sta_iface.cpp
+index 95a1a8d..b1577e5 100644
+--- a/wpa_supplicant/aidl/sta_iface.cpp
++++ b/wpa_supplicant/aidl/sta_iface.cpp
+@@ -137,6 +137,25 @@ ndk::ScopedAStatus doZeroArgDriverCommand(
+ 	return ndk::ScopedAStatus::ok();
+ }
+ 
++// Hints for filters, power save and the coexistence with Bluetooth. A driver of
++// mainline Linux has no private commands and does all of this on its own.
++ndk::ScopedAStatus doDriverHint(struct wpa_supplicant *wpa_s, const char *cmd)
++{
++	ndk::ScopedAStatus status = doZeroArgDriverCommand(wpa_s, cmd);
++	if (!status.isOk() &&
++		!doZeroArgDriverCommand(wpa_s, kGetMacAddress).isOk()) {
++		return ndk::ScopedAStatus::ok();
++	}
++	return status;
++}
++
++ndk::ScopedAStatus doDriverHint(
++	struct wpa_supplicant *wpa_s, const char *cmd, uint8_t arg)
++{
++	std::string cmd_str = std::string(cmd) + " " + std::to_string(arg);
++	return doDriverHint(wpa_s, cmd_str.c_str());
++}
++
+ ndk::ScopedAStatus doOneArgDriverCommand(
+ 	struct wpa_supplicant *wpa_s, const char *cmd, uint8_t arg)
+ {
+@@ -1360,7 +1379,12 @@ StaIface::getMacAddressInternal()
+ 		sizeof(driver_cmd_reply_buf));
+ 	// Reply is of the format: "Macaddr = XX:XX:XX:XX:XX:XX"
+ 	std::string reply_str = driver_cmd_reply_buf;
+-	if (ret < 0 || reply_str.empty() ||
++	// Drivers of mainline Linux have no such command
++	if (ret < 0) {
++		return {std::vector<uint8_t>(wpa_s->own_addr,
++			wpa_s->own_addr + ETH_ALEN), ndk::ScopedAStatus::ok()};
++	}
++	if (reply_str.empty() ||
+ 		reply_str.find("=") == std::string::npos) {
+ 		return {std::vector<uint8_t>(),
+ 			createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
+@@ -1381,18 +1405,18 @@ StaIface::getMacAddressInternal()
+ 
+ ndk::ScopedAStatus StaIface::startRxFilterInternal()
+ {
+-	return doZeroArgDriverCommand(retrieveIfacePtr(), kStartRxFilter);
++	return doDriverHint(retrieveIfacePtr(), kStartRxFilter);
+ }
+ 
+ ndk::ScopedAStatus StaIface::stopRxFilterInternal()
+ {
+-	return doZeroArgDriverCommand(retrieveIfacePtr(), kStopRxFilter);
++	return doDriverHint(retrieveIfacePtr(), kStopRxFilter);
+ }
+ 
+ ndk::ScopedAStatus StaIface::addRxFilterInternal(
+ 	RxFilterType type)
+ {
+-	return doOneArgDriverCommand(
++	return doDriverHint(
+ 		retrieveIfacePtr(), kAddRxFilter,
+ 		convertAidlRxFilterTypeToInternal(type));
+ }
+@@ -1400,7 +1424,7 @@ ndk::ScopedAStatus StaIface::addRxFilterInternal(
+ ndk::ScopedAStatus StaIface::removeRxFilterInternal(
+ 	RxFilterType type)
+ {
+-	return doOneArgDriverCommand(
++	return doDriverHint(
+ 		retrieveIfacePtr(), kRemoveRxFilter,
+ 		convertAidlRxFilterTypeToInternal(type));
+ }
+@@ -1408,7 +1432,7 @@ ndk::ScopedAStatus StaIface::removeRxFilterInternal(
+ ndk::ScopedAStatus StaIface::setBtCoexistenceModeInternal(
+ 	BtCoexistenceMode mode)
+ {
+-	return doOneArgDriverCommand(
++	return doDriverHint(
+ 		retrieveIfacePtr(), kSetBtCoexistenceMode,
+ 		convertAidlBtCoexModeToInternal(mode));
+ }
+@@ -1421,7 +1445,7 @@ ndk::ScopedAStatus StaIface::setBtCoexistenceScanModeEnabledInternal(bool enable
+ 	} else {
+ 		cmd = kSetBtCoexistenceScanStop;
+ 	}
+-	return doZeroArgDriverCommand(retrieveIfacePtr(), cmd);
++	return doDriverHint(retrieveIfacePtr(), cmd);
+ }
+ 
+ ndk::ScopedAStatus StaIface::setSuspendModeEnabledInternal(bool enable)
+@@ -1432,7 +1456,7 @@ ndk::ScopedAStatus StaIface::setSuspendModeEnabledInternal(bool enable)
+ 	} else {
+ 		cmd = kSetSupendModeDisabled;
+ 	}
+-	return doZeroArgDriverCommand(retrieveIfacePtr(), cmd);
++	return doDriverHint(retrieveIfacePtr(), cmd);
+ }
+ 
+ ndk::ScopedAStatus StaIface::setCountryCodeInternal(
