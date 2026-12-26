@@ -179,7 +179,7 @@ static inline void uuid_to_str(struct TEEC_UUID *uuid, char *buf)
 {
 	int ret = 0;
 
-	ret = snprintf(buf, UUID_STRING_LENGTH,
+	ret = snprintf(buf, UUID_STRING_LENGTH + 1,
 			"%08x%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
 			uuid->timeLow, uuid->timeMid,
 			uuid->timeHiAndVersion,
@@ -481,15 +481,15 @@ static ssize_t list_ut_drv_show(struct device *cd,
 				struct device_attribute *attr, char *buf)
 {
 	struct ut_drv_entry *entry;
-	char uuid_str[UUID_STRING_LENGTH] = {0};
-	char *s = buf;
+	char uuid_str[UUID_STRING_LENGTH + 1] = {0};
+	int len = 0;
 
 	list_for_each_entry(entry, &ut_drv_list, list) {
 		uuid_to_str(&entry->uuid, uuid_str);
-		s += snprintf(s, UUID_STRING_LENGTH, "%s\n", uuid_str);
+		len += sysfs_emit_at(buf, len, "%s\n", uuid_str);
 	}
 
-	return (ssize_t)(s - buf);
+	return len;
 }
 static DEVICE_ATTR_RO(list_ut_drv);
 

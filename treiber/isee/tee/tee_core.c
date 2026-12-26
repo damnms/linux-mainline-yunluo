@@ -335,6 +335,7 @@ static int params_to_user(struct tee_context *ctx,
 		case TEE_IOCTL_PARAM_ATTR_TYPE_MEMREF_INOUT:
 			if (ctx_put(ctx, (u64)p->u.memref.size, &up->b))
 				return -EFAULT;
+			break;
 		default:
 			break;
 		}
@@ -729,7 +730,7 @@ static int tee_ioctl_shm_id(struct tee_context *ctx, unsigned long uaddr)
 	mutex_unlock(&teedev->mutex);
 
 	if (shm_found == 0) {
-		IMSG_ERROR("Failed to find the shm with uaddr = %llx\n", uaddr);
+		IMSG_ERROR("Failed to find the shm with uaddr = %lx\n", uaddr);
 		return -EINVAL;
 	}
 
