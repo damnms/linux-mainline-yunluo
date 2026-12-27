@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 01:06:37 +0100
+Subject: [PATCH 015/230] media: i2c: gc08a3: Report the link frequency of the
+ mode
+
+V4L2_CID_LINK_FREQ stays at 336 MHz when the sensor runs in 1920x1080,
+where the registers set 207 MHz. A receiver then prepares for a rate
+that the sensor does not send with. Update the control with the mode.
+
+Claude Code (Anthropic) wrote the code and this text.
+
+Fixes: 1ad0cd5ed61b ("media: i2c: Add GC08A3 image sensor driver")
+---
+ drivers/media/i2c/gc08a3.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/gc08a3.c b/drivers/media/i2c/gc08a3.c
+index bc7a4aacc..f835466ff 100644
+--- a/drivers/media/i2c/gc08a3.c
++++ b/drivers/media/i2c/gc08a3.c
+@@ -71,9 +71,14 @@ static const char *const gc08a3_test_pattern_menu[] = {
+ 	"Solid Red", "Solid Green", "Solid Blue", "Solid Yellow",
+ };
+ 
++enum {
++	GC08A3_LINK_FREQ_336MHZ,
++	GC08A3_LINK_FREQ_207MHZ,
++};
++
+ static const s64 gc08a3_link_freq_menu_items[] = {
+-	(336 * HZ_PER_MHZ),
+-	(207 * HZ_PER_MHZ),
++	[GC08A3_LINK_FREQ_336MHZ] = 336 * HZ_PER_MHZ,
++	[GC08A3_LINK_FREQ_207MHZ] = 207 * HZ_PER_MHZ,
+ };
+ 
+ static const char *const gc08a3_supply_name[] = {
+@@ -551,6 +556,7 @@ struct gc08a3_mode {
+ 	u32 hts; /* Horizontal timining size */
+ 	u32 vts_def; /* Default vertical timining size */
+ 	u32 vts_min; /* Min vertical timining size */
++	u32 link_freq_index;
+ };
+ 
+ /* Declare modes in order, from biggest to smallest height. */
+@@ -566,6 +572,7 @@ static const struct gc08a3_mode gc08a3_modes[] = {
+ 		.hts = 3640,
+ 		.vts_def = 2548,
+ 		.vts_min = 2548,
++		.link_freq_index = GC08A3_LINK_FREQ_336MHZ,
+ 	},
+ 	{
+ 		/* 1920*1080@60fps */
+@@ -578,6 +585,7 @@ static const struct gc08a3_mode gc08a3_modes[] = {
+ 		.hts = 3640,
+ 		.vts_def = 1276,
+ 		.vts_min = 1276,
++		.link_freq_index = GC08A3_LINK_FREQ_207MHZ,
+ 	},
+ };
+ 
+@@ -690,6 +698,12 @@ static int gc08a3_update_cur_mode_controls(struct gc08a3 *gc08a3,
+ 		return ret;
+ 	}
+ 
++	ret = __v4l2_ctrl_s_ctrl(gc08a3->link_freq, mode->link_freq_index);
++	if (ret) {
++		dev_err(gc08a3->dev, "link frequency update failed\n");
++		return ret;
++	}
++
+ 	return 0;
+ }
+ 

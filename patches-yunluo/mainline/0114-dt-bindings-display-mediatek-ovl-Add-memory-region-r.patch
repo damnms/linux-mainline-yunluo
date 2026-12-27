@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:43:49 +0100
+Subject: [PATCH 114/230] dt-bindings: display: mediatek: ovl: Add
+ memory-region, resets and paths
+
+A bootloader can leave OVL scanning out a framebuffer. Let the node refer
+to the reserved memory of that buffer, so that it stays mapped in the IOMMU
+until the driver takes over. MMSYS of MT6789 can reset OVL. The driver
+needs that to stop the scanout of the bootloader cleanly.
+
+The overlay reads the layers from memory. Describe its paths there, so
+that the driver can ask for bandwidth. The second one is for the share
+of the traffic that has a deadline.
+
+Do not name the path "dma-mem": The kernel takes the target of that one
+for the DMA parent of the device and translates its addresses there.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../display/mediatek/mediatek,ovl.yaml        | 19 +++++++++++++++++++
+ include/dt-bindings/reset/mt6789-resets.h     |  3 +++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/display/mediatek/mediatek,ovl.yaml b/Documentation/devicetree/bindings/display/mediatek/mediatek,ovl.yaml
+index 6ffcf4fa1..4d224f2ce 100644
+--- a/Documentation/devicetree/bindings/display/mediatek/mediatek,ovl.yaml
++++ b/Documentation/devicetree/bindings/display/mediatek/mediatek,ovl.yaml
+@@ -70,6 +70,25 @@ properties:
+     minItems: 1
+     maxItems: 2
+ 
++  interconnects:
++    items:
++      - description: Path of the layers to the memory
++      - description: The same path for the real time share of the traffic
++
++  interconnect-names:
++    items:
++      - const: srt-mem
++      - const: hrt-mem
++
++  memory-region:
++    description:
++      Framebuffer the bootloader scans out. With iommu-addresses in the
++      reserved memory node it stays mapped until the driver takes over.
++    maxItems: 1
++
++  resets:
++    maxItems: 1
++
+   mediatek,gce-client-reg:
+     description: The register of client driver can be configured by gce with
+       4 arguments defined in this property, such as phandle of gce, subsys id,
+diff --git a/include/dt-bindings/reset/mt6789-resets.h b/include/dt-bindings/reset/mt6789-resets.h
+index 43a89940d..d4dc306c0 100644
+--- a/include/dt-bindings/reset/mt6789-resets.h
++++ b/include/dt-bindings/reset/mt6789-resets.h
+@@ -11,4 +11,7 @@
+ #define MT6789_INFRA_RST2_UFS_UNIPRO_SWRST	2
+ #define MT6789_INFRA_RST3_UFS_AES_SWRST		3
+ 
++/* MMSYS, SW0_RST_B: the bit number, as in the clock gates */
++#define MT6789_MMSYS_RST0_DISP_OVL0		2
++
+ #endif  /* _DT_BINDINGS_RESET_CONTROLLER_MT6789 */

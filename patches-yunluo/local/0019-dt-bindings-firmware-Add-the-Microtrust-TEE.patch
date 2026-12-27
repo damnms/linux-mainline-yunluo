@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 23:32:20 +0100
-Subject: [PATCH 19/21] dt-bindings: firmware: Add the Microtrust TEE
+Subject: [PATCH 19/22] dt-bindings: firmware: Add the Microtrust TEE
 
 Not for mainline: the only driver is the one of the vendor, out of tree.
 Describe the node that it looks for, and the prefix of the vendor.

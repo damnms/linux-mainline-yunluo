@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:54 +0100
-Subject: [PATCH 147/200] power: supply: Add driver for the Xiaomi Redmi Pad
+Subject: [PATCH 147/230] power: supply: Add driver for the Xiaomi Redmi Pad
  battery
 
 The charger of the tablet does not see the temperature of the battery. This
@@ -10,10 +10,10 @@ allows charging only while the readings are plausible, the temperature is
 in range and the limits of the charger are in place. Everything else stops
 it, through I2C and through the charge enable pin.
 
-It chooses the charge current: at most 704 mA up to 5 degrees, the step of
-the vendor, at most 512 mA with an input of 500 mA, and less when the
-thermistors at the charger or on the board get warm. If one of these is
-unreadable, it charges with 512 mA.
+It chooses the charge current: at most 704 mA up to 5 degrees and 2340 mA
+up to 10 degrees, the steps of the vendor, at most 512 mA with an input of
+500 mA, and less when the thermistors at the charger or on the board get
+warm. If one of these is unreadable, it charges with 512 mA.
 
 The state of charge comes from the coulomb counter of the PMIC, bounded by
 the open circuit voltage. The shown value follows slowly, by 1 % at a time
@@ -37,9 +37,9 @@ with 2 A. Cold, heat and a missing thermistor were simulated only.
  .../testing/sysfs-class-power-xiaomi-yunluo   |   35 +
  drivers/power/supply/Kconfig                  |   12 +
  drivers/power/supply/Makefile                 |    1 +
- drivers/power/supply/xiaomi-yunluo-battery.c  | 1381 +++++++++++++++++
+ drivers/power/supply/xiaomi-yunluo-battery.c  | 1392 +++++++++++++++++
  drivers/power/supply/xiaomi-yunluo-soc.h      |  369 +++++
- 5 files changed, 1798 insertions(+)
+ 5 files changed, 1809 insertions(+)
  create mode 100644 Documentation/ABI/testing/sysfs-class-power-xiaomi-yunluo
  create mode 100644 drivers/power/supply/xiaomi-yunluo-battery.c
  create mode 100644 drivers/power/supply/xiaomi-yunluo-soc.h
@@ -122,10 +122,10 @@ index f3c0d1006..c25e0098d 100644
  obj-$(CONFIG_AXP20X_POWER)	+= axp20x_usb_power.o
 diff --git a/drivers/power/supply/xiaomi-yunluo-battery.c b/drivers/power/supply/xiaomi-yunluo-battery.c
 new file mode 100644
-index 000000000..af233036d
+index 000000000..33d99cc6a
 --- /dev/null
 +++ b/drivers/power/supply/xiaomi-yunluo-battery.c
-@@ -0,0 +1,1381 @@
+@@ -0,0 +1,1392 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Battery of the Xiaomi Redmi Pad (yunluo): temperature, voltage, current,
@@ -188,10 +188,13 @@ index 000000000..af233036d
 +/* 4100 mV, rounded down to a step of the charger */
 +#define YB_WARM_CV_UV		4096000
 +#define YB_WARM_RESUME_UV	4050000
-+/* Up to 5.0 degrees at most 704 mA. The vendor allows 2340 mA above that. */
++/* Up to 5.0 degrees at most 704 mA, up to 10.0 degrees at most 2340 mA */
 +#define YB_CHILLY_ENTER		50
 +#define YB_CHILLY_LEAVE		56
 +#define YB_CHILLY_UA		704000
++#define YB_COOL_ENTER		100
++#define YB_COOL_LEAVE		106
++#define YB_COOL_UA		2340000
 +
 +/* With an input of 500 mA, or without knowing how warm the board is */
 +#define YB_SMALL_INPUT_UA	500000
@@ -285,8 +288,8 @@ index 000000000..af233036d
 +};
 +
 +/*
-+ * The vendor goes to 1800 mA at 40 degrees and to 1700 mA at 56 degrees with
-+ * the screen off. Do more, this also covers use with the screen on.
++ * With the screen off the vendor stays at 1800 mA from 40 to 56 degrees. Do
++ * more, this also covers use with the screen on.
 + */
 +static const struct yb_derate yb_derate_board[] = {
 +	{ 400, 1792000 }, { 430, 1024000 }, { 460, YB_SMALL_UA }, { 520, 0 },
@@ -301,6 +304,7 @@ index 000000000..af233036d
 +};
 +
 +struct yb_zone {
++	bool cool;
 +	bool chilly;
 +	bool cold;
 +	bool hot;
@@ -471,6 +475,8 @@ index 000000000..af233036d
 +{
 +	int i, ua = yb->psy->battery_info->constant_charge_current_max_ua;
 +
++	if (yb->zone.cool)
++		ua = min(ua, YB_COOL_UA);
 +	if (yb->zone.chilly)
 +		ua = min(ua, YB_CHILLY_UA);
 +	if (input_ua <= YB_SMALL_INPUT_UA)
@@ -571,6 +577,11 @@ index 000000000..af233036d
 +		z->cold = true;
 +	else if (temp >= YB_COLD_RESUME)
 +		z->cold = false;
++
++	if (temp <= YB_COOL_ENTER)
++		z->cool = true;
++	else if (temp >= YB_COOL_LEAVE)
++		z->cool = false;
 +
 +	if (temp <= YB_CHILLY_ENTER)
 +		z->chilly = true;

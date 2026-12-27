@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 10:49:32 +0100
-Subject: [PATCH 12/21] power: supply: bq25890: Add a 9 V input for the SY6970
+Subject: [PATCH 12/22] power: supply: bq25890: Add a 9 V input for the SY6970
 
 Not for mainline: only one power supply has been tried with it. Nothing asks
 for 9 V unless the battery driver does.
@@ -11,26 +11,31 @@ when the charger asks for it through D+ and D-. Let a battery driver in the
 kernel request that with the input voltage limit. 12 V stays locked.
 
 Charging is off while the voltage changes. With 9 V the input is limited to
-1.5 A and backs off below 8.2 V, and the battery gets up to 2304 mA. The
-voltage is read every second. Anything outside of 8.1 V to 9.9 V, a charger
-that no longer reports the high voltage or an ADC that has stopped lead
-back to 5 V with 500 mA until the power supply is unplugged. D+ and D- stay
-with the charger until the voltage is down, and so does the lock of the
-boost mode. Suspend, remove and shutdown go back to 5 V first.
+2050 mA and backs off below 8.2 V, and the battery gets up to 3584 mA. A
+power supply that switches off for less than two seconds gets another try
+with 1400 mA and 2368 mA, and stays at 5 V when it does so again. These
+currents and the case of the weak power supply are those of the vendor.
 
-The meaning of the bits is the one of the vendor kernel,
-drivers/power/supply/bq2589x_charger.c, GPL-2.0.
+The voltage is read every second. Anything outside of 8.1 V to 9.9 V, a
+charger that no longer reports the high voltage or an ADC that has stopped
+lead back to 5 V with 500 mA until the power supply is unplugged. D+ and D-
+stay with the charger until the voltage is down, and so does the lock of
+the boost mode. Suspend, remove and shutdown go back to 5 V first.
 
-Claude Code (Anthropic) wrote the code and this text. The Xiaomi Redmi Pad
-charged with it for 21 minutes at 8.8 to 9.0 V and went back to 5 V when
-the power supply was unplugged. The faults were tested in QEMU with a
-simulated charger only.
+The meaning of the bits and the currents are those of the vendor kernel,
+drivers/power/supply/bq2589x_charger.c and mtk_basic_charger.c, GPL-2.0.
+
+Claude Code (Anthropic) wrote the code and this text. With limits of
+1500 mA and 2304 mA the Xiaomi Redmi Pad charged with it for 21 minutes at
+8.8 to 9.0 V and went back to 5 V when the power supply was unplugged. The
+limits above, the weak power supply and the faults were tested in QEMU with
+a simulated charger only.
 ---
- drivers/power/supply/bq25890_charger.c | 305 ++++++++++++++++++++++++-
- 1 file changed, 298 insertions(+), 7 deletions(-)
+ drivers/power/supply/bq25890_charger.c | 336 ++++++++++++++++++++++++-
+ 1 file changed, 330 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
-index 600e52dcc..4d26ef2d1 100644
+index 600e52dcc..47ed0e910 100644
 --- a/drivers/power/supply/bq25890_charger.c
 +++ b/drivers/power/supply/bq25890_charger.c
 @@ -37,6 +37,7 @@
@@ -41,20 +46,27 @@ index 600e52dcc..4d26ef2d1 100644
  /* Give up on the port type after this many tries with nothing usable */
  #define BQ25890_DETECT_TRIES		4
  #define BQ25890_DETECT_RETRY_MS		2000
-@@ -49,6 +50,23 @@
+@@ -49,6 +50,30 @@
  #define BQ25890_BOOST_MAX_uV		5300000
  #define BQ25890_BOOST_CHECK_MS		1000
  
 +/*
-+ * 9 V input, SY6970 only. The power supply has to deliver 13.5 W for that, and
-+ * at 8.2 V the charger takes less current.
++ * 9 V input, SY6970 only, with the currents of the vendor: 2050 mA, and
++ * 3600 mA rounded down to a step of the charger. At 8.2 V the charger takes
++ * less current.
++ *
++ * A power supply that switches off for a moment is too weak for that. As the
++ * vendor does, ask it for 11 W then: 1400 mA, and 2400 mA rounded down.
 + */
 +#define BQ25890_HV_uV			9000000
 +#define BQ25890_HV_MIN_uV		8100000
 +#define BQ25890_HV_MAX_uV		9900000
 +#define BQ25890_HV_LOW_uV		5600000	/* back at 5 V */
-+#define BQ25890_HV_IINLIM_uA		1500000
-+#define BQ25890_HV_ICHG_uA		2304000
++#define BQ25890_HV_IINLIM_uA		2050000
++#define BQ25890_HV_ICHG_uA		3584000
++#define BQ25890_HV_WEAK_IINLIM_uA	1400000
++#define BQ25890_HV_WEAK_ICHG_uA		2368000
++#define BQ25890_HV_WEAK_MS		2000
 +#define BQ25890_HV_VINDPM_8V2		56
 +#define BQ25890_HV_CHECK_MS		1000
 +#define BQ25890_HV_GOOD			2	/* readings in a row */
@@ -65,7 +77,7 @@ index 600e52dcc..4d26ef2d1 100644
  enum bq25890_chip_version {
  	BQ25890,
  	BQ25892,
-@@ -65,6 +83,13 @@ static const char *const bq25890_chip_name[] = {
+@@ -65,6 +90,13 @@ static const char *const bq25890_chip_name[] = {
  	"SY6970",
  };
  
@@ -79,7 +91,7 @@ index 600e52dcc..4d26ef2d1 100644
  enum bq25890_fields {
  	F_EN_HIZ, F_EN_ILIM, F_IINLIM,				     /* Reg00 */
  	F_BHOT, F_BCOLD, F_VINDPM_OFS,				     /* Reg01 */
-@@ -173,6 +198,14 @@ struct bq25890_device {
+@@ -173,6 +205,16 @@ struct bq25890_device {
  	bool boost;
  	bool boost_failed;	/* the chip clears the fault when it is read */
  
@@ -88,18 +100,22 @@ index 600e52dcc..4d26ef2d1 100644
 +	enum bq25890_hv_state hv_state;
 +	bool hv_fault;		/* the voltage was wrong */
 +	bool hv_blocked;	/* not with this power supply */
++	bool hv_lost;		/* the input vanished while it was at 9 V */
++	bool hv_weak;		/* this power supply gets the lower limits */
 +	int hv_good;
 +	unsigned long hv_deadline;
 +
  	struct mutex lock; /* protect state data */
  };
  
-@@ -550,9 +583,11 @@ static u32 bq25890_ichg_cap(struct bq25890_device *bq)
+@@ -550,9 +592,14 @@ static u32 bq25890_ichg_cap(struct bq25890_device *bq)
  	if (bq->usb_type == POWER_SUPPLY_USB_TYPE_CDP)
  		cap = min(cap, BQ25890_IINLIM_CDP_uA);
  
--	return cap;
-+	return bq->hv_state == HV_ON ? max(cap, BQ25890_HV_ICHG_uA) : cap;
++	if (bq->hv_state == HV_ON)
++		cap = max(cap, bq->hv_weak ? BQ25890_HV_WEAK_ICHG_uA : BQ25890_HV_ICHG_uA);
++
+ 	return cap;
  }
  
 +static int bq25890_hv_set(struct bq25890_device *bq, int uv);
@@ -107,7 +123,7 @@ index 600e52dcc..4d26ef2d1 100644
  static int bq25890_power_supply_get_property(struct power_supply *psy,
  					     enum power_supply_property psp,
  					     union power_supply_propval *val)
-@@ -648,6 +683,10 @@ static int bq25890_power_supply_get_property(struct power_supply *psy,
+@@ -648,6 +695,10 @@ static int bq25890_power_supply_get_property(struct power_supply *psy,
  		val->intval = bq25890_find_val(ret, TBL_IINLIM);
  		break;
  
@@ -118,7 +134,7 @@ index 600e52dcc..4d26ef2d1 100644
  	case POWER_SUPPLY_PROP_CURRENT_NOW:	/* I_BAT now */
  		/*
  		 * This is ADC-sampled immediate charge current supplied
-@@ -780,7 +819,7 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
+@@ -780,7 +831,7 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
  
  	switch (psp) {
  	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
@@ -127,7 +143,7 @@ index 600e52dcc..4d26ef2d1 100644
  		scoped_guard(mutex, &bq->lock) {
  			maxval = bq25890_ichg_cap(bq);
  			lval = bq25890_find_idx(min(val->intval, maxval), TBL_ICHG);
-@@ -800,11 +839,16 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
+@@ -800,11 +851,16 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
  			ret = bq25890_field_write(bq, F_IINLIM, lval);
  		}
  		return ret;
@@ -145,7 +161,7 @@ index 600e52dcc..4d26ef2d1 100644
  				      bq25890_field_write(bq, F_CHG_CFG, 1);
  			return ret;
  		case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
-@@ -837,8 +881,9 @@ static int bq25890_power_supply_property_is_writeable(struct power_supply *psy,
+@@ -837,8 +893,9 @@ static int bq25890_power_supply_property_is_writeable(struct power_supply *psy,
  	case POWER_SUPPLY_PROP_ONLINE:
  		return true;
  	/*
@@ -157,7 +173,7 @@ index 600e52dcc..4d26ef2d1 100644
  	 */
  	default:
  		return false;
-@@ -977,6 +1022,234 @@ static int bq25890_set_port_limit(struct bq25890_device *bq, u32 ua)
+@@ -977,6 +1034,255 @@ static int bq25890_set_port_limit(struct bq25890_device *bq, u32 ua)
  				   bq25890_find_idx(bq25890_iinlim_cap(bq), TBL_IINLIM));
  }
  
@@ -218,8 +234,9 @@ index 600e52dcc..4d26ef2d1 100644
 +	if (bq25890_hv_limits_off(bq))
 +		dev_err(bq->dev, "Cannot reset the limits for 9 V input\n");
 +	bq25890_dpdm_to_charger(bq, false);
++	bq->hv_lost = bq->hv_state == HV_ON;
 +	bq->hv_state = HV_OFF;
-+	/* It can also have been a loose contact, see bq25890_detect_update() */
++	/* Until bq25890_hv_source() knows more */
 +	bq->hv_blocked = true;
 +}
 +
@@ -247,6 +264,25 @@ index 600e52dcc..4d26ef2d1 100644
 +
 +	guard(mutex)(&bq->lock);
 +	bq25890_hv_reset(bq);
++}
++
++/*
++ * A source is there after some milliseconds without one. If it was gone for a
++ * moment only, it is the same one, and it gets one more try with 9 V. After
++ * that it stays at 5 V.
++ */
++static void bq25890_hv_source(struct bq25890_device *bq, s64 gone)
++{
++	if (gone >= BQ25890_HV_WEAK_MS) {
++		bq->hv_weak = false;
++		bq->hv_blocked = false;
++	} else if (bq->hv_lost && !bq->hv_weak) {
++		dev_info(bq->dev, "The power supply is too weak for %u mA at 9 V\n",
++			 BQ25890_HV_IINLIM_uA / 1000);
++		bq->hv_weak = true;
++		bq->hv_blocked = false;
++	}
++	bq->hv_lost = false;
 +}
 +
 +/* Ask a dedicated charging port for 9 V, or go back to 5 V */
@@ -306,7 +342,7 @@ index 600e52dcc..4d26ef2d1 100644
 +		return ret;
 +
 +	/* Not bq25890_set_port_limit(), that is for 5 V */
-+	bq->iinlim_port = BQ25890_HV_IINLIM_uA;
++	bq->iinlim_port = bq->hv_weak ? BQ25890_HV_WEAK_IINLIM_uA : BQ25890_HV_IINLIM_uA;
 +	return bq25890_field_write(bq, F_IINLIM,
 +				   bq25890_find_idx(bq25890_iinlim_cap(bq), TBL_IINLIM));
 +}
@@ -342,7 +378,8 @@ index 600e52dcc..4d26ef2d1 100644
 +			if (bq25890_hv_on(bq))
 +				break;
 +			bq->hv_state = HV_ON;
-+			dev_info(bq->dev, "Input at %d mV\n", uv / 1000);
++			dev_info(bq->dev, "Input at %d mV, up to %u mA\n", uv / 1000,
++				 bq25890_iinlim_cap(bq) / 1000);
 +			power_supply_changed(bq->charger);
 +		} else if (late) {
 +			if (uv >= BQ25890_HV_LOW_uV)
@@ -392,7 +429,7 @@ index 600e52dcc..4d26ef2d1 100644
  /*
   * The chip looks at D+ and D- and sets its own input current limit from the
   * result, up to 3.25 A. So charging is off meanwhile, and the driver replaces
-@@ -1003,6 +1276,7 @@ static void bq25890_detect_stop(struct bq25890_device *bq)
+@@ -1003,6 +1309,7 @@ static void bq25890_detect_stop(struct bq25890_device *bq)
  	bq->detect_gen++;
  	bq->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
  	cancel_delayed_work(&bq->detect_work);
@@ -400,16 +437,16 @@ index 600e52dcc..4d26ef2d1 100644
  
  	if (bq25890_set_port_limit(bq, BQ25890_IINLIM_UNKNOWN_uA))
  		dev_err(bq->dev, "Cannot limit the input current\n");
-@@ -1023,6 +1297,8 @@ static void bq25890_detect_update(struct bq25890_device *bq, bool online)
+@@ -1023,6 +1330,8 @@ static void bq25890_detect_update(struct bq25890_device *bq, bool online)
  		return;
  
  	bq->port_online = online;
-+	if (online && ktime_ms_delta(now, bq->lost_time) >= BQ25890_SAG_MS)
-+		bq->hv_blocked = false;
++	if (online)
++		bq25890_hv_source(bq, ktime_ms_delta(now, bq->lost_time));
  	if (!online) {
  		bq->lost_type = bq->usb_type;
  		bq->lost_time = now;
-@@ -1110,7 +1386,7 @@ static void bq25890_detect_work(struct work_struct *work)
+@@ -1110,7 +1419,7 @@ static void bq25890_detect_work(struct work_struct *work)
  		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
  
  	if (type == POWER_SUPPLY_USB_TYPE_DCP)
@@ -418,7 +455,7 @@ index 600e52dcc..4d26ef2d1 100644
  	else if (type == POWER_SUPPLY_USB_TYPE_CDP)
  		ua = BQ25890_IINLIM_CDP_uA;
  	else
-@@ -1293,6 +1569,13 @@ static int bq25890_sy6970_init(struct bq25890_device *bq)
+@@ -1293,6 +1602,13 @@ static int bq25890_sy6970_init(struct bq25890_device *bq)
  			return ret;
  	}
  
@@ -432,7 +469,7 @@ index 600e52dcc..4d26ef2d1 100644
  	return bq25890_set_port_limit(bq, BQ25890_IINLIM_UNKNOWN_uA);
  }
  
-@@ -1390,6 +1673,7 @@ static const enum power_supply_property sy6970_power_supply_props[] = {
+@@ -1390,6 +1706,7 @@ static const enum power_supply_property sy6970_power_supply_props[] = {
  	POWER_SUPPLY_PROP_PRECHARGE_CURRENT,
  	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
  	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
@@ -440,7 +477,7 @@ index 600e52dcc..4d26ef2d1 100644
  	POWER_SUPPLY_PROP_VOLTAGE_NOW,
  	POWER_SUPPLY_PROP_CURRENT_NOW,
  	POWER_SUPPLY_PROP_TEMP,
-@@ -1472,7 +1756,7 @@ static int bq25890_sy6970_boost_on(struct bq25890_device *bq)
+@@ -1472,7 +1789,7 @@ static int bq25890_sy6970_boost_on(struct bq25890_device *bq)
  	ret = bq25890_get_chip_state(bq, &state);
  	if (ret)
  		return ret;
@@ -449,7 +486,7 @@ index 600e52dcc..4d26ef2d1 100644
  		return -EBUSY;
  
  	/* Without an input the ADC runs only on demand */
-@@ -2010,6 +2294,7 @@ static int bq25890_probe(struct i2c_client *client)
+@@ -2010,6 +2327,7 @@ static int bq25890_probe(struct i2c_client *client)
  	INIT_DELAYED_WORK(&bq->pump_express_work, bq25890_pump_express_work);
  	INIT_DELAYED_WORK(&bq->detect_work, bq25890_detect_work);
  	INIT_DELAYED_WORK(&bq->boost_work, bq25890_boost_work);
@@ -457,7 +494,7 @@ index 600e52dcc..4d26ef2d1 100644
  
  	/* Keeps the system awake while the boost mode feeds a device */
  	ret = devm_device_init_wakeup(dev);
-@@ -2109,11 +2394,13 @@ static void bq25890_remove(struct i2c_client *client)
+@@ -2109,11 +2427,13 @@ static void bq25890_remove(struct i2c_client *client)
  
  	/* Without a driver nobody watches the battery and the USB port */
  	if (bq->chip_version == SY6970) {
@@ -471,7 +508,7 @@ index 600e52dcc..4d26ef2d1 100644
  		cancel_delayed_work_sync(&bq->detect_work);
  		cancel_delayed_work_sync(&bq->boost_work);
  		bq25890_field_write(bq, F_CHG_CFG, 0);
-@@ -2140,6 +2427,9 @@ static void bq25890_shutdown(struct i2c_client *client)
+@@ -2140,6 +2460,9 @@ static void bq25890_shutdown(struct i2c_client *client)
  	 * power-up again.
  	 */
  	bq25890_set_otg_cfg(bq, 0);
@@ -481,7 +518,7 @@ index 600e52dcc..4d26ef2d1 100644
  }
  
  #ifdef CONFIG_PM_SLEEP
-@@ -2150,6 +2440,7 @@ static int bq25890_suspend(struct device *dev)
+@@ -2150,6 +2473,7 @@ static int bq25890_suspend(struct device *dev)
  
  	/* Nobody notices another source from here on, so back to 500 mA */
  	if (bq->chip_version == SY6970) {

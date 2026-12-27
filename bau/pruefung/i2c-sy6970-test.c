@@ -59,6 +59,8 @@ static bool klebt;	/* bleibt oben */
 module_param(klebt, bool, 0644);
 static int vbus_mv = 5000;
 static int falsch;	/* so viele Sekunden mit falscher Spannung geladen */
+static int schwach;	/* bei 9 V schaltet das Netzteil ueber so viel mA kurz ab, 0: nie */
+module_param(schwach, int, 0644);
 
 static bool boost(void)
 {
@@ -71,7 +73,7 @@ static int eingang_max(void)
 	if (wackelt)
 		return 500;
 	if (vbus_mv > 8000)
-		return 1500;
+		return 2050;
 	return quelle == 3 ? 2000 : quelle == 2 ? 1500 : 500;
 }
 
@@ -102,7 +104,8 @@ static void pruefe(int neu)
 		pr_info("lader-test: laedt%s\n", lief ? "" : " nicht");
 	}
 	/* Sonst darf der Treiber noch auf dem Weg sein, siehe jede_sekunde() */
-	if (lief && (vreg + plus > 4450 || ichg > (vbus_mv > 8000 ? 2304 : 1984) || iin > 2000 ||
+	if (lief && (vreg + plus > 4450 || ichg > (vbus_mv > 8000 ? 3584 : 1984) ||
+		     iin > (vbus_mv > 8000 ? 2050 : 2000) ||
 		     (neu == 4 && ichg > max_ma) ||
 		     ((neu == 0 || neu == 3) && iin > eingang_max())))
 		pr_err("lader-test: ALARM laedt mit %d+%d mV, %d mA, Eingang %d mA\n",
@@ -150,7 +153,8 @@ static void erkannt(struct work_struct *w)
 	}
 	if (!vbus)
 		stat = 0;
-	if (!dpdm)
+	/* Ist das Kabel schon weg, gibt der Treiber D+ und D- zu Recht zurueck */
+	if (!dpdm && vbus)
 		pr_err("lader-test: ALARM Erkennung ohne D+ und D-\n");
 	if (reg[2] & 8) {
 		schedule_delayed_work(&anforderung, msecs_to_jiffies(1500));
@@ -164,6 +168,14 @@ static void erkannt(struct work_struct *w)
 	melde(0);
 }
 static DECLARE_DELAYED_WORK(erkennung, erkannt);
+
+static int befehl_setzen(const char *text, const struct kernel_param *kp);
+
+static void wieder_da(struct work_struct *w)
+{
+	befehl_setzen("2", NULL);
+}
+static DECLARE_DELAYED_WORK(rueckkehr, wieder_da);
 
 static void jede_sekunde(struct work_struct *w);
 static DECLARE_DELAYED_WORK(sekunde, jede_sekunde);
@@ -182,6 +194,11 @@ static void jede_sekunde(struct work_struct *w)
 	falsch = lief && (vbus_mv > 9900 || (stat == 4 && ichg > 1984 && vbus_mv < 8100)) ? falsch + 1 : 0;
 	if (falsch > 2)
 		pr_err("lader-test: ALARM laedt seit %d s bei %d mV mit %d mA\n", falsch, vbus_mv, ichg);
+	if (schwach && lief && vbus_mv > 8000 && iin > schwach) {
+		pr_info("lader-test: Netzteil schaltet bei %d mA ab\n", iin);
+		befehl_setzen("1", NULL);
+		schedule_delayed_work(&rueckkehr, msecs_to_jiffies(1200));
+	}
 	schedule_delayed_work(&sekunde, HZ);
 }
 
@@ -462,6 +479,7 @@ static void ende(struct platform_device *p)
 {
 	i2c_del_adapter(&bus);
 	cancel_delayed_work_sync(&sekunde);
+	cancel_delayed_work_sync(&rueckkehr);
 	cancel_delayed_work_sync(&erkennung);
 	cancel_delayed_work_sync(&anforderung);
 	irqs = NULL;

@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:45:55 +0100
+Subject: [PATCH 204/230] regulator: mtk-dvfsrc: Add support for MT6789
+
+Add the four voltages of the SoC core supply, taken from the vendor
+kernel (GPL, mtk-dvfsrc-regulator.c, used there for the MT6853 as well).
+
+The bootloader starts the display with the highest core voltage. The
+driver of the power domains asks for what the display needs as soon as it
+probes, long before the display driver, which is a module. But another
+consumer may probe first and ask for less, and the voltage would drop
+under the display. Remember the requests until the sync_state callback
+says that all consumers of the regulator have probed, and apply them
+then. The interconnect provider next to this driver does the same with
+the bandwidth.
+
+If one of the consumers never probes, the voltage stays at the maximum.
+That costs power, but nothing breaks. Booting with
+fw_devlink.sync_state=timeout ends the wait in that case.
+
+The driver waits up to 1 ms for the hardware to confirm a new voltage and
+returns an error after that. The consumers cannot do much with it: The
+power domain of the display stays off, and with it the screen. During
+system resume genpd ignores the error, and the drivers access hardware
+without power.
+
+Nor is the error right. The request is in the register, and the hardware
+raises the voltage as soon as it can. The regulator core forgets the
+request, though, and the next one of another consumer may lower the
+voltage below it.
+
+So go on after a timeout. The DVFSRC driver still prints a warning. The
+vendor kernel waits as long and goes on as well (GPL,
+drivers/soc/mediatek/mtk-dvfsrc.c and
+drivers/regulator/mtk-dvfsrc-regulator.c).
+
+Do both for the MT6789 only, the others cannot be tested here.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/regulator/mtk-dvfsrc-regulator.c | 111 ++++++++++++++++++++++-
+ 1 file changed, 109 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/regulator/mtk-dvfsrc-regulator.c b/drivers/regulator/mtk-dvfsrc-regulator.c
+index c0c9a6751..d5d850b97 100644
+--- a/drivers/regulator/mtk-dvfsrc-regulator.c
++++ b/drivers/regulator/mtk-dvfsrc-regulator.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/of.h>
+ #include <linux/regulator/driver.h>
+@@ -21,6 +22,24 @@ enum dvfsrc_regulator_id {
+ struct dvfsrc_regulator_pdata {
+ 	const struct regulator_desc *descs;
+ 	u32 size;
++	bool wait_for_sync;
++	bool late_is_fine;
++};
++
++/**
++ * struct dvfsrc_regulator - state while the consumers come up
++ * @lock: orders the requests of the consumers and the sync_state callback
++ * @late_is_fine: go on when the hardware does not confirm a voltage in time
++ * @held: the hardware keeps the voltage of the bootloader
++ * @wanted: a consumer has set a voltage in the meantime
++ * @sel: that voltage
++ */
++struct dvfsrc_regulator {
++	struct mutex lock;
++	bool late_is_fine;
++	bool held;
++	bool wanted[DVFSRC_ID_MAX];
++	unsigned int sel[DVFSRC_ID_MAX];
+ };
+ 
+ #define MTK_DVFSRC_VREG(match, _name, _volt_table)	\
+@@ -64,6 +83,7 @@ static int dvfsrc_get_cmd(int rdev_id, enum mtk_dvfsrc_cmd *cmd)
+ static int dvfsrc_set_voltage_sel(struct regulator_dev *rdev,
+ 				  unsigned int selector)
+ {
++	struct dvfsrc_regulator *priv = rdev_get_drvdata(rdev);
+ 	struct device *dvfsrc_dev = to_dvfsrc_dev(rdev);
+ 	enum mtk_dvfsrc_cmd req_cmd;
+ 	int id = rdev_get_id(rdev);
+@@ -73,11 +93,30 @@ static int dvfsrc_set_voltage_sel(struct regulator_dev *rdev,
+ 	if (ret)
+ 		return ret;
+ 
+-	return mtk_dvfsrc_send_request(dvfsrc_dev, req_cmd, selector);
++	guard(mutex)(&priv->lock);
++
++	if (priv->held) {
++		priv->sel[id] = selector;
++		priv->wanted[id] = true;
++		return 0;
++	}
++
++	ret = mtk_dvfsrc_send_request(dvfsrc_dev, req_cmd, selector);
++
++	/*
++	 * The request is in the register and stays there, only the confirmation
++	 * is missing. With an error the regulator core would forget the request,
++	 * and the next one of another consumer could lower the voltage again.
++	 */
++	if (ret == -ETIMEDOUT && priv->late_is_fine)
++		return 0;
++
++	return ret;
+ }
+ 
+ static int dvfsrc_get_voltage_sel(struct regulator_dev *rdev)
+ {
++	struct dvfsrc_regulator *priv = rdev_get_drvdata(rdev);
+ 	struct device *dvfsrc_dev = to_dvfsrc_dev(rdev);
+ 	enum mtk_dvfsrc_cmd query_cmd;
+ 	int id = rdev_get_id(rdev);
+@@ -87,6 +126,11 @@ static int dvfsrc_get_voltage_sel(struct regulator_dev *rdev)
+ 	if (ret)
+ 		return ret;
+ 
++	guard(mutex)(&priv->lock);
++
++	if (priv->wanted[id] && priv->held)
++		return priv->sel[id];
++
+ 	ret = mtk_dvfsrc_query_info(dvfsrc_dev, query_cmd, &val);
+ 	if (ret)
+ 		return ret;
+@@ -100,6 +144,25 @@ static const struct regulator_ops dvfsrc_vcore_ops = {
+ 	.set_voltage_sel = dvfsrc_set_voltage_sel,
+ };
+ 
++static const unsigned int mt6789_voltages[] = {
++	550000,
++	600000,
++	650000,
++	725000,
++};
++
++static const struct regulator_desc mt6789_regulators[] = {
++	MTK_DVFSRC_VREG("dvfsrc-vcore", VCORE, mt6789_voltages),
++	MTK_DVFSRC_VREG("dvfsrc-vscp", VSCP, mt6789_voltages),
++};
++
++static const struct dvfsrc_regulator_pdata mt6789_data = {
++	.descs = mt6789_regulators,
++	.size = ARRAY_SIZE(mt6789_regulators),
++	.wait_for_sync = true,
++	.late_is_fine = true,
++};
++
+ static const unsigned int mt6873_voltages[] = {
+ 	575000,
+ 	600000,
+@@ -188,12 +251,26 @@ static int dvfsrc_vcore_regulator_probe(struct platform_device *pdev)
+ {
+ 	struct regulator_config config = { .dev = &pdev->dev };
+ 	const struct dvfsrc_regulator_pdata *pdata;
+-	int i;
++	struct dvfsrc_regulator *priv;
++	int i, ret;
+ 
+ 	pdata = device_get_match_data(&pdev->dev);
+ 	if (!pdata)
+ 		return -EINVAL;
+ 
++	priv = devm_kzalloc_obj(&pdev->dev, *priv);
++	if (!priv)
++		return -ENOMEM;
++
++	ret = devm_mutex_init(&pdev->dev, &priv->lock);
++	if (ret)
++		return ret;
++
++	priv->late_is_fine = pdata->late_is_fine;
++	priv->held = pdata->wait_for_sync;
++	config.driver_data = priv;
++	platform_set_drvdata(pdev, priv);
++
+ 	for (i = 0; i < pdata->size; i++) {
+ 		const struct regulator_desc *vrdesc = &pdata->descs[i];
+ 		struct regulator_dev *rdev;
+@@ -207,7 +284,36 @@ static int dvfsrc_vcore_regulator_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/*
++ * The bootloader leaves some hardware running, for instance the display. The
++ * power domain driver asks for the voltage of the display when it probes. If
++ * another consumer comes first and asks for less, the display must not lose
++ * its voltage. So it only goes down after all consumers have probed.
++ */
++static void dvfsrc_vcore_regulator_sync_state(struct device *dev)
++{
++	struct dvfsrc_regulator *priv = dev_get_drvdata(dev);
++	enum mtk_dvfsrc_cmd cmd;
++	int id, ret;
++
++	guard(mutex)(&priv->lock);
++
++	if (!priv->held)
++		return;
++
++	priv->held = false;
++	for (id = 0; id < DVFSRC_ID_MAX; id++) {
++		if (!priv->wanted[id] || dvfsrc_get_cmd(id, &cmd))
++			continue;
++
++		ret = mtk_dvfsrc_send_request(dev->parent, cmd, priv->sel[id]);
++		if (ret)
++			dev_err(dev, "failed to apply voltage %u: %d\n", id, ret);
++	}
++}
++
+ static const struct of_device_id mtk_dvfsrc_regulator_match[] = {
++	{ .compatible = "mediatek,mt6789-dvfsrc-regulator", .data = &mt6789_data },
+ 	{ .compatible = "mediatek,mt6873-dvfsrc-regulator", .data = &mt6873_data },
+ 	{ .compatible = "mediatek,mt6893-dvfsrc-regulator", .data = &mt6893_data },
+ 	{ .compatible = "mediatek,mt8183-dvfsrc-regulator", .data = &mt8183_data },
+@@ -223,6 +329,7 @@ static struct platform_driver mtk_dvfsrc_regulator_driver = {
+ 		.name  = "mtk-dvfsrc-regulator",
+ 		.of_match_table = mtk_dvfsrc_regulator_match,
+ 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
++		.sync_state = dvfsrc_vcore_regulator_sync_state,
+ 	},
+ 	.probe = dvfsrc_vcore_regulator_probe,
+ };

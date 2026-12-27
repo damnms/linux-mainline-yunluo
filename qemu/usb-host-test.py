@@ -33,6 +33,8 @@ schritte = [
     ('ohnestufe', 1, f'echo 0 >{LT}/partner; sleep 1; echo >{ST}; echo 1 >{LT}/partner_auf; {SCHLAF}; sleep 1; echo "wecken=$(cat /sys/bus/i2c/devices/*-0060/power/wakeup)"; zeig; echo 0 >{LT}/partner; sleep 1; echo a >{ST}'),
     ('stick', 1, f'echo 1 >{LT}/partner; sleep 1; zeig'),
     ('schlaf', 1, 'echo freeze >/sys/power/state; echo "rc=$?"; zeig'),
+    # Wer zuerst dran ist, wechselt: so oft versuchen, bis der Controller schon schlief, als der Lader ablehnte
+    ('schlafcontroller', 1, 'echo 1 >/sys/power/pm_print_times; n=0; while [ $n -lt 300 ] && ! dmesg | grep -q "musb-hdrc.*suspend.* returned 0"; do n=$((n+1)); echo freeze >/sys/power/state; done 2>/dev/null; echo "versuche=$n"; echo 0 >/sys/power/pm_print_times; zeig'),
     ('adbaus', 1, 'echo >/sys/kernel/config/usb_gadget/g2/UDC; zeig'),
     ('adban', 1, 'echo $d >/sys/kernel/config/usb_gadget/g2/UDC; echo "rc=$?"; zeig'),
     ('modus', 1, 'echo peripheral >/sys/bus/platform/devices/$d/mode; echo "rc=$?"; zeig'),
@@ -85,6 +87,7 @@ pruef = {
     'ohne Stufe a: Kabel weckt nicht, Stick geht nach dem Aufwachen': not fehler('ohnestufe') and ist('ohnestufe', HOST) and 'wecken=disabled' in e['ohnestufe'],
     'Stick: Host, dann 5 V an': ist('stick', HOST) and 'Boost an' in kern('stick') and '[host]' in e['stick'],
     'Host: kein Standby, 5 V bleiben an': fehler('schlaf') and ist('schlaf', HOST) and 'Boost aus' not in kern('schlaf'),
+    'Schlaf abgelehnt, Controller war schon aus: bleibt Host': ist('schlafcontroller', HOST) and re.search(r'musb-hdrc.*suspend.* returned 0', kern('schlafcontroller')) is not None,
     'adb aus und an stoert den Host nicht': ist('adbaus', HOST) and ist('adban', HOST) and re.search(r'^rc=0', e['adban'], re.M) is not None,
     'sysfs mode wird abgelehnt': fehler('modus') and ist('modus', HOST),
     'Stick weg: 5 V aus, adb wieder da': ist('stickweg', GERAET) and 'Boost aus' in kern('stickweg'),

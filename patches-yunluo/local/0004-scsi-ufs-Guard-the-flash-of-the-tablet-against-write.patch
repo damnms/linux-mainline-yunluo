@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:44:01 +0100
-Subject: [PATCH 04/21] scsi: ufs: Guard the flash of the tablet against writes
+Subject: [PATCH 04/22] scsi: ufs: Guard the flash of the tablet against writes
 
 Not for mainline: while bringing the tablet up, nothing may write to the
 partitions with the bootloader and the calibration data. These module
@@ -19,7 +19,7 @@ Claude Code (Anthropic) wrote the code and this text.
  2 files changed, 133 insertions(+)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 602d01434..cf3233de6 100644
+index 6dffb3dba..c803e070d 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -120,6 +120,89 @@ static bool is_mcq_supported(struct ufs_hba *hba)
@@ -126,7 +126,7 @@ index 602d01434..cf3233de6 100644
  	switch (hba->ufshcd_state) {
  	case UFSHCD_STATE_OPERATIONAL:
  		break;
-@@ -3515,6 +3605,11 @@ int ufshcd_query_flag(struct ufs_hba *hba, enum query_opcode opcode,
+@@ -3523,6 +3613,11 @@ int ufshcd_query_flag(struct ufs_hba *hba, enum query_opcode opcode,
  
  	BUG_ON(!hba);
  
@@ -138,7 +138,7 @@ index 602d01434..cf3233de6 100644
  	ufshcd_dev_man_lock(hba);
  
  	ufshcd_init_query(hba, &request, &response, opcode, idn, index,
-@@ -3590,6 +3685,9 @@ int ufshcd_query_attr(struct ufs_hba *hba, enum query_opcode opcode,
+@@ -3598,6 +3693,9 @@ int ufshcd_query_attr(struct ufs_hba *hba, enum query_opcode opcode,
  		return -EINVAL;
  	}
  
@@ -148,7 +148,7 @@ index 602d01434..cf3233de6 100644
  	ufshcd_dev_man_lock(hba);
  
  	ufshcd_init_query(hba, &request, &response, opcode, idn, index,
-@@ -3692,6 +3790,9 @@ int ufshcd_query_attr_qword(struct ufs_hba *hba, enum query_opcode opcode,
+@@ -3700,6 +3798,9 @@ int ufshcd_query_attr_qword(struct ufs_hba *hba, enum query_opcode opcode,
  		return -EINVAL;
  	}
  
@@ -158,7 +158,7 @@ index 602d01434..cf3233de6 100644
  	ufshcd_dev_man_lock(hba);
  
  	ufshcd_init_query(hba, &request, &response, opcode, idn, index, sel);
-@@ -3755,6 +3856,10 @@ static int __ufshcd_query_descriptor(struct ufs_hba *hba,
+@@ -3763,6 +3864,10 @@ static int __ufshcd_query_descriptor(struct ufs_hba *hba,
  		return -EINVAL;
  	}
  
@@ -169,7 +169,7 @@ index 602d01434..cf3233de6 100644
  	ufshcd_dev_man_lock(hba);
  
  	ufshcd_init_query(hba, &request, &response, opcode, idn, index,
-@@ -6017,6 +6122,8 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
+@@ -6025,6 +6130,8 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
  		ufshcd_add_command_trace(hba, cmd, UFS_CMD_COMP);
  		cmd->result = ufshcd_transfer_rsp_status(hba, cmd, cqe);
  		ufshcd_release_scsi_cmd(hba, cmd);
@@ -178,7 +178,7 @@ index 602d01434..cf3233de6 100644
  	} else {
  		if (cqe) {
  			ocs = cqe->overall_status & MASK_OCS;
-@@ -7842,6 +7949,9 @@ int ufshcd_exec_raw_upiu_cmd(struct ufs_hba *hba,
+@@ -7850,6 +7957,9 @@ int ufshcd_exec_raw_upiu_cmd(struct ufs_hba *hba,
  	enum utp_ocs ocs_value;
  	u8 tm_f = req_upiu->header.tm_function;
  
@@ -188,7 +188,7 @@ index 602d01434..cf3233de6 100644
  	switch (msgcode) {
  	case UPIU_TRANSACTION_NOP_OUT:
  		cmd_type = DEV_CMD_TYPE_NOP;
-@@ -7912,6 +8022,10 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
+@@ -7920,6 +8030,10 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
  	u16 ehs_len;
  	int ehs = (hba->capabilities & MASK_EHSLUTRD_SUPPORTED) ? 2 : 0;
  

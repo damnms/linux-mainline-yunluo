@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:51:22 +0100
+Subject: [PATCH 207/230] drm/mediatek: Ask for memory bandwidth
+
+With a DVFSRC the memory gets slower when nobody asks for bandwidth, and
+the display runs dry. Ask for what the active layers read, if the first
+component of the pipeline has paths to the memory. Raise the request
+before new layers show up and lower it 100 ms after the old ones are
+gone.
+
+The amount follows from the pixel clock, because the panel here keeps it
+at 60 Hz and only gets a longer vertical blanking. It is about what the
+vendor kernel asks for a layer (GPL, mtk_layering_rule.c: size x 90 Hz x
+4 bytes x 1.25).
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c | 128 ++++++++++++++++++++++++++++
+ 1 file changed, 128 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index d53d29e89..b8a0ffd5c 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -6,6 +6,7 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/dma-mapping.h>
++#include <linux/interconnect.h>
+ #include <linux/mailbox_controller.h>
+ #include <linux/of.h>
+ #include <linux/pm_runtime.h>
+@@ -17,6 +18,7 @@
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
++#include <drm/drm_fourcc.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+@@ -73,6 +75,14 @@ struct mtk_crtc {
+ 	/* lock for config_updating to cmd buffer */
+ 	spinlock_t			config_lock;
+ 
++	struct icc_path			*icc_dma;
++	struct icc_path			*icc_hrt;
++	/* lock for the bandwidth requests */
++	struct mutex			bw_lock;
++	unsigned int			bw;
++	unsigned int			bw_wanted;
++	struct delayed_work		bw_work;
++
+ 	struct mtk_ddp_comp		*ddp_comp[];
+ };
+ 
+@@ -145,6 +155,7 @@ static void mtk_crtc_destroy(struct drm_crtc *crtc)
+ 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+ 	int i;
+ 
++	cancel_delayed_work_sync(&mtk_crtc->bw_work);
+ 	mtk_mutex_put(mtk_crtc->mutex);
+ #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+ 	if (mtk_crtc->cmdq_client.chan) {
+@@ -582,6 +593,71 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
+ 	}
+ }
+ 
++static void mtk_crtc_set_bw(struct mtk_crtc *mtk_crtc, unsigned int bw)
++{
++	lockdep_assert_held(&mtk_crtc->bw_lock);
++
++	if (bw == mtk_crtc->bw)
++		return;
++
++	if (icc_set_bw(mtk_crtc->icc_dma, bw, bw) ||
++	    icc_set_bw(mtk_crtc->icc_hrt, bw, bw)) {
++		drm_err(mtk_crtc->base.dev, "Failed to request %u kB/s\n", bw);
++		return;
++	}
++
++	mtk_crtc->bw = bw;
++}
++
++static void mtk_crtc_bw_work(struct work_struct *work)
++{
++	struct mtk_crtc *mtk_crtc = container_of(to_delayed_work(work),
++						 struct mtk_crtc, bw_work);
++
++	guard(mutex)(&mtk_crtc->bw_lock);
++	mtk_crtc_set_bw(mtk_crtc, mtk_crtc->bw_wanted);
++}
++
++/*
++ * The panel cannot wait, so ask for what the layers need while a line is read.
++ * That follows from the pixel clock, not from the refresh rate. Layers side by
++ * side count as if they were on top of each other.
++ *
++ * More bandwidth has to be there before the new layers are, less is fine only
++ * after the old ones are gone.
++ */
++static void mtk_crtc_update_bw(struct mtk_crtc *mtk_crtc)
++{
++	const struct drm_display_mode *mode = &mtk_crtc->base.state->adjusted_mode;
++	unsigned int bw = 0;
++	int i;
++
++	if ((!mtk_crtc->icc_dma && !mtk_crtc->icc_hrt) || !mode->hdisplay)
++		return;
++
++	for (i = 0; i < mtk_crtc->layer_nr; i++) {
++		const struct mtk_plane_pending_state *pending =
++			&to_mtk_plane_state(mtk_crtc->planes[i].state)->pending;
++		const struct drm_format_info *info;
++
++		if (!pending->enable)
++			continue;
++
++		info = drm_format_info(pending->format);
++		bw += div_u64((u64)mode->clock * pending->width *
++			      (info ? info->cpp[0] : 4), mode->hdisplay);
++	}
++
++	guard(mutex)(&mtk_crtc->bw_lock);
++
++	mtk_crtc->bw_wanted = bw;
++	if (bw > mtk_crtc->bw)
++		mtk_crtc_set_bw(mtk_crtc, bw);
++	else if (bw < mtk_crtc->bw)
++		mod_delayed_work(system_percpu_wq, &mtk_crtc->bw_work,
++				 msecs_to_jiffies(100));
++}
++
+ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
+ {
+ #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+@@ -593,6 +669,8 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
+ 	int i;
+ 	unsigned long flags;
+ 
++	mtk_crtc_update_bw(mtk_crtc);
++
+ 	mutex_lock(&mtk_crtc->hw_lock);
+ 
+ 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+@@ -876,6 +954,10 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	mtk_crtc_ddp_hw_fini(mtk_crtc);
+ 	mtk_ddp_comp_power_off(comp);
+ 
++	cancel_delayed_work_sync(&mtk_crtc->bw_work);
++	scoped_guard(mutex, &mtk_crtc->bw_lock)
++		mtk_crtc_set_bw(mtk_crtc, 0);
++
+ 	mtk_crtc->enabled = false;
+ }
+ 
+@@ -1109,6 +1191,48 @@ struct device *mtk_crtc_dma_dev_get(struct drm_crtc *crtc)
+ 	return mtk_crtc->dma_dev;
+ }
+ 
++static void mtk_crtc_put_path(void *path)
++{
++	icc_put(path);
++}
++
++/* dma_dev stays bound when the DRM device goes away, so tie the path to dev */
++static struct icc_path *mtk_crtc_get_path(struct device *dev, struct device *dma_dev,
++					  const char *name)
++{
++	struct icc_path *path = of_icc_get(dma_dev, name);
++	int ret;
++
++	if (IS_ERR_OR_NULL(path))
++		return path;
++
++	ret = devm_add_action_or_reset(dev, mtk_crtc_put_path, path);
++	return ret ? ERR_PTR(ret) : path;
++}
++
++/* The first component reads the layers. Its paths are optional. */
++static int mtk_crtc_init_bw(struct mtk_crtc *mtk_crtc, struct device *dev,
++			    struct device *dma_dev)
++{
++	mutex_init(&mtk_crtc->bw_lock);
++	INIT_DELAYED_WORK(&mtk_crtc->bw_work, mtk_crtc_bw_work);
++
++	if (!dma_dev->of_node || !of_property_present(dma_dev->of_node, "interconnects"))
++		return 0;
++
++	mtk_crtc->icc_dma = mtk_crtc_get_path(dev, dma_dev, "srt-mem");
++	if (IS_ERR(mtk_crtc->icc_dma))
++		return dev_err_probe(dma_dev, PTR_ERR(mtk_crtc->icc_dma),
++				     "Failed to get the path to the memory\n");
++
++	mtk_crtc->icc_hrt = mtk_crtc_get_path(dev, dma_dev, "hrt-mem");
++	if (IS_ERR(mtk_crtc->icc_hrt))
++		return dev_err_probe(dma_dev, PTR_ERR(mtk_crtc->icc_hrt),
++				     "Failed to get the real time path to the memory\n");
++
++	return 0;
++}
++
+ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
+ 		    unsigned int path_len, int priv_data_index,
+ 		    const struct mtk_drm_route *conn_routes,
+@@ -1166,6 +1290,10 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
+ 	mtk_crtc->mmsys_dev = priv->mmsys_dev;
+ 	mtk_crtc->mmsys_priv = priv;
+ 
++	ret = mtk_crtc_init_bw(mtk_crtc, dev, priv->ddp_comp[path[0]].dev);
++	if (ret)
++		return ret;
++
+ 	mtk_crtc->mutex = mtk_mutex_get(priv->mutex_dev);
+ 	if (IS_ERR(mtk_crtc->mutex)) {
+ 		ret = PTR_ERR(mtk_crtc->mutex);

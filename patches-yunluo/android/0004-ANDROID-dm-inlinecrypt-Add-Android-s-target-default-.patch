@@ -27,16 +27,28 @@ wrote /data, this kernel read it, moved 12403 blocks with
 F2FS_IOC_GARBAGE_COLLECT and wrote more, then the vendor kernel read
 all of it. The checksums stayed the same.
 
+Set DM_TARGET_PASSES_CRYPTO for "default-key", as dm-default-key in the
+Android common kernel does. Without it, the device has no crypto profile,
+and blk-crypto-fallback encrypts the contents of files on the CPU before
+the target sees them. "inlinecrypt" stays without it, because it encrypts
+every bio itself. The format on the disk stays the same.
+
+Tested on the Xiaomi Redmi Pad (MT8781) with f2fs and the mount option
+"inlinecrypt": 300 files written with encryption on the CPU were read with
+the engine, and 300 files written with the engine were read by the CPU,
+also by a kernel without the crypto engine, and after a suspend and a
+restart.
+
 Claude Code (Anthropic) wrote the code and this text.
 ---
  block/blk-crypto-fallback.c |  1 +
  drivers/md/Kconfig          | 10 ++++++++
- drivers/md/dm-inlinecrypt.c | 46 +++++++++++++++++++++++++++++++++++++
- fs/crypto/block.c           |  4 ++++
- fs/f2fs/data.c              | 19 ++++++++++++++-
- include/linux/blk-crypto.h  | 38 ++++++++++++++++++++++++++++++
+ drivers/md/dm-inlinecrypt.c | 51 +++++++++++++++++++++++++++++++++++++
+ fs/crypto/block.c           |  4 +++
+ fs/f2fs/data.c              | 19 +++++++++++++-
+ include/linux/blk-crypto.h  | 38 +++++++++++++++++++++++++++
  include/linux/blk_types.h   |  1 +
- 7 files changed, 118 insertions(+), 1 deletion(-)
+ 7 files changed, 123 insertions(+), 1 deletion(-)
 
 diff --git a/block/blk-crypto-fallback.c b/block/blk-crypto-fallback.c
 index 12e0b487e..354019592 100644
@@ -72,10 +84,10 @@ index 9a90e8181..c860e8a3b 100644
         tristate "Snapshot target"
         depends on BLK_DEV_DM
 diff --git a/drivers/md/dm-inlinecrypt.c b/drivers/md/dm-inlinecrypt.c
-index 3479dfe5f..7ad998b67 100644
+index 3479dfe5f..f14b5573b 100644
 --- a/drivers/md/dm-inlinecrypt.c
 +++ b/drivers/md/dm-inlinecrypt.c
-@@ -612,7 +612,53 @@ static struct target_type inlinecrypt_target = {
+@@ -612,7 +612,58 @@ static struct target_type inlinecrypt_target = {
  	.io_hints		= inlinecrypt_io_hints,
  };
  
@@ -103,6 +115,11 @@ index 3479dfe5f..7ad998b67 100644
 +
 +	default_key_target = inlinecrypt_target;
 +	default_key_target.name = "default-key";
++	/*
++	 * The contents of encrypted files pass through with the encryption
++	 * context of fscrypt.  Offer the engine of the device for them.
++	 */
++	default_key_target.features |= DM_TARGET_PASSES_CRYPTO;
 +	default_key_target.map = default_key_map;
 +
 +	ret = dm_register_target(&inlinecrypt_target);

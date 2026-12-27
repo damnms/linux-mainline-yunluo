@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 06:10:16 +0100
-Subject: [PATCH 11/21] power: supply: xiaomi-yunluo-battery: Add simulated
+Subject: [PATCH 11/22] power: supply: xiaomi-yunluo-battery: Add simulated
  temperatures
 
 For tests only, not for mainline: the module parameters test_temp and
@@ -11,14 +11,14 @@ Print the changes of the state, too.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---
- drivers/power/supply/xiaomi-yunluo-battery.c | 78 +++++++++++++-------
- 1 file changed, 53 insertions(+), 25 deletions(-)
+ drivers/power/supply/xiaomi-yunluo-battery.c | 80 +++++++++++++-------
+ 1 file changed, 54 insertions(+), 26 deletions(-)
 
 diff --git a/drivers/power/supply/xiaomi-yunluo-battery.c b/drivers/power/supply/xiaomi-yunluo-battery.c
-index af233036d..0ed607097 100644
+index 33d99cc6a..34d818403 100644
 --- a/drivers/power/supply/xiaomi-yunluo-battery.c
 +++ b/drivers/power/supply/xiaomi-yunluo-battery.c
-@@ -108,6 +108,22 @@
+@@ -111,6 +111,22 @@
  #define YB_STORED_VALID		BIT(7)
  #define YB_STORED_MASK		GENMASK(6, 0)
  
@@ -41,7 +41,7 @@ index af233036d..0ed607097 100644
  enum yb_reason {
  	YB_CHARGING,
  	YB_OFF,
-@@ -220,7 +236,8 @@ struct yb {
+@@ -224,7 +240,8 @@ struct yb {
  	int start;
  	int end;
  	enum yb_reason reason;
@@ -51,7 +51,7 @@ index af233036d..0ed607097 100644
  	struct yb_gauge gauge;
  	struct ys soc;
  };
-@@ -234,6 +251,8 @@ static const int yb_ntc_ohm[] = {
+@@ -238,6 +255,8 @@ static const int yb_ntc_ohm[] = {
  	40900, 33190, 27090, 22220, 18320, 15180, 12640, 10580, 8887, 7500,
  };
  
@@ -60,7 +60,7 @@ index af233036d..0ed607097 100644
  static int yb_ntc_to_temp(int mv, int pullup_mv, int *temp)
  {
  	int i, ohm;
-@@ -320,7 +339,7 @@ static int yb_start(struct yb *yb)
+@@ -324,7 +343,7 @@ static int yb_start(struct yb *yb)
  /* Read the sensors on the board. An unreadable one keeps its last level. */
  static void yb_measure_board(struct yb *yb)
  {
@@ -69,7 +69,7 @@ index af233036d..0ed607097 100644
  
  	for (i = 0; i < ARRAY_SIZE(yb->board); i++) {
  		struct yb_sensor *s = &yb->board[i];
-@@ -331,6 +350,8 @@ static void yb_measure_board(struct yb *yb)
+@@ -335,6 +354,8 @@ static void yb_measure_board(struct yb *yb)
  		if (!s->valid)
  			continue;
  
@@ -78,16 +78,19 @@ index af233036d..0ed607097 100644
  		while (s->level < s->num && temp >= s->table[s->level].temp)
  			s->level++;
  		while (s->level && temp < s->table[s->level - 1].temp - YB_BOARD_HYST)
-@@ -343,7 +364,7 @@ static int yb_allowed_ua(struct yb *yb, int input_ua)
+@@ -347,9 +368,9 @@ static int yb_allowed_ua(struct yb *yb, int input_ua)
  {
  	int i, ua = yb->psy->battery_info->constant_charge_current_max_ua;
  
+-	if (yb->zone.cool)
++	if (yb->real.cool || yb->test.cool)
+ 		ua = min(ua, YB_COOL_UA);
 -	if (yb->zone.chilly)
 +	if (yb->real.chilly || yb->test.chilly)
  		ua = min(ua, YB_CHILLY_UA);
  	if (input_ua <= YB_SMALL_INPUT_UA)
  		ua = min(ua, YB_SMALL_UA);
-@@ -392,7 +413,7 @@ static int yb_check_limits(struct yb *yb)
+@@ -398,7 +419,7 @@ static int yb_check_limits(struct yb *yb)
  			 * would report an overvoltage and lower the system
  			 * voltage. Charging is blocked then anyway.
  			 */
@@ -96,7 +99,7 @@ index af233036d..0ed607097 100644
  				target = min(target, YB_WARM_CV_UV);
  
  			/* No charging with half of the limits in place */
-@@ -429,8 +450,8 @@ static int yb_check_limits(struct yb *yb)
+@@ -435,8 +456,8 @@ static int yb_check_limits(struct yb *yb)
  		if (after == before)
  			continue;
  
@@ -107,7 +110,7 @@ index af233036d..0ed607097 100644
  		ok = 0;
  	}
  
-@@ -618,9 +639,9 @@ static void yb_update_soc(struct yb *yb)
+@@ -629,9 +650,9 @@ static void yb_update_soc(struct yb *yb)
  		int stored = yb_stored_get(yb);
  
  		ys_start(&yb->soc, &r, stored);
@@ -120,7 +123,7 @@ index af233036d..0ed607097 100644
  		shown = -1;
  	} else {
  		ys_update(&yb->soc, &r);
-@@ -655,7 +676,7 @@ static void yb_zone_store(struct yb *yb, int temp)
+@@ -666,7 +687,7 @@ static void yb_zone_store(struct yb *yb, int temp)
  /* Read everything once. Any failure makes all values invalid. */
  static int yb_measure(struct yb *yb)
  {
@@ -129,7 +132,7 @@ index af233036d..0ed607097 100644
  
  	yb->valid = false;
  
-@@ -673,12 +694,19 @@ static int yb_measure(struct yb *yb)
+@@ -684,12 +705,19 @@ static int yb_measure(struct yb *yb)
  		return -ERANGE;
  
  	yb->temp = temp;
@@ -151,7 +154,7 @@ index af233036d..0ed607097 100644
  
  	return 0;
  }
-@@ -696,7 +724,7 @@ static void yb_update_limit(struct yb *yb, bool online)
+@@ -707,7 +735,7 @@ static void yb_update_limit(struct yb *yb, bool online)
  
  	if (!online || yb->capacity <= yb->start)
  		yb->full = false;
@@ -160,7 +163,7 @@ index af233036d..0ed607097 100644
  		 !yb_charger_get(yb, POWER_SUPPLY_PROP_STATUS, &status) &&
  		 status == POWER_SUPPLY_STATUS_FULL)
  		yb->full = true;
-@@ -725,7 +753,7 @@ static enum yb_reason yb_decide(struct yb *yb)
+@@ -736,7 +764,7 @@ static enum yb_reason yb_decide(struct yb *yb)
  	if (!online_ret)
  		yb_update_limit(yb, online);
  
@@ -169,7 +172,7 @@ index af233036d..0ed607097 100644
  		yb->warm_blocked = false;
  	else if (yb->volt_uv >= YB_WARM_CV_UV)
  		yb->warm_blocked = true;
-@@ -746,9 +774,9 @@ static enum yb_reason yb_decide(struct yb *yb)
+@@ -757,9 +785,9 @@ static enum yb_reason yb_decide(struct yb *yb)
  
  	if (!yb->wanted)
  		return YB_OFF;
@@ -181,7 +184,7 @@ index af233036d..0ed607097 100644
  		return YB_TOO_COLD;
  	if (!yb_allowed_ua(yb, INT_MAX))
  		return YB_BOARD_HOT;
-@@ -794,13 +822,13 @@ static int yb_evaluate(struct yb *yb)
+@@ -805,13 +833,13 @@ static int yb_evaluate(struct yb *yb)
  
  	if (reason != yb->reason) {
  		if (yb->valid)
@@ -201,7 +204,7 @@ index af233036d..0ed607097 100644
  	}
  
  	/* Suspend would stop charging, so stay awake as long as it runs or is about to */
-@@ -880,11 +908,11 @@ static int yb_health(struct yb *yb)
+@@ -891,11 +919,11 @@ static int yb_health(struct yb *yb)
  {
  	if (!yb->valid)
  		return POWER_SUPPLY_HEALTH_UNKNOWN;

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:52:16 +0100
+Subject: [PATCH 221/230] arm64: dts: mediatek: mt6789: Add the GPU rates up to
+ 1003 MHz
+
+The vendor kernel (GPL, gpufreq_mt6789.c) runs the GPU of the MT6789 at up
+to 1003 MHz. Add its two rates above 962 MHz, with the voltages that are
+enough for every chip.
+
+On the Redmi Pad the first step against heat still ends at 700 MHz, which
+is two states further down now.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on
+the Xiaomi Redmi Pad (MT8781): 1003 MHz is 4 percent faster than 962 MHz.
+---
+ arch/arm64/boot/dts/mediatek/mt6789.dtsi       | 18 +++++++++++++-----
+ .../boot/dts/mediatek/mt8781-xiaomi-yunluo.dts |  2 +-
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+index 5fcf900bc..c7cea8ee9 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+@@ -391,11 +391,9 @@ opp-2200000000 {
+ 	};
+ 
+ 	/*
+-	 * Eight of the 45 operating points of the vendor kernel. Up to 700 MHz
+-	 * the voltages are enough for every chip. The faster ones get what the
+-	 * SRAM supply allows, and not every chip can run them with that. The
+-	 * driver lowers the voltages to what the fuses of the chip ask for and
+-	 * turns off the rates that need more.
++	 * Ten of the 45 operating points of the vendor kernel. The voltages are
++	 * enough for every chip. The driver lowers them to what the fuses of
++	 * the chip ask for.
+ 	 */
+ 	gpu_opp_table: opp-table-gpu {
+ 		compatible = "operating-points-v2";
+@@ -440,6 +438,16 @@ opp-962000000 {
+ 			opp-hz = /bits/ 64 <962000000>;
+ 			opp-microvolt = <831250>;
+ 		};
++
++		opp-976000000 {
++			opp-hz = /bits/ 64 <976000000>;
++			opp-microvolt = <843750>;
++		};
++
++		opp-1003000000 {
++			opp-hz = /bits/ 64 <1003000000>;
++			opp-microvolt = <856250>;
++		};
+ 	};
+ 
+ 	/*
+diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+index fc9d129cb..12f72179f 100644
+--- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+@@ -28,7 +28,7 @@
+ 	<&cpu2 THERMAL_NO_LIMIT max>, <&cpu3 THERMAL_NO_LIMIT max>, \
+ 	<&cpu4 THERMAL_NO_LIMIT max>, <&cpu5 THERMAL_NO_LIMIT max>, \
+ 	<&cpu6 THERMAL_NO_LIMIT max>, <&cpu7 THERMAL_NO_LIMIT max>
+-#define COOLING_HALF COOLING_CPUS(7), <&gpu THERMAL_NO_LIMIT 3>
++#define COOLING_HALF COOLING_CPUS(7), <&gpu THERMAL_NO_LIMIT 5>
+ #define COOLING_ALL COOLING_CPUS(THERMAL_NO_LIMIT), \
+ 	<&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>
+ 

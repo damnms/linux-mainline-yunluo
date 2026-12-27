@@ -1,17 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:59 +0100
-Subject: [PATCH 184/200] arm64: dts: mediatek: Add MT6789
+Subject: [PATCH 184/230] arm64: dts: mediatek: Add MT6789
 
 Add the devicetree of the MediaTek MT6789 (Helio G99), which is also sold
 as MT8781: CPUs, performance counters, clocks, pin controller, power
 domains, PMIC wrapper, thermal sensors, ADC, keypad, storage, USB, I2C and
 SPI, audio, display, GPU, video decoder and encoder, and camera interface.
 
-Up to 700 MHz the voltages of the GPU operating points are those of the
-vendor kernel for a chip without usable fuses, which are enough for every
-chip. The faster ones get the 0.75 V of the SRAM supply, and panfrost turns
-them off when the fuses ask for more.
+The voltages of the GPU operating points are those of the vendor kernel for
+a chip without usable fuses, which are enough for every chip. Panfrost
+lowers them to what the fuses ask for.
 
 The addresses and interrupts come from the devicetree the bootloader of the
 Xiaomi Redmi Pad (MT8781) passes. Partly based on the mt6789.dtsi of
@@ -26,7 +25,7 @@ was tested on that tablet, without the GPU voltages and the keypad.
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 new file mode 100644
-index 000000000..72a90f717
+index 000000000..922159c73
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
 @@ -0,0 +1,1788 @@
@@ -309,17 +308,17 @@ index 000000000..72a90f717
 +
 +		opp-801000000 {
 +			opp-hz = /bits/ 64 <801000000>;
-+			opp-microvolt = <750000>;
++			opp-microvolt = <756250>;
 +		};
 +
 +		opp-880000000 {
 +			opp-hz = /bits/ 64 <880000000>;
-+			opp-microvolt = <750000>;
++			opp-microvolt = <793750>;
 +		};
 +
 +		opp-962000000 {
 +			opp-hz = /bits/ 64 <962000000>;
-+			opp-microvolt = <750000>;
++			opp-microvolt = <831250>;
 +		};
 +	};
 +

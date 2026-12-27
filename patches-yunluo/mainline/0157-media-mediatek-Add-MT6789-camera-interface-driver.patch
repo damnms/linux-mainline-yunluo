@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:57 +0100
-Subject: [PATCH 157/200] media: mediatek: Add MT6789 camera interface driver
+Subject: [PATCH 157/230] media: mediatek: Add MT6789 camera interface driver
 
 Add a V4L2 driver for the MIPI CSI-2 receiver (SENINF) and the raw DMA
 engines (CAMSV) of MT6789. It writes RAW10 frames to memory, 16 bits per
@@ -10,6 +10,12 @@ frames in software.
 
 There is one pipeline for each of the two connected ports, with up to four
 D-PHY lanes. Both at the same time are untested.
+
+A sensor does not wait. When the memory is too slow for a moment, the
+receiver loses lines. Ask for what the lanes of the running sensors can
+deliver at most. In full size, a busy GPU still blocks the memory at its
+lowest clock for longer than the FIFO lasts: ask for a higher peak there
+and mark all DMA requests as urgent.
 
 The register names and offsets come from the vendor kernel,
 drivers/misc/mediatek, GPL-2.0, Copyright (c) MediaTek Inc. That kernel
@@ -30,11 +36,11 @@ tested in QEMU with a stand-in for the hardware only.
  drivers/media/platform/mediatek/Makefile      |   1 +
  drivers/media/platform/mediatek/camif/Kconfig |  17 +
  .../media/platform/mediatek/camif/Makefile    |   3 +
- .../mediatek/camif/mt6789-camif-main.c        | 414 ++++++++++
- .../platform/mediatek/camif/mt6789-camif.h    | 152 ++++
- .../platform/mediatek/camif/mt6789-camsv.c    | 761 ++++++++++++++++++
- .../platform/mediatek/camif/mt6789-seninf.c   | 512 ++++++++++++
- 8 files changed, 1861 insertions(+)
+ .../mediatek/camif/mt6789-camif-main.c        | 448 ++++++++++
+ .../platform/mediatek/camif/mt6789-camif.h    | 158 ++++
+ .../platform/mediatek/camif/mt6789-camsv.c    | 768 ++++++++++++++++++
+ .../platform/mediatek/camif/mt6789-seninf.c   | 558 +++++++++++++
+ 8 files changed, 1954 insertions(+)
  create mode 100644 drivers/media/platform/mediatek/camif/Kconfig
  create mode 100644 drivers/media/platform/mediatek/camif/Makefile
  create mode 100644 drivers/media/platform/mediatek/camif/mt6789-camif-main.c
@@ -98,10 +104,10 @@ index 000000000..a2146a4ca
 +obj-$(CONFIG_VIDEO_MEDIATEK_MT6789_CAMIF) += mt6789-camif.o
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif-main.c b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
 new file mode 100644
-index 000000000..06753fd10
+index 000000000..70c2465bf
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,448 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 (ISP 6s) camera interface: probe, media graph, debugfs.
@@ -119,6 +125,7 @@ index 000000000..06753fd10
 +#include <linux/platform_device.h>
 +#include <linux/pm_runtime.h>
 +#include <linux/property.h>
++#include <linux/slab.h>
 +#include <media/v4l2-fwnode.h>
 +
 +#include "mt6789-camif.h"
@@ -349,6 +356,24 @@ index 000000000..06753fd10
 +	RUNTIME_PM_OPS(camif_runtime_suspend, camif_runtime_resume, NULL)
 +};
 +
++static void camif_free(struct kref *ref)
++{
++	kfree(container_of(ref, struct camif, ref));
++}
++
++static void camif_put(void *data)
++{
++	struct camif *camif = data;
++
++	kref_put(&camif->ref, camif_free);
++}
++
++/* The driver is gone and the last file of a video or subdev node is closed */
++static void camif_v4l2_release(struct v4l2_device *v4l2_dev)
++{
++	camif_put(container_of(v4l2_dev, struct camif, v4l2_dev));
++}
++
 +static int camif_probe(struct platform_device *pdev)
 +{
 +	static const char * const sv_names[] = { "camsv4", "camsv5" };
@@ -356,9 +381,13 @@ index 000000000..06753fd10
 +	struct camif *camif;
 +	int ret, i, nsi = 0, nsv = 0;
 +
-+	camif = devm_kzalloc(dev, sizeof(*camif), GFP_KERNEL);
++	camif = kzalloc_obj(*camif);
 +	if (!camif)
 +		return -ENOMEM;
++	kref_init(&camif->ref);
++	ret = devm_add_action_or_reset(dev, camif_put, camif);
++	if (ret)
++		return ret;
 +	camif->dev = dev;
 +	mutex_init(&camif->hw_lock);
 +	platform_set_drvdata(pdev, camif);
@@ -373,6 +402,13 @@ index 000000000..06753fd10
 +	camif->num_clks = devm_clk_bulk_get_all(dev, &camif->clks);
 +	if (camif->num_clks < 0)
 +		return dev_err_probe(dev, camif->num_clks, "clocks\n");
++
++	camif->icc_dma = devm_of_icc_get(dev, "srt-mem");
++	if (IS_ERR(camif->icc_dma))
++		return dev_err_probe(dev, PTR_ERR(camif->icc_dma), "memory path\n");
++	camif->icc_hrt = devm_of_icc_get(dev, "hrt-mem");
++	if (IS_ERR(camif->icc_hrt))
++		return dev_err_probe(dev, PTR_ERR(camif->icc_hrt), "real time path\n");
 +
 +	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 +	if (ret)
@@ -422,6 +458,8 @@ index 000000000..06753fd10
 +	ret = v4l2_device_register(dev, &camif->v4l2_dev);
 +	if (ret)
 +		goto err_mdev;
++	kref_get(&camif->ref);
++	camif->v4l2_dev.release = camif_v4l2_release;
 +
 +	for (; nsi < CAMIF_NUM_PIPES; nsi++) {
 +		ret = camif_seninf_register(&camif->si[nsi]);
@@ -473,6 +511,7 @@ index 000000000..06753fd10
 +	while (nsi--)
 +		camif_seninf_unregister(&camif->si[nsi]);
 +	v4l2_device_unregister(&camif->v4l2_dev);
++	v4l2_device_put(&camif->v4l2_dev);
 +err_mdev:
 +	media_device_cleanup(&camif->mdev);
 +	return ret;
@@ -493,6 +532,7 @@ index 000000000..06753fd10
 +		camif_seninf_unregister(&camif->si[i]);
 +	v4l2_device_unregister(&camif->v4l2_dev);
 +	media_device_cleanup(&camif->mdev);
++	v4l2_device_put(&camif->v4l2_dev);
 +	/* A stream until now ends with an asynchronous put */
 +	pm_runtime_suspend(camif->dev);
 +}
@@ -518,10 +558,10 @@ index 000000000..06753fd10
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif.h b/drivers/media/platform/mediatek/camif/mt6789-camif.h
 new file mode 100644
-index 000000000..0a71342bc
+index 000000000..ef80da2d7
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-camif.h
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,158 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * MediaTek MT6789 (ISP 6s) camera interface: SENINF CSI-2 receiver and
@@ -533,8 +573,10 @@ index 000000000..0a71342bc
 +#include <linux/bitfield.h>
 +#include <linux/clk.h>
 +#include <linux/device.h>
++#include <linux/interconnect.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
++#include <linux/kref.h>
 +#include <linux/list.h>
 +#include <linux/mutex.h>
 +#include <linux/seq_file.h>
@@ -576,6 +618,7 @@ index 000000000..0a71342bc
 +	unsigned int mux;	/* SENINF mux used by this pipe */
 +	unsigned int cammux;	/* CAM mux feeding the CAMSV */
 +	unsigned int num_lanes;
++	u32 bw;			/* kB/s from this pipe to the memory */
 +
 +	struct v4l2_subdev sd;
 +	struct media_pad pads[2];
@@ -621,17 +664,20 @@ index 000000000..0a71342bc
 +};
 +
 +struct camif {
++	struct kref ref;	/* the driver and v4l2_dev, which open files keep */
 +	struct device *dev;
 +	void __iomem *seninf;
 +	void __iomem *ana;
 +	struct clk_bulk_data *clks;
 +	int num_clks;
++	struct icc_path *icc_dma;
++	struct icc_path *icc_hrt;
 +
 +	struct media_device mdev;
 +	struct v4l2_device v4l2_dev;
 +	struct v4l2_async_notifier notifier;
 +
-+	struct mutex hw_lock;	/* registers shared by both SENINF pipes */
++	struct mutex hw_lock;	/* shared by both pipes: SENINF and bandwidth */
 +	struct camif_seninf si[CAMIF_NUM_PIPES];
 +	struct camif_camsv sv[CAMIF_NUM_PIPES];
 +	int sv_irq[CAMIF_NUM_PIPES];
@@ -676,10 +722,10 @@ index 000000000..0a71342bc
 +#endif
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-camsv.c b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
 new file mode 100644
-index 000000000..388fc2c91
+index 000000000..31f831d77
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,768 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 CAMSV: writes the raw stream of one CAM mux to memory.
@@ -754,6 +800,8 @@ index 000000000..388fc2c91
 +#define SV_IMGO_STRIDE		0x438
 +#define  SV_IMGO_BUS_16BIT	0x08030000
 +#define SV_IMGO_CON0		0x43c
++#define  SV_IMGO_FIFO_128	0x80000080
++/* Fill levels for urgent requests, CON1: ultra, CON2: pre-ultra */
 +#define SV_IMGO_CON1		0x440
 +#define SV_IMGO_CON2		0x444
 +#define SV_IMGO_CROP		0x448
@@ -837,9 +885,14 @@ index 000000000..388fc2c91
 +	writel(sv->pix.height - 1, b + SV_IMGO_YSIZE);
 +	writel(SV_IMGO_BUS_16BIT | sv->pix.bytesperline, b + SV_IMGO_STRIDE);
 +	writel(0, b + SV_IMGO_CROP);
-+	writel(0x80000080, b + SV_IMGO_CON0);
-+	writel(0x00400030, b + SV_IMGO_CON1);
-+	writel(0x00200010, b + SV_IMGO_CON2);
++	/*
++	 * The FIFO is full after a few microseconds of a full-size image. Jobs
++	 * of the GPU can delay the DMA for longer while the memory runs at a low
++	 * clock, so all requests are urgent, regardless of the fill level.
++	 */
++	writel(SV_IMGO_FIFO_128, b + SV_IMGO_CON0);
++	writel(0, b + SV_IMGO_CON1);
++	writel(0, b + SV_IMGO_CON2);
 +
 +	/* The frame buffer control paces the DMA, see sv_program() */
 +	writel(0, b + SV_FBC_CTL1);
@@ -1443,10 +1496,10 @@ index 000000000..388fc2c91
 +}
 diff --git a/drivers/media/platform/mediatek/camif/mt6789-seninf.c b/drivers/media/platform/mediatek/camif/mt6789-seninf.c
 new file mode 100644
-index 000000000..e20aa7d91
+index 000000000..8bbe82818
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/camif/mt6789-seninf.c
-@@ -0,0 +1,512 @@
+@@ -0,0 +1,558 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6789 SENINF: analog CSI-2 receiver ("CSI PHY 2.0"), CSI-2
@@ -1696,6 +1749,42 @@ index 000000000..e20aa7d91
 +	camif_clr(ctrl + CTRL_CSI2, CTRL_CSI2_SW_RST);
 +}
 +
++/*
++ * At the lowest memory clock, a busy GPU can delay CAMSV for longer than its
++ * FIFO lasts with images of 3264x2448. For such data rates, this peak keeps the
++ * memory above that clock. Both values are in kB/s and were found by testing.
++ */
++#define CAMIF_FAST_BW		500000
++#define CAMIF_FAST_PEAK_BW	2500000
++
++/*
++ * The sensor does not wait for the memory. At worst it sends with the full
++ * rate of the lanes, and CAMSV may store a pixel in more bits than the bus
++ * has.
++ */
++static int seninf_set_bw(struct camif_seninf *si, u32 bw)
++{
++	struct camif *camif = si->camif;
++	u32 old = si->bw;
++	u32 sum = 0, peak;
++	int ret, i;
++
++	lockdep_assert_held(&camif->hw_lock);
++
++	si->bw = bw;
++	for (i = 0; i < CAMIF_NUM_PIPES; i++)
++		sum += camif->si[i].bw;
++
++	peak = sum < CAMIF_FAST_BW ? sum : max(sum, CAMIF_FAST_PEAK_BW);
++
++	ret = icc_set_bw(camif->icc_dma, sum, peak);
++	if (!ret)
++		ret = icc_set_bw(camif->icc_hrt, sum, sum);
++	if (ret)
++		si->bw = old;
++	return ret;
++}
++
 +/* --- Subdev -------------------------------------------------------------- */
 +
 +static int si_enable_streams(struct v4l2_subdev *sd,
@@ -1730,6 +1819,14 @@ index 000000000..e20aa7d91
 +		sd->name, fmt->width, fmt->height, f->dt, si->num_lanes, 2 * freq);
 +
 +	mutex_lock(&si->camif->hw_lock);
++	ret = seninf_set_bw(si, (u32)div_u64(2 * freq * si->num_lanes, 8 * 1000) *
++				f->bpp / f->raw_bits);
++	if (ret) {
++		mutex_unlock(&si->camif->hw_lock);
++		dev_err(dev, "%s: no bandwidth: %d\n", sd->name, ret);
++		pm_runtime_put(dev);
++		return ret;
++	}
 +	seninf_reset(si);
 +	seninf_csi2_start(si, f->dt);
 +	phy_start(si, 2 * freq);
@@ -1743,6 +1840,7 @@ index 000000000..e20aa7d91
 +		mutex_lock(&si->camif->hw_lock);
 +		seninf_stop(si);
 +		phy_stop(si);
++		seninf_set_bw(si, 0);
 +		mutex_unlock(&si->camif->hw_lock);
 +		pm_runtime_put(dev);
 +	}
@@ -1760,6 +1858,7 @@ index 000000000..e20aa7d91
 +	mutex_lock(&si->camif->hw_lock);
 +	seninf_stop(si);
 +	phy_stop(si);
++	seninf_set_bw(si, 0);
 +	mutex_unlock(&si->camif->hw_lock);
 +	pm_runtime_put(si->camif->dev);
 +	return 0;

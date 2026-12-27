@@ -21,7 +21,8 @@ res = block(yun, 'reserved-memory {')
 fb = block(yun, 'framebuffer@fec1d000 {')
 zus = '\n\t\t#address-cells = <2>;\n\t\t#size-cells = <2>;\n\t\tranges;\n'
 # Simulierter PMIC mit AUXADC und Touch-Chip (Treiber in bau/pruefung), Regler wie in der echten DTB
-regl = re.sub(r'\s*phandle = <[^>]*>;', '', block(yun, 'regulators {'))
+# (der erste Knoten regulators gehoert dem DVFSRC). Ohne Kopplung von vgpu und vsram-gpu: der Koppler von MediaTek laeuft nur auf dessen SoCs
+regl = re.sub(r'\s*(phandle|regulator-coupled-[a-z-]+) = <[^>]*>;', '', block(yun[yun.index('pwrap@'):], 'regulators {'))
 tasten = re.sub(r'\s*phandle = <[^>]*>;', '', block(yun, '\tkeys {'))
 # Hintergrundlicht wie in der echten DTB: ktz8866-Knoten und die beiden Festregler (Phandles bleiben)
 ktz = block(yun, 'backlight@11 {')

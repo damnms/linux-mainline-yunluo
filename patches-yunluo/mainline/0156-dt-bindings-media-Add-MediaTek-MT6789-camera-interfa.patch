@@ -1,24 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:43:56 +0100
-Subject: [PATCH 156/200] dt-bindings: media: Add MediaTek MT6789 camera
+Subject: [PATCH 156/230] dt-bindings: media: Add MediaTek MT6789 camera
  interface
 
 Describe the MIPI CSI-2 receiver of MT6789 (SENINF with its analog PHY) and
 the CAMSV DMA engines that write the raw image to memory.
 
+Describe the paths of the images to the memory for bandwidth requests.
+The second one is for the share of the traffic that has a deadline.
+
 Claude Code (Anthropic) wrote the code and this text.
 ---
- .../bindings/media/mediatek,mt6789-camif.yaml | 156 ++++++++++++++++++
- 1 file changed, 156 insertions(+)
+ .../bindings/media/mediatek,mt6789-camif.yaml | 166 ++++++++++++++++++
+ 1 file changed, 166 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml
 
 diff --git a/Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml b/Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml
 new file mode 100644
-index 000000000..492f85541
+index 000000000..caa812e53
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/media/mediatek,mt6789-camif.yaml
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,166 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -81,6 +84,16 @@ index 000000000..492f85541
 +
 +  power-domains:
 +    maxItems: 1
++
++  interconnects:
++    items:
++      - description: Path of the images to the memory
++      - description: The same path for the real time share of the traffic
++
++  interconnect-names:
++    items:
++      - const: srt-mem
++      - const: hrt-mem
 +
 +  ports:
 +    $ref: /schemas/graph.yaml#/properties/ports

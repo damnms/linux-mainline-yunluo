@@ -63,6 +63,8 @@ for l in $L; do echo auto >$l; done
 lade gpu-sched
 lade panfrost
 warte /dev/dri/renderD128
+# Bremst CPU und GPU, wenn der Akku schwach ist
+lade mt6358-battery-limiter
 # Videodecoder (H.264, HEVC, VP9), braucht mtk-smi und mtk_iommu
 for m in videobuf2-common videobuf2-v4l2 videobuf2-memops videobuf2-dma-contig videobuf2-dma-sg v4l2-mem2mem v4l2-h264 v4l2-vp9 mtk-vdec-mt6789; do lade $m; done
 # Kameras: Fokusmotor und Sensoren zuerst, dann der Empfaenger

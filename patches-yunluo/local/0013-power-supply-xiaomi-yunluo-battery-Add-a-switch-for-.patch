@@ -1,31 +1,33 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 10:49:32 +0100
-Subject: [PATCH 13/21] power: supply: xiaomi-yunluo-battery: Add a switch for
+Subject: [PATCH 13/22] power: supply: xiaomi-yunluo-battery: Add a switch for
  9 V input
 
 Not for mainline: only one power supply has been tried with it. The module
 parameter charge_9v is off by default, and without it nothing changes.
 
 Ask the charger for 9 V while the battery is charging and all temperatures
-are normal. Go back to 5 V if a sensor fails, the battery is warm, the
-charging stops for any other reason or the board is so hot that the battery
-gets no more than 1024 mA. Try again only after the power supply has been
-unplugged.
+are normal. With 9 V a warm case lowers the current from 40 degrees on, in
+the steps of the vendor. Go back to 5 V if a sensor fails, the battery is
+warm, the charging stops for any other reason or the board is so hot that
+the battery gets no more than 1024 mA. Try again only after the power
+supply has been unplugged.
 
 Claude Code (Anthropic) wrote the code and this text. On the Xiaomi Redmi
-Pad the battery took up to 2.3 A from 78 to 86 percent, the case stayed
-below 33 degrees Celsius. The faults were tested in QEMU with a simulated
-charger only.
+Pad the battery took up to 2.3 A from 78 to 86 percent, the limit of the
+charger driver at that time, the case stayed below 33 degrees Celsius. Its
+present limit and the faults were tested in QEMU with a simulated charger
+only.
 ---
- drivers/power/supply/xiaomi-yunluo-battery.c | 70 +++++++++++++++++++-
- 1 file changed, 67 insertions(+), 3 deletions(-)
+ drivers/power/supply/xiaomi-yunluo-battery.c | 101 +++++++++++++++++--
+ 1 file changed, 91 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/power/supply/xiaomi-yunluo-battery.c b/drivers/power/supply/xiaomi-yunluo-battery.c
-index 0ed607097..2e6887ffb 100644
+index 34d818403..8ffb50800 100644
 --- a/drivers/power/supply/xiaomi-yunluo-battery.c
 +++ b/drivers/power/supply/xiaomi-yunluo-battery.c
-@@ -124,6 +124,19 @@ static int test_board = YB_TEST_OFF;
+@@ -127,6 +127,19 @@ static int test_board = YB_TEST_OFF;
  module_param(test_board, int, 0644);
  MODULE_PARM_DESC(test_board, "additional simulated board temperature in 0.1 degrees Celsius");
  
@@ -45,17 +47,83 @@ index 0ed607097..2e6887ffb 100644
  enum yb_reason {
  	YB_CHARGING,
  	YB_OFF,
-@@ -226,6 +239,9 @@ struct yb {
+@@ -165,6 +178,7 @@ static const char * const yb_reason_text[] = {
+ struct yb_derate {
+ 	int temp;
+ 	int ua;
++	int ua_9v;
+ };
+ 
+ /*
+@@ -172,15 +186,26 @@ struct yb_derate {
+  * what the parts around the charger stand.
+  */
+ static const struct yb_derate yb_derate_charger[] = {
+-	{ 550, 1024000 }, { 650, YB_SMALL_UA }, { 750, 0 },
++	{ 550, 1024000, 1024000 },
++	{ 650, YB_SMALL_UA, YB_SMALL_UA },
++	{ 750, 0, 0 },
+ };
+ 
+ /*
+  * With the screen off the vendor stays at 1800 mA from 40 to 56 degrees. Do
+  * more, this also covers use with the screen on.
++ *
++ * At 9 V the values are those of the vendor with the screen off, the lower one
++ * where there are two. The vendor goes on like that to 1400 mA at 56 degrees.
++ * Here 9 V end at 46 degrees, the values with the screen on are not known.
+  */
+ static const struct yb_derate yb_derate_board[] = {
+-	{ 400, 1792000 }, { 430, 1024000 }, { 460, YB_SMALL_UA }, { 520, 0 },
++	{ 400, 1792000, 3200000 },
++	{ 420, 1792000, 3000000 },
++	{ 430, 1024000, 3000000 },
++	{ 440, 1024000, 2800000 },
++	{ 460, YB_SMALL_UA, YB_SMALL_UA },
++	{ 520, 0, 0 },
+ };
+ 
+ struct yb_sensor {
+@@ -230,6 +255,10 @@ struct yb {
  	bool warm_blocked;
  	bool limited;
  	bool full;
 +	bool online;
 +	bool hv;	/* the charger was told to get 9 V */
 +	bool hv_done;	/* not again with this power supply */
++	bool hv_on;	/* the charger has 9 V */
  	int good;
  	int temp;
  	int temps[3];	/* the last readings, for the thermal zone */
-@@ -735,6 +751,45 @@ static void yb_update_limit(struct yb *yb, bool online)
+@@ -364,7 +393,7 @@ static void yb_measure_board(struct yb *yb)
+ }
+ 
+ /* The highest charge current that everything we know allows, 0 for none */
+-static int yb_allowed_ua(struct yb *yb, int input_ua)
++static int yb_allowed_ua(struct yb *yb, int input_ua, bool hv)
+ {
+ 	int i, ua = yb->psy->battery_info->constant_charge_current_max_ua;
+ 
+@@ -381,7 +410,8 @@ static int yb_allowed_ua(struct yb *yb, int input_ua)
+ 		if (!s->valid)
+ 			ua = min(ua, YB_SMALL_UA);
+ 		if (s->level)
+-			ua = min(ua, s->table[s->level - 1].ua);
++			ua = min(ua, hv ? s->table[s->level - 1].ua_9v :
++					  s->table[s->level - 1].ua);
+ 	}
+ 
+ 	return ua;
+@@ -436,7 +466,7 @@ static int yb_check_limits(struct yb *yb)
+ 			target = INT_MAX;
+ 		} else if (limits[i] == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT) {
+ 			/* Comes last, so "after" is the input current here */
+-			target = yb_allowed_ua(yb, after) ?: YB_SMALL_UA;
++			target = yb_allowed_ua(yb, after, yb->hv_on) ?: YB_SMALL_UA;
+ 		}
+ 
+ 		ret = yb_charger_set(yb, limits[i], target);
+@@ -746,9 +776,47 @@ static void yb_update_limit(struct yb *yb, bool online)
  		yb->limited = false;
  }
  
@@ -67,7 +135,7 @@ index 0ed607097..2e6887ffb 100644
 +{
 +	bool ok = READ_ONCE(charge_9v) && yb->board[0].valid && yb->board[1].valid &&
 +		  !yb->real.warm && !yb->test.warm &&
-+		  yb_allowed_ua(yb, INT_MAX) > YB_9V_MIN_UA;
++		  yb_allowed_ua(yb, INT_MAX, true) > YB_9V_MIN_UA;
 +	int ret;
 +
 +	if (!yb->online) {
@@ -90,8 +158,7 @@ index 0ed607097..2e6887ffb 100644
 +		}
 +		yb->hv = false;
 +		yb->hv_done = true;
-+	} else if (!yb->hv && !yb->hv_done && ok && reason == YB_CHARGING &&
-+		   !yb->board[0].level && !yb->board[1].level) {
++	} else if (!yb->hv && !yb->hv_done && ok && reason == YB_CHARGING) {
 +		ret = yb_charger_set(yb, POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT, YB_9V_UV);
 +		yb->hv = !ret;
 +		yb->hv_done = ret && ret != -EBUSY;
@@ -100,8 +167,12 @@ index 0ed607097..2e6887ffb 100644
 +
  static enum yb_reason yb_decide(struct yb *yb)
  {
- 	int ret, online, online_ret;
-@@ -750,8 +805,10 @@ static enum yb_reason yb_decide(struct yb *yb)
+-	int ret, online, online_ret;
++	int ret, uv, online, online_ret;
+ 
+ 	if (yb->suspended)
+ 		return YB_SUSPENDED;
+@@ -761,8 +829,10 @@ static enum yb_reason yb_decide(struct yb *yb)
  
  	/* Keep all latches current, also while something else holds charging */
  	online_ret = yb_charger_get(yb, POWER_SUPPLY_PROP_ONLINE, &online);
@@ -113,7 +184,27 @@ index 0ed607097..2e6887ffb 100644
  
  	if (!yb->real.warm && !yb->test.warm)
  		yb->warm_blocked = false;
-@@ -831,8 +888,11 @@ static int yb_evaluate(struct yb *yb)
+@@ -773,6 +843,10 @@ static enum yb_reason yb_decide(struct yb *yb)
+ 
+ 	yb_measure_board(yb);
+ 
++	/* It can also have found that the power supply has no 9 V */
++	yb->hv_on = yb->hv && !yb_charger_get(yb, POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT, &uv) &&
++		    uv >= YB_9V_UV;
++
+ 	ret = yb_check_limits(yb);
+ 	if (ret < 0) {
+ 		yb->good = 0;
+@@ -789,7 +863,7 @@ static enum yb_reason yb_decide(struct yb *yb)
+ 		return YB_TOO_HOT;
+ 	if (yb->real.cold || yb->test.cold)
+ 		return YB_TOO_COLD;
+-	if (!yb_allowed_ua(yb, INT_MAX))
++	if (!yb_allowed_ua(yb, INT_MAX, yb->hv_on))
+ 		return YB_BOARD_HOT;
+ 	if (yb->warm_blocked)
+ 		return YB_WARM_VOLTAGE;
+@@ -842,8 +916,11 @@ static int yb_evaluate(struct yb *yb)
  				 yb_reason_text[reason]);
  	}
  
@@ -126,7 +217,7 @@ index 0ed607097..2e6887ffb 100644
  		pm_stay_awake(yb->dev);
  	else
  		pm_relax(yb->dev);
-@@ -1209,7 +1269,11 @@ static void yb_disable_work(void *data)
+@@ -1220,7 +1297,11 @@ static void yb_disable_work(void *data)
  
  static void yb_stop_action(void *data)
  {

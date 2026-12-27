@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:48:41 +0100
+Subject: [PATCH 22/22] scsi: ufs: mediatek: Let the crypto engine run with
+ "plain"
+
+Not for mainline: ufs_mediatek.plain=1 leaves out the power saving of the
+host driver, and it left out the crypto engine too. The engine has nothing
+to do with power saving, so keep it on.
+
+ufs_mediatek.nocrypto=1 leaves the encryption to the CPU, for comparisons
+and as a way back. ufs_mediatek.writebooster=1 turns WriteBooster on in
+spite of "plain", to measure it. ufs_mediatek.bringup_ro=1 still turns off
+all of them.
+
+Tested on the Xiaomi Redmi Pad (MT8781): 32 key slots, AES-256-XTS, the
+clock at 416 MHz, the vendor kernel allows up to 546 MHz. Data decrypted by
+the engine and by the CPU with 48 random keys were the same at five places.
+Reading a file of 1 GB rose from 271 to 940 MB/s, writing stayed at
+280 MB/s. With nocrypto=1 the CPU read all files.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/ufs/host/ufs-mediatek.c | 22 ++++++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index 7106af994..8478259fe 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -54,7 +54,15 @@ MODULE_PARM_DESC(bringup_ro, "Bring-up: disable WriteBooster, crypto, clock scal
+ 
+ static bool plain;
+ module_param(plain, bool, 0444);
+-MODULE_PARM_DESC(plain, "Disable WriteBooster, crypto, clock scaling, gating and runtime PM");
++MODULE_PARM_DESC(plain, "Disable WriteBooster, clock scaling, gating and runtime PM");
++
++static bool nocrypto;
++module_param(nocrypto, bool, 0444);
++MODULE_PARM_DESC(nocrypto, "Leave the encryption to the CPU");
++
++static bool writebooster;
++module_param(writebooster, bool, 0444);
++MODULE_PARM_DESC(writebooster, "Use WriteBooster in spite of plain");
+ 
+ static const struct of_device_id ufs_mtk_of_match[] = {
+ 	{ .compatible = "mediatek,mt8183-ufshci" },
+@@ -1314,10 +1322,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 	 * the plain link and device init, and keep the device powered.
+ 	 */
+ 	if (bringup_ro || plain) {
+-		hba->caps &= ~(UFSHCD_CAP_WB_EN | UFSHCD_CAP_CRYPTO |
+-			       UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_CLK_GATING |
++		hba->caps &= ~(UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_CLK_GATING |
+ 			       UFSHCD_CAP_RPM_AUTOSUSPEND);
+-		dev_info(hba->dev, "bring-up: no WriteBooster, crypto, clock scaling or gating\n");
++		if (bringup_ro || !writebooster)
++			hba->caps &= ~UFSHCD_CAP_WB_EN;
++		dev_info(hba->dev, "bring-up: no clock scaling or gating%s\n",
++			 hba->caps & UFSHCD_CAP_WB_EN ? "" : ", no WriteBooster");
++	}
++	if (bringup_ro || nocrypto) {
++		hba->caps &= ~UFSHCD_CAP_CRYPTO;
++		dev_info(hba->dev, "bring-up: no crypto\n");
+ 	}
+ 
+ 	if (host->caps & UFS_MTK_CAP_DISABLE_AH8)

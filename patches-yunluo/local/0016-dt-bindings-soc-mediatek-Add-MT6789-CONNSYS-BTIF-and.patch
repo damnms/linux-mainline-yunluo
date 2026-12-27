@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysretq0 <sysretq0@proton.me>
 Date: Fri, 27 Nov 2026 14:36:00 +0700
-Subject: [PATCH 16/21] dt-bindings: soc: mediatek: Add MT6789 CONNSYS, BTIF,
+Subject: [PATCH 16/22] dt-bindings: soc: mediatek: Add MT6789 CONNSYS, BTIF,
  and Wi-Fi bindings
 
 Add devicetree binding schemas for the MediaTek MT6789 integrated

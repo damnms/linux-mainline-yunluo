@@ -218,12 +218,12 @@ ausgang = neu() + [
     ('vweg', 1, f'echo disabled >{VT}'), ('wiederladen', 16, f'echo 2 >{LT}/befehl'),
 ]
 # 9 V: nur mit dem Schalter. netzteil: Volt, die es auf Anforderung liefert
-def neunvolt(volt, an=1): return f'echo {volt} >{LT}/netzteil; echo 2304 >{LT}/max_ma; echo {an} >/sys/module/xiaomi_yunluo_battery/parameters/charge_9v'
+def neunvolt(volt, an=1): return f'echo {volt} >{LT}/netzteil; echo 3584 >{LT}/max_ma; echo {an} >/sys/module/xiaomi_yunluo_battery/parameters/charge_9v'
 def auf9(*vor): return neu() + [('dcp', 22, neunvolt(9), quelle(3)), ('hv', 30, *(vor or ['true'])), ('hvzeige', 0, 'laden zeige', f'cat {L}/input_voltage_limit {L}/usb_type')]
 HV5 = f'cat {L}/input_voltage_limit'
 hvwaerme = auf9() + [
-    ('g41', 7, platine(25, 41, 1792)), ('g43', 30, platine(25, 43, 1024)), ('g25', 14, platine(), HV5), ('g25b', 14, 'true', HV5),
-    ('neuweg', 8, f'echo 1 >{LT}/befehl'), ('neuda', 22, f'echo 2304 >{LT}/max_ma; echo 2 >{LT}/befehl'), ('neu9', 30, 'true'),
+    ('g41', 7, platine(25, 41, 3200)), ('g43', 7, platine(25, 43, 3000)), ('g45', 7, platine(25, 45, 2800)), ('g46', 30, platine(25, 47, 512)), ('g25', 14, platine(), HV5), ('g25b', 14, 'true', HV5),
+    ('neuweg', 8, f'echo 1 >{LT}/befehl'), ('neuda', 22, f'echo 3584 >{LT}/max_ma; echo 2 >{LT}/befehl'), ('neu9', 30, 'true'),
 ]
 hvweg = auf9() + [
     ('ab', 6, f'echo 1 >{LT}/befehl'), ('abzeige', 0, 'laden zeige', HV5), ('sdp', 24, quelle(1)), ('sdpzeige', 0, 'laden zeige', HV5),
@@ -238,6 +238,11 @@ hvfuehler = auf9() + [
     ('platineweg', 30, f'echo 512 >{LT}/max_ma; echo 900,1500,900,900,900 >{ST}/mv'), ('platinezeige', 0, 'laden zeige', HV5),
 ]
 hvadc = auf9() + [('adcweg', 14, f'echo 1 >{PM}/adc_stumm'), ('adczeige', 0, 'laden zeige', HV5), ('adcda', 26, f'echo 0 >{PM}/adc_stumm'), ('adcdazeige', 0, 'laden zeige', HV5)]
+# Akku bei 7 Grad: 2340 mA wie bei Xiaomi
+hvkuehl = auf9() + [('hkuehl', 14, f'echo 2340 >{LT}/max_ma', welt(7))]
+# Netzteil mit 11 W schaltet einmal ab, eines mit 5 W auch beim zweiten Versuch
+hvelf = auf9(f'echo 1400 >{LT}/schwach') + [('elfzeige', 0, 'laden zeige', HV5), ('elfneu', 8, f'echo 1 >{LT}/befehl'), ('elfstark', 26, f'echo 0 >{LT}/schwach; echo 2 >{LT}/befehl'), ('elfwarten', 26, 'true'), ('elfstarkzeige', 0, 'laden zeige', HV5)]
+hvfuenfw = auf9(f'echo 500 >{LT}/schwach') + [('fuenfw', 28, 'true'), ('fuenfwzeige', 0, 'laden zeige', HV5)]
 hvklebt = auf9(f'echo 1 >{LT}/klebt') + [
     ('klebt', 20, 'echo 0 >/sys/module/xiaomi_yunluo_battery/parameters/charge_9v'), ('klebtzeige', 0, 'laden zeige', HV5),
     ('klebtneu', 24, f'echo 1984 >{LT}/max_ma; echo 0 >{LT}/klebt', quelle(3)),
@@ -247,7 +252,7 @@ hvweglad = auf9() + [('hrmmod', 6, 'rmmod xiaomi-yunluo-battery; rmmod bq25890_c
 hvstumm = auf9() + [('hstumm', 12, f'echo 1 >{LT}/stumm'), ('hstummda', 30, f'echo 0 >{LT}/stumm'), ('hstummzeige', 0, 'laden zeige', HV5)]
 # Das Netzteil koennte 9 V, der Schalter ist aus wie ab Werk
 hvaus = neu() + [('dcp', 22, f'cat /sys/module/xiaomi_yunluo_battery/parameters/charge_9v; echo 9 >{LT}/netzteil', quelle(3)), ('aus', 25, 'true'), ('auszeige', 0, 'laden zeige', HV5)]
-HV = 'hvwaerme hvweg hvfaellt hvzwoelf hvsprung hvfuenf hvfuehler hvadc hvklebt hvschlaf hvweglad hvstumm hvaus'
+HV = 'hvwaerme hvweg hvfaellt hvzwoelf hvsprung hvfuenf hvfuehler hvadc hvklebt hvschlaf hvweglad hvstumm hvaus hvkuehl hvelf hvfuenfw'
 neu()
 selbst = [
     ('selbst', 16, 'cat /run/start.log', welt(25, 4000), 'status', 'laden zeige', 'cat /sys/class/backlight/ktz8866-backlight/actual_brightness', 'licht dauer 10'),
@@ -296,7 +301,8 @@ def reihe(x): return re.findall(r'lader-test: (schreibt 0x\S+ = 0x\S+|/CE = \d|l
 def reg(x): return dict(re.findall(r'0x([0-9a-f]{2})=0x([0-9a-f]{2})', x.split('laden: Register:')[-1].split('\n')[0]))
 def zuerst(x, erst, dann): return erst in x and dann in x and x.index(erst) < x.index(dann)
 def spannung5(x): return re.search(r'^5000000$', x, re.M) is not None
-def neun(x): r = reg(x); return laedt(x) and '9000000' in x and (r['00'][1:], r['04'], r['0d']) == ('c', '24', 'b8') and int(r['00'], 16) & 0x3f == 0x1c
+def neun(x): r = reg(x); return laedt(x) and '9000000' in x and (r['00'][1:], r['04'], r['0d']) == ('7', '38', 'b8') and int(r['00'], 16) & 0x3f == 0x27
+def elf(x): r = reg(x); return laedt(x) and '9000000' in x and (r['04'], r['0d']) == ('25', 'b8') and int(r['00'], 16) & 0x3f == 0x1a
 def zurueck(x):
     """500 mA am Eingang, hoechstens 1984 mA, Schwelle 4,5 V, HVDCP_EN aus"""
     r = reg(x); return int(r['00'], 16) & 0x3f == 8 and int(r['04'], 16) <= 0x1f and r['0d'] == '93' and not int(r['02'], 16) & 8
@@ -415,10 +421,14 @@ pruef = {
     '65 Grad im Akku: schaltet nach drei Messungen ab': 'critical temperature reached' in g['waus'],
     '9 V: Schalter ist aus, dann fordert niemand etwas an': re.search(r'^N$', h['aus']['dcp'], re.M) is not None and laedt(h['aus']['auszeige']) and spannung5(h['aus']['auszeige']) and 'Netzteil auf' not in ''.join(h['aus'].values()) and
         not any(int(x, 16) & 8 for x in re.findall(r'schreibt 0x02 = 0x(\S+)', ''.join(kern(x) for x in h['aus'].values()))) and reg(h['aus']['auszeige'])['04'] == '1f' and reg(h['aus']['auszeige'])['00'][1:] == '6',
-    '9 V: 1,5 A am Eingang, 2304 mA, nachgeben bei 8,2 V': all(neun(h[g]['hvzeige']) for g in ('waerme', 'weg', 'faellt', 'sprung', 'fuehler', 'adc', 'klebt', 'schlaf', 'weglad', 'stumm')),
+    '9 V: 2,05 A am Eingang, 3584 mA, nachgeben bei 8,2 V': all(neun(h[g]['hvzeige']) for g in ('waerme', 'weg', 'faellt', 'sprung', 'fuehler', 'adc', 'klebt', 'schlaf', 'weglad', 'stumm')),
     '9 V: laedt waehrend der Anforderung nicht': all(re.search(r'lader-test: laedt nicht\n(?:(?!lader-test: laedt\n)[\s\S])*Netzteil auf 9000(?:(?!lader-test: laedt\n)[\s\S])*Input at 9000', kern(h[g]['dcp']) + '\n' + kern(h[g]['hv'])) for g in ('waerme', 'weg', 'klebt', 'schlaf')),
-    '9 V, Gehaeuse 41 Grad: 1792 mA, bleibt bei 9 V': ma(h['waerme']['g41'], '1c') and 'Netzteil auf' not in h['waerme']['g41'],
-    '9 V, Gehaeuse 43 Grad: zurueck auf 5 V mit 1024 mA': 'Netzteil auf 5000' in h['waerme']['g43'] and laedt(h['waerme']['g43']) and ma(h['waerme']['g43'], '10'),
+    '9 V, Gehaeuse 41, 43, 45 Grad: 3200, 2944, 2752 mA, bleibt bei 9 V': all(ma(h['waerme'][x], y) and laedt(h['waerme'][x]) and 'Netzteil auf' not in h['waerme'][x] for x, y in (('g41', '32'), ('g43', '2e'), ('g45', '2b'))),
+    '9 V, Gehaeuse 47 Grad: zurueck auf 5 V mit 512 mA': 'Netzteil auf 5000' in h['waerme']['g46'] and laedt(h['waerme']['g46']) and ma(h['waerme']['g46'], '08'),
+    '9 V, Akku 7 Grad: 2304 mA, bleibt bei 9 V': ma(h['kuehl']['hkuehl'], '24') and laedt(h['kuehl']['hkuehl']) and 'Netzteil auf' not in h['kuehl']['hkuehl'],
+    'Netzteil mit 11 W: nach dem Abschalten 9 V mit 1,4 A und 2368 mA': 'too weak' in ''.join(h['elf'].values()) and elf(h['elf']['elfzeige']),
+    'danach ein starkes: wieder 2,05 A und 3584 mA': neun(h['elf']['elfstarkzeige']),
+    'Netzteil mit 5 W: nach dem zweiten Abschalten 5 V, kein dritter Versuch': ''.join(h['fuenfw'].values()).count('schaltet bei') == 2 and laedt(h['fuenfw']['fuenfwzeige']) and spannung5(h['fuenfw']['fuenfwzeige']) and 'Netzteil auf 9000' not in h['fuenfw']['fuenfw'],
     'danach mit demselben Netzteil nicht noch einmal': all(spannung5(h['waerme'][x]) and 'Netzteil auf' not in h['waerme'][x] for x in ('g25', 'g25b')) and laedt(h['waerme']['g25b']),
     'neu angesteckt: wieder 9 V': 'Netzteil auf 9000' in h['waerme']['neuda'] + h['waerme']['neu9'] and laedt(h['waerme']['neu9']),
     'Abziehen bei 9 V: Grenzen fuer 5 V, keine Anforderung mehr': zurueck(h['weg']['abzeige']) and 'Halt: no-input' in h['weg']['abzeige'],
