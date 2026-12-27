@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sun, 27 Dec 2026 00:00:00 +0100
+Subject: [PATCH] perf(softisp): do not smooth in the memory of the output
+
+With a single output of the right size, the debayering wrote straight to
+it, and the smoothing then read it back. That memory is not cached on the
+MT6789, so the preview of the rear camera kept four cores busy. Go
+through the own, cached image if the smoothing is on.
+
+On a Redmi Pad, the camera service needs 72 % of one core for the preview
+of the rear camera, before 400 %.
+---
+ src/libcamera/software_isp/debayer_cpu.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 5700b6e..33066c1 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1780,10 +1780,11 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		int direct = -1;
+ 
+ 		/*
+-		 * Debayer straight to an output of the right size if there is
+-		 * no other output, which would have to read from it.
++		 * Debayer straight to an output of the right size if nothing
++		 * has to read from it, as another output or the smoothing would.
++		 * The memory of the outputs is not cached, reading is very slow.
+ 		 */
+-		if (maps.size() == 1) {
++		if (maps.size() == 1 && !params.lumaNoise && !params.chromaNoise) {
+ 			for (unsigned int i = 0; i < outputs.size(); i++) {
+ 				if (outputs[i] && images[i].size == size)
+ 					direct = i;
+-- 
+2.47.3
+

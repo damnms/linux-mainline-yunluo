@@ -1,0 +1,1544 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sat, 26 Dec 2026 19:20:15 +0100
+Subject: [PATCH] feat(softisp): merge the last images for photos in low light
+
+A photo in low light was a single image with few electrons in a pixel.
+Keep the last eight raw images while there is little light, and merge
+them when a photo is taken, without any delay before the shutter.
+
+- Align tiles of 64x64 pixels to the last image and average them. Blocks
+  that differ by more than the noise do not count, so that nothing that
+  moves appears twice. The structure follows Hasinoff et al., "Burst
+  photography for high dynamic range and low-light imaging on mobile
+  cameras", 2016. The code is new.
+- Use the gained quality for up to 2.8x more brightness, and smooth less.
+- Smooth the colours before negative values get lost, and let them fade
+  to grey below about one electron in a pixel.
+- Add the measured full well and read noise to the tuning files, they
+  tell noise from movement.
+- Add NoiseReductionMode. The HAL asks for high quality if the capture
+  intent is a photo, as apps rarely do. The mode goes from the request
+  straight to the debayer, since the parameters of the IPA are those of
+  an earlier frame.
+
+The images need 100 to 150 MB while the camera shows a dark preview.
+---
+ .../internal/software_isp/debayer_params.h    |  10 +
+ .../internal/software_isp/software_isp.h      |   2 +
+ src/android/camera_capabilities.cpp           |  12 +-
+ src/android/camera_capabilities.h             |   1 +
+ src/android/camera_device.cpp                 |  19 +
+ src/ipa/simple/algorithms/adjust.cpp          |  31 +-
+ src/ipa/simple/algorithms/adjust.h            |   4 +
+ src/ipa/simple/algorithms/agc.cpp             |   3 +
+ src/ipa/simple/data/gc08a3.yaml               |   4 +
+ src/ipa/simple/data/hi846.yaml                |   4 +
+ src/ipa/simple/ipa_context.h                  |   4 +
+ src/libcamera/software_isp/burst_merger.h     | 744 ++++++++++++++++++
+ src/libcamera/software_isp/debayer_cpu.cpp    | 177 ++++-
+ src/libcamera/software_isp/debayer_cpu.h      |  29 +-
+ src/libcamera/software_isp/debayer_neon.h     |  40 +
+ src/libcamera/software_isp/software_isp.cpp   |  23 +-
+ 16 files changed, 1085 insertions(+), 22 deletions(-)
+ create mode 100644 src/libcamera/software_isp/burst_merger.h
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 4a1b3d7..1d09bf2 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -35,6 +35,16 @@ struct DebayerParams {
+ 	uint8_t chromaNoise = 0;
+ 	/* There is so little light that half the resolution looks better */
+ 	bool lowLight = false;
++	/*
++	 * Merge the last images to one for outputs in the full resolution, if
++	 * there is little light. Set by the software ISP, not by the IPA.
++	 */
++	bool merge = false;
++	/* Brightness that is still missing, a merged image can have more gain */
++	float missingGain = 1.0;
++	/* Variance of a 10-bit pixel: for each step of the signal, and constant */
++	float noiseSlope = 0.0;
++	float noiseOffset = 0.0;
+ 	/* Part of the image to measure the contrast in, empty to skip it */
+ 	Rectangle focusWindow;
+ };
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index 57719f6..dcbb495 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -112,6 +112,8 @@ private:
+ 
+ 	std::unique_ptr<ipa::soft::IPAProxySoft> ipa_;
+ 	std::deque<FrameBuffer *> queuedInputBuffers_;
++	/* controls::draft::NoiseReductionMode of the frames to process */
++	std::map<uint32_t, int32_t> noiseReductionModes_;
+ 	std::deque<FrameBuffer *> queuedOutputBuffers_;
+ };
+ 
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index fcc09b3..a0519d1 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -798,6 +798,8 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	const ControlInfoMap &controlsInfo = camera_->controls();
+ 	const ControlList &properties = camera_->properties();
+ 
++	noiseReductionSupported_ =
++		controlsInfo.find(&controls::draft::NoiseReductionMode) != controlsInfo.end();
+ 	autoFocusSupported_ = controlsInfo.find(&controls::AfMode) != controlsInfo.end() &&
+ 			      controlsInfo.find(&controls::LensPosition) != controlsInfo.end();
+ 
+@@ -1615,7 +1617,9 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	requestTemplate->addEntry(ANDROID_STATISTICS_FACE_DETECT_MODE,
+ 				  faceDetectMode);
+ 
+-	uint8_t noiseReduction = ANDROID_NOISE_REDUCTION_MODE_OFF;
++	uint8_t noiseReduction = noiseReductionSupported_
++					 ? ANDROID_NOISE_REDUCTION_MODE_FAST
++					 : ANDROID_NOISE_REDUCTION_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_NOISE_REDUCTION_MODE,
+ 				  noiseReduction);
+ 
+@@ -1646,6 +1650,12 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplateStill() const
+ 	if (!stillTemplate)
+ 		return nullptr;
+ 
++	if (noiseReductionSupported_) {
++		uint8_t noiseReduction = ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY;
++		stillTemplate->updateEntry(ANDROID_NOISE_REDUCTION_MODE,
++					   noiseReduction);
++	}
++
+ 	return stillTemplate;
+ }
+ 
+diff --git a/src/android/camera_capabilities.h b/src/android/camera_capabilities.h
+index c76e1ed..1706724 100644
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -72,6 +72,7 @@ private:
+ 	int orientation_;
+ 	bool rawStreamAvailable_;
+ 	bool autoFocusSupported_ = false;
++	bool noiseReductionSupported_ = false;
+ 	int64_t maxFrameDuration_;
+ 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;
+ 	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index df7b3b1..b7b10ec 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -915,6 +915,23 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 
+ 	processFocusControls(settings, controls);
+ 
++	if (settings.getEntry(ANDROID_NOISE_REDUCTION_MODE, &entry) &&
++	    camera_->controls().count(controls::draft::NoiseReductionMode.id())) {
++		/* The values are the same in Android and libcamera. */
++		int32_t mode = *entry.data.u8;
++
++		/*
++		 * Apps rarely ask for the best quality. A photo may take a bit
++		 * longer than the images of a preview or a video.
++		 */
++		if (mode == controls::draft::NoiseReductionModeFast &&
++		    settings.getEntry(ANDROID_CONTROL_CAPTURE_INTENT, &entry) &&
++		    *entry.data.u8 == ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
++			mode = controls::draft::NoiseReductionModeHighQuality;
++
++		controls.set(controls::draft::NoiseReductionMode, mode);
++	}
++
+ 	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
+ 		/* Only set the control if the camera supports it */
+ 		auto iter = camera_->controls().find(controls::draft::FaceDetectMode.id());
+@@ -1719,6 +1736,8 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	resultMetadata->addEntry(ANDROID_STATISTICS_SCENE_FLICKER, value);
+ 
+ 	value = ANDROID_NOISE_REDUCTION_MODE_OFF;
++	if (settings.getEntry(ANDROID_NOISE_REDUCTION_MODE, &entry))
++		value = *entry.data.u8;
+ 	resultMetadata->addEntry(ANDROID_NOISE_REDUCTION_MODE, value);
+ 
+ 	/* 33.3 msec */
+diff --git a/src/ipa/simple/algorithms/adjust.cpp b/src/ipa/simple/algorithms/adjust.cpp
+index cd8703e..a59429e 100644
+--- a/src/ipa/simple/algorithms/adjust.cpp
++++ b/src/ipa/simple/algorithms/adjust.cpp
+@@ -37,10 +37,22 @@ constexpr double kChromaNoise = 4.0;
+ /* From this gain on, single pixels have more noise than detail */
+ constexpr double kLowLightGain = 24.0;
+ 
++/* Typical for pixels of about 1.1 um */
++constexpr double kDefaultFullWell = 5000.0;
++constexpr double kDefaultReadNoise = 1.5;
++
+ LOG_DEFINE_CATEGORY(IPASoftAdjust)
+ 
+-int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
++int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ {
++	fullWell_ = std::max(tuningData["fullWell"].get<double>(kDefaultFullWell), 1.0);
++	readNoise_ = std::max(tuningData["readNoise"].get<double>(kDefaultReadNoise), 0.0);
++
++	context.ctrlMap[&controls::draft::NoiseReductionMode] =
++		ControlInfo({ { ControlValue(controls::draft::NoiseReductionModeOff),
++				ControlValue(controls::draft::NoiseReductionModeFast),
++				ControlValue(controls::draft::NoiseReductionModeHighQuality) } },
++			    ControlValue(controls::draft::NoiseReductionModeFast));
+ 	context.ctrlMap[&controls::Gamma] =
+ 		ControlInfo(0.1f, 10.0f, kDefaultGamma);
+ 	context.ctrlMap[&controls::Contrast] =
+@@ -63,9 +75,13 @@ int Adjust::configure(IPAContext &context,
+ 
+ void Adjust::queueRequest(typename Module::Context &context,
+ 			  [[maybe_unused]] const uint32_t frame,
+-			  [[maybe_unused]] typename Module::FrameContext &frameContext,
++			  typename Module::FrameContext &frameContext,
+ 			  const ControlList &controls)
+ {
++	frameContext.noiseReduction =
++		controls.get(controls::draft::NoiseReductionMode)
++			.value_or(controls::draft::NoiseReductionModeFast);
++
+ 	const auto &gamma = controls.get(controls::Gamma);
+ 	if (gamma.has_value()) {
+ 		context.activeState.knobs.gamma = gamma.value();
+@@ -132,6 +148,16 @@ void Adjust::prepare(IPAContext &context,
+ 	params->lumaNoise = std::min(std::lround(lumaNoise), 32L);
+ 	params->chromaNoise = std::min(std::lround(chromaNoise), 32L);
+ 	params->lowLight = gain >= kLowLightGain;
++	params->missingGain = agc.missingGain;
++
++	/*
++	 * The electrons arrive at random, their variance is their number. What
++	 * reading adds is constant, as is that of rounding to whole numbers.
++	 */
++	const double range = 1023.0 * (1.0 - context.activeState.blc.level / 255.0);
++	const double step = range / fullWell_ * agc.again;
++	params->noiseSlope = step;
++	params->noiseOffset = readNoise_ * readNoise_ * step * step + 1.0 / 12;
+ 
+ 	params->gamma = 1.0 / context.activeState.knobs.gamma;
+ 	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
+@@ -146,6 +172,7 @@ void Adjust::process([[maybe_unused]] IPAContext &context,
+ {
+ 	const auto &gamma = frameContext.gamma;
+ 	metadata.set(controls::Gamma, gamma);
++	metadata.set(controls::draft::NoiseReductionMode, frameContext.noiseReduction);
+ 
+ 	const auto &contrast = frameContext.contrast;
+ 	metadata.set(controls::Contrast, contrast.value_or(kDefaultContrast));
+diff --git a/src/ipa/simple/algorithms/adjust.h b/src/ipa/simple/algorithms/adjust.h
+index 49c1f26..1633c29 100644
+--- a/src/ipa/simple/algorithms/adjust.h
++++ b/src/ipa/simple/algorithms/adjust.h
+@@ -43,6 +43,10 @@ public:
+ 
+ private:
+ 	void applySaturation(Matrix<float, 3, 3> &ccm, float saturation);
++
++	/* Electrons of a full pixel without gain, and noise of reading one */
++	double fullWell_;
++	double readNoise_;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index cc55dbd..ff7df26 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -77,6 +77,7 @@ int Agc::configure(IPAContext &context,
+ 	minFrameDuration_ = std::chrono::microseconds(kMinFrameDuration);
+ 	maxFrameDuration_ = std::chrono::microseconds(kMaxFrameDuration);
+ 	context.activeState.agc.digitalGain = 1.0;
++	context.activeState.agc.missingGain = 1.0;
+ 	context.activeState.agc.vblank = context.configuration.agc.vblankMin;
+ 
+ 	return 0;
+@@ -242,6 +243,8 @@ void Agc::process(IPAContext &context,
+ 	const double wanted = measured * correction(context, stats);
+ 	const double factor = wanted / current;
+ 
++	state.missingGain = std::max(wanted / (state.exposure * state.again * kMaxDigitalGain), 1.0);
++
+ 	state.settled = std::abs(factor - 1.0) <= kTolerance;
+ 	if (state.settled)
+ 		return;
+diff --git a/src/ipa/simple/data/gc08a3.yaml b/src/ipa/simple/data/gc08a3.yaml
+index d329eec..01fc63a 100644
+--- a/src/ipa/simple/data/gc08a3.yaml
++++ b/src/ipa/simple/data/gc08a3.yaml
+@@ -33,7 +33,11 @@ algorithms:
+           ccm: [ 2.9316, -2.1758, 0.2441,
+                  -0.3906, 1.8340, -0.4434,
+                  0.0664, -0.9824, 1.9160 ]
++  # Measured from pairs of raw images: electrons of a full pixel without gain,
++  # noise of reading a pixel in electrons at the largest gain
+   - Adjust:
++      fullWell: 4370
++      readNoise: 0.94
+   - Agc:
+   - Af:
+       # Positions of the focus motor, 0 to 1023. The calibration data of the
+diff --git a/src/ipa/simple/data/hi846.yaml b/src/ipa/simple/data/hi846.yaml
+index bcea11b..bd77fd8 100644
+--- a/src/ipa/simple/data/hi846.yaml
++++ b/src/ipa/simple/data/hi846.yaml
+@@ -33,6 +33,10 @@ algorithms:
+           ccm: [ 1.6699, -0.5234, -0.1465,
+                  -0.3203, 1.5859, -0.2656,
+                  -0.0977, -0.5664, 1.6641 ]
++  # Measured from pairs of raw images: electrons of a full pixel without gain,
++  # noise of reading a pixel in electrons at the largest gain
+   - Adjust:
++      fullWell: 5250
++      readNoise: 1.56
+   - Agc:
+ ...
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index a8038e6..26c1a8c 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -44,6 +44,8 @@ struct IPAActiveState {
+ 		double again;
+ 		/* Applied by the software ISP */
+ 		double digitalGain;
++		/* Factor by which the image is too dark with the largest gains */
++		double missingGain;
+ 		int32_t vblank;
+ 		bool valid;
+ 		/* The brightness is right or cannot get any closer to it */
+@@ -88,6 +90,8 @@ struct IPAFrameContext : public FrameContext {
+ 
+ 	RGB<float> gains;
+ 
++	int32_t noiseReduction;
++
+ 	float gamma;
+ 	std::optional<float> contrast;
+ 	std::optional<float> saturation;
+diff --git a/src/libcamera/software_isp/burst_merger.h b/src/libcamera/software_isp/burst_merger.h
+new file mode 100644
+index 0000000..057b348
+--- /dev/null
++++ b/src/libcamera/software_isp/burst_merger.h
+@@ -0,0 +1,744 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Merge several raw images of a dark scene to one with less noise
++ *
++ * The images are aligned to the last one in tiles and averaged. Where an image
++ * differs by more than the noise, something has moved, and it does not count.
++ * The structure follows S. W. Hasinoff et al., "Burst photography for high
++ * dynamic range and low-light imaging on mobile cameras", 2016. The decision
++ * what is noise is made in the spatial domain, which is cheaper on a CPU.
++ */
++
++#pragma once
++
++#if defined(__aarch64__) && defined(__ARM_FEATURE_QRDMX)
++#define LIBCAMERA_BURST_MERGER
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <functional>
++#include <memory>
++#include <numbers>
++#include <vector>
++
++#include <arm_neon.h>
++
++namespace libcamera {
++
++class BurstMerger
++{
++public:
++	/* The images to merge, including the last one */
++	static constexpr unsigned int kMaxFrames = 8;
++
++	/*
++	 * Variance of a 10-bit pixel: slope for each step above the black level,
++	 * and the part that does not depend on the light.
++	 */
++	struct Noise {
++		float slope;
++		float offset;
++		float black;
++	};
++
++	/* Run a function once on each thread and wait for all of them */
++	using Parallel = std::function<void(const std::function<void()> &)>;
++
++	/* Half the size of the raw image, the width is a multiple of 16. */
++	void configure(unsigned int width, unsigned int height)
++	{
++		if (width != width_ || height != height_)
++			release();
++		width_ = width;
++		height_ = height;
++		count_ = 0;
++	}
++
++	/* Forget all images, but keep the memory */
++	void clear() { count_ = 0; }
++
++	/* Forget all images and free the memory */
++	void release()
++	{
++		if (!allocated())
++			return;
++
++		for (Frame &frame : frames_)
++			frame = {};
++		merged_ = std::vector<uint16_t>();
++		count_ = 0;
++	}
++
++	unsigned int count() const { return count_; }
++	bool allocated() const { return !frames_[last_].data.empty(); }
++
++	/* Start to store the next image, it replaces the oldest one */
++	void begin()
++	{
++		last_ = (last_ + 1) % kMaxFrames;
++		frames_[last_].data.resize(3 * planeSize());
++		frames_[last_].pyramid = false;
++	}
++
++	/* Store two lines of the raw image as one line of each colour */
++	void store(unsigned int y, const uint16_t *redLine, const uint16_t *blueLine,
++		   unsigned int redX)
++	{
++		uint16_t *r = frames_[last_].data.data() + y * width_;
++		uint16_t *g = r + planeSize();
++		uint16_t *b = g + planeSize();
++
++		for (unsigned int x = 0; x < width_; x += 8) {
++			const uint16x8x2_t red = vld2q_u16(redLine + 2 * x);
++			const uint16x8x2_t blue = vld2q_u16(blueLine + 2 * x);
++			vst1q_u16(r + x, red.val[redX]);
++			vst1q_u16(g + x, vaddq_u16(red.val[1 - redX], blue.val[redX]));
++			vst1q_u16(b + x, blue.val[1 - redX]);
++		}
++	}
++
++	void end() { count_ = std::min(count_ + 1, kMaxFrames); }
++
++	/*
++	 * Merge the stored images. The result has 4 more bits. Returns to how
++	 * many images the remaining noise corresponds.
++	 */
++	float merge(const Noise &noise, const Parallel &parallel)
++	{
++		noise_ = noise;
++		merged_.assign(3 * planeSize(), 0);
++
++		std::atomic<unsigned int> next = 0;
++		parallel([&]() {
++			for (unsigned int i; (i = next++) < count_;)
++				buildPyramid(frame(i));
++		});
++
++		/* The movement from each image to the one before, then their sum */
++		std::array<Offset, kMaxFrames> steps{};
++		next = 1;
++		parallel([&]() {
++			for (unsigned int i; (i = next++) < count_;)
++				steps[i] = searchGlobal(frame(i - 1), frame(i), {}, 8);
++		});
++		for (unsigned int i = 1; i < count_; i++)
++			steps[i] = { steps[i].x + steps[i - 1].x, steps[i].y + steps[i - 1].y };
++		next = 1;
++		parallel([&]() {
++			for (unsigned int i; (i = next++) < count_;)
++				global_[i] = searchGlobal(frame(0), frame(i), steps[i], 2);
++		});
++
++		/* The windows of every other row of tiles do not overlap. */
++		const unsigned int rows = (height_ + kTile - 1) / kTile + 1;
++		std::atomic<uint64_t> weights = 0;
++		for (unsigned int odd = 0; odd < 2; odd++) {
++			next = 0;
++			parallel([&]() {
++				auto tile = std::make_unique<Tile>();
++				uint64_t sum = 0;
++				for (unsigned int i; (i = next++) * 2 + odd < rows;)
++					sum += mergeRow(i * 2 + odd, *tile);
++				weights += sum;
++			});
++		}
++
++		const unsigned int blocks =
++			rows * ((width_ + kTile - 1) / kTile + 1) * kBlocks * kBlocks;
++		/*
++		 * The weight of each image is w / n and that of the last one is
++		 * the rest. The average is enough here.
++		 */
++		const float share = weights / 256.0f / blocks / count_;
++		const float others = std::max(count_ - 1, 1U);
++		const float last = 1.0f - share;
++		return 1.0f / (last * last + share * share / others);
++	}
++
++	/*
++	 * Read a line of the merged image with less noise. Each pixel moves
++	 * towards the mean of its neighbours, but not by more than the noise, so
++	 * that edges remain. Red and blue are smoothed relative to green, their
++	 * gains bring them to the same brightness. This has to happen before
++	 * negative values get lost, as the mean would become too bright, and dark
++	 * areas purple.
++	 */
++	struct Line {
++		std::vector<uint16_t> red, green, blue;
++		std::vector<int16_t> sums;
++	};
++
++	void smooth(unsigned int y, float gainRed, float gainBlue, float images, Line &line) const
++	{
++		const int width = width_;
++		const uint16_t *g = green(y);
++		line.red.resize(width);
++		line.green.resize(width);
++		line.blue.resize(width);
++		line.sums.assign(width + 16, 0);
++
++		sumLines(y, line, [&](unsigned int l, int x) {
++			return vreinterpretq_s16_u16(vshrq_n_u16(vld1q_u16(green(l) + x), 3));
++		});
++		for (int x = 0; x < width; x += 8) {
++			const int16x8_t mean = meanOf(sumColumns(line, x));
++			const int16x8_t value = vreinterpretq_s16_u16(vld1q_u16(g + x));
++			vst1q_s16(reinterpret_cast<int16_t *>(line.green.data()) + x,
++				  approach(value, mean, noise(vld1q_u16(g + x), 2, images, kGreenLimit)));
++		}
++
++		smoothColour(y, false, gainRed, images, line);
++		smoothColour(y, true, gainBlue, images, line);
++	}
++
++	const uint16_t *red(unsigned int y) const { return merged_.data() + y * width_; }
++	const uint16_t *green(unsigned int y) const { return red(y) + planeSize(); }
++	const uint16_t *blue(unsigned int y) const { return green(y) + planeSize(); }
++
++private:
++	/* Distance of the tiles, their windows are twice as large. */
++	static constexpr int kTile = 32;
++	static constexpr int kWindow = 2 * kTile;
++	/* The weights are decided for blocks of 8x8 pixels. */
++	static constexpr int kBlock = 8;
++	static constexpr int kBlocks = kWindow / kBlock;
++	/* Green at half, a quarter and an eighth of the size */
++	static constexpr unsigned int kLevels = 3;
++
++	struct Offset {
++		int x = 0;
++		int y = 0;
++	};
++
++	struct Frame {
++		std::vector<uint16_t> data;
++		std::array<std::vector<uint16_t>, kLevels> levels;
++		bool pyramid = false;
++	};
++
++	struct Tile {
++		uint16_t ref[3][kWindow * kWindow];
++		uint16_t alt[3][kWindow * kWindow];
++		int16_t sum[3][kWindow * kWindow];
++	};
++
++	struct Plane {
++		const uint16_t *data;
++		int width;
++		int height;
++	};
++
++	size_t planeSize() const { return static_cast<size_t>(width_) * height_; }
++
++	/* 0 is the last image, 1 the one before */
++	Frame &frame(unsigned int age) { return frames_[(last_ + kMaxFrames - age) % kMaxFrames]; }
++
++	static Plane level(const Frame &f, unsigned int l, int width, int height)
++	{
++		if (!l)
++			return { f.data.data() + static_cast<size_t>(width) * height, width, height };
++		return { f.levels[l - 1].data(), width >> l, height >> l };
++	}
++
++	void buildPyramid(Frame &f)
++	{
++		if (f.pyramid)
++			return;
++
++		for (unsigned int l = 0; l < kLevels; l++) {
++			const Plane src = level(f, l, width_, height_);
++			const int w = src.width / 2;
++			const int h = src.height / 2;
++			f.levels[l].resize(static_cast<size_t>(w) * h);
++			uint16_t *dst = f.levels[l].data();
++
++			for (int y = 0; y < h; y++) {
++				const uint16_t *a = src.data + 2 * y * src.width;
++				const uint16_t *b = a + src.width;
++				int x = 0;
++				/* The first level gets 1 more bit, the sum has 2. */
++				const int shift = l ? 2 : 1;
++				const int16x8_t right = vdupq_n_s16(-shift);
++				for (; x + 8 <= w; x += 8) {
++					const uint16x8_t top =
++						vpaddq_u16(vld1q_u16(a + 2 * x),
++							   vld1q_u16(a + 2 * x + 8));
++					const uint16x8_t bottom =
++						vpaddq_u16(vld1q_u16(b + 2 * x),
++							   vld1q_u16(b + 2 * x + 8));
++					vst1q_u16(dst + x,
++						  vshlq_u16(vaddq_u16(top, bottom), right));
++				}
++				for (; x < w; x++)
++					dst[x] = (a[2 * x] + a[2 * x + 1] +
++						  b[2 * x] + b[2 * x + 1]) >> shift;
++				dst += w;
++			}
++		}
++
++		f.pyramid = true;
++	}
++
++	/* Sum of the differences of two areas, both within their planes */
++	static uint32_t difference(const Plane &a, int ax, int ay,
++				   const Plane &b, int bx, int by,
++				   int width, int height, int lines)
++	{
++		uint32x4_t sum = vdupq_n_u32(0);
++		uint32_t rest = 0;
++
++		for (int y = 0; y < height; y += lines) {
++			const uint16_t *p = a.data + (ay + y) * a.width + ax;
++			const uint16_t *q = b.data + (by + y) * b.width + bx;
++			int x = 0;
++			for (; x + 8 <= width; x += 8)
++				sum = vpadalq_u16(sum, vabdq_u16(vld1q_u16(p + x),
++								 vld1q_u16(q + x)));
++			for (; x < width; x++)
++				rest += std::abs(p[x] - q[x]);
++		}
++
++		return vaddvq_u32(sum) + rest;
++	}
++
++	/* The movement of the whole image in pixels of the full size */
++	Offset searchGlobal(const Frame &ref, const Frame &alt, Offset start, int range)
++	{
++		const Plane a = level(ref, kLevels, width_, height_);
++		const Plane b = level(alt, kLevels, width_, height_);
++		const int sx = start.x / (1 << kLevels);
++		const int sy = start.y / (1 << kLevels);
++		float best = INFINITY;
++		Offset found = start;
++
++		for (int y = sy - range; y <= sy + range; y++) {
++			for (int x = sx - range; x <= sx + range; x++) {
++				/* The part that both images have */
++				const int w = a.width - std::abs(x);
++				const int h = a.height - std::abs(y);
++				if (w < a.width / 2 || h < a.height / 2)
++					continue;
++
++				const uint32_t sum =
++					difference(a, std::max(-x, 0), std::max(-y, 0),
++						   b, std::max(x, 0), std::max(y, 0), w, h, 1);
++				const float cost = static_cast<float>(sum) / (w * h);
++				if (cost < best) {
++					best = cost;
++					found = { x * (1 << kLevels), y * (1 << kLevels) };
++				}
++			}
++		}
++
++		return found;
++	}
++
++	/* Refine the movement of the window at x, y of the full size */
++	Offset searchTile(const Frame &ref, const Frame &alt, int x, int y, Offset offset) const
++	{
++		static constexpr int ranges[] = { 1, 1, 4 };
++
++		for (int l = 2; l >= 0; l--) {
++			const Plane a = level(ref, l, width_, height_);
++			const Plane b = level(alt, l, width_, height_);
++			const int range = ranges[l];
++			const int cx = offset.x / (1 << l);
++			const int cy = offset.y / (1 << l);
++			/* The part of the window that is in both images */
++			const int x0 = std::max({ x >> l, 0, range - cx });
++			const int y0 = std::max({ y >> l, 0, range - cy });
++			const int w = std::min({ (x + kWindow) >> l, a.width,
++						 a.width - cx - range }) - x0;
++			const int h = std::min({ (y + kWindow) >> l, a.height,
++						 a.height - cy - range }) - y0;
++			if (w < 4 || h < 4)
++				return offset;
++			/* The last step does not need all lines. */
++			const int lines = l ? 1 : 2;
++
++			auto cost = [&](int dx, int dy) {
++				return difference(a, x0, y0, b, x0 + dx, y0 + dy, w, h, lines);
++			};
++
++			uint32_t best = cost(cx, cy);
++
++			/* Only noise shall not move a tile. */
++			const uint32_t step = best / std::sqrt(static_cast<float>(w * h / lines));
++			Offset found{ cx, cy };
++			for (int dy = -range; dy <= range; dy++) {
++				for (int dx = -range; dx <= range; dx++) {
++					const uint32_t c = cost(cx + dx, cy + dy) +
++							   step * (std::abs(dx) + std::abs(dy));
++					if (c < best) {
++						best = c;
++						found = { cx + dx, cy + dy };
++					}
++				}
++			}
++
++			offset = { found.x * (1 << l), found.y * (1 << l) };
++		}
++
++		return offset;
++	}
++
++	/* Copy a window, pixels outside of the image repeat those at the border. */
++	void fetch(const Frame &f, int x, int y, uint16_t (*dst)[kWindow * kWindow]) const
++	{
++		const int width = width_;
++		const int height = height_;
++		const bool inside = x >= 0 && x + kWindow <= width;
++
++		for (unsigned int c = 0; c < 3; c++) {
++			const uint16_t *plane = f.data.data() + c * planeSize();
++			for (int row = 0; row < kWindow; row++) {
++				const uint16_t *src =
++					plane + std::clamp(y + row, 0, height - 1) * width;
++				uint16_t *d = dst[c] + row * kWindow;
++				if (inside) {
++					memcpy(d, src + x, kWindow * sizeof(*d));
++				} else {
++					for (int i = 0; i < kWindow; i++)
++						d[i] = src[std::clamp(x + i, 0, width - 1)];
++				}
++			}
++		}
++	}
++
++	/* The weights from 0 to 1 of the blocks of an aligned window */
++	void compare(const Tile &tile, int altX, int altY,
++		     float (&weights)[kBlocks][kBlocks]) const
++	{
++		struct Block {
++			float ref[3];
++			float diff[3];
++			float squares[3];
++		};
++		Block blocks[kBlocks][kBlocks];
++
++		for (int by = 0; by < kBlocks; by++) {
++			for (int bx = 0; bx < kBlocks; bx++) {
++				Block &block = blocks[by][bx];
++				for (unsigned int c = 0; c < 3; c++) {
++					const int start = (by * kWindow + bx) * kBlock;
++					const uint16_t *p = tile.ref[c] + start;
++					const uint16_t *q = tile.alt[c] + start;
++					uint32x4_t sum = vdupq_n_u32(0);
++					int32x4_t diff = vdupq_n_s32(0);
++					int32x4_t squares = vdupq_n_s32(0);
++					for (int y = 0; y < kBlock; y++) {
++						const uint16x8_t a = vld1q_u16(p);
++						const uint16x8_t b = vld1q_u16(q);
++						const int16x8_t d =
++							vreinterpretq_s16_u16(vsubq_u16(b, a));
++						sum = vpadalq_u16(sum, a);
++						diff = vpadalq_s16(diff, d);
++						squares = vmlal_s16(squares, vget_low_s16(d),
++								    vget_low_s16(d));
++						squares = vmlal_high_s16(squares, d, d);
++						p += kWindow;
++						q += kWindow;
++					}
++					block.ref[c] = vaddvq_u32(sum);
++					block.diff[c] = vaddvq_s32(diff);
++					block.squares[c] = vaddvq_s32(squares);
++				}
++			}
++		}
++
++		constexpr float kPixels = kBlock * kBlock;
++
++		for (int by = 0; by < kBlocks; by++) {
++			for (int bx = 0; bx < kBlocks; bx++) {
++				const int px = altX + bx * kBlock;
++				const int py = altY + by * kBlock;
++				if (px < 0 || py < 0 ||
++				    px + kBlock > static_cast<int>(width_) ||
++				    py + kBlock > static_cast<int>(height_)) {
++					weights[by][bx] = 0;
++					continue;
++				}
++
++				/* The brightness of the surroundings has less noise */
++				const int y0 = std::max(by - 1, 0), y1 = std::min(by + 1, kBlocks - 1);
++				const int x0 = std::max(bx - 1, 0), x1 = std::min(bx + 1, kBlocks - 1);
++				const float n = (y1 - y0 + 1) * (x1 - x0 + 1);
++				const Block &block = blocks[by][bx];
++				float small = 0, large = 0, fine = 0;
++
++				for (unsigned int c = 0; c < 3; c++) {
++					/* Green is the sum of two pixels. */
++					const float two = c == 1 ? 2 : 1;
++					float ref = 0, diff = 0;
++					for (int y = y0; y <= y1; y++) {
++						for (int x = x0; x <= x1; x++) {
++							ref += blocks[y][x].ref[c];
++							diff += blocks[y][x].diff[c];
++						}
++					}
++
++					const float own = std::max(block.ref[c] / kPixels - two * noise_.black, 0.0f);
++					const float mean = std::max(ref / n / kPixels - two * noise_.black, 0.0f);
++					const float light = std::max(own, mean);
++					/* Of the difference of two pixels */
++					const float variance =
++						2 * (noise_.slope * light + two * noise_.offset);
++					const float model = kTolerance * light;
++
++					small += block.diff[c] * block.diff[c] / kPixels /
++						 (variance + kPixels * model * model);
++					large += diff * diff / (n * kPixels) /
++						 (variance + n * kPixels * model * model);
++					fine += block.squares[c] / kPixels /
++						(variance + model * model);
++				}
++
++				auto falling = [](float value, float full, float none) {
++					return std::clamp((none - value) / (none - full), 0.0f, 1.0f);
++				};
++				weights[by][bx] = falling(small, 6, 16) *
++						  falling(large, 6, 16) *
++						  falling(fine / 3, 1.4, 2.2);
++			}
++		}
++	}
++
++	/* Add share times the difference of the aligned window, weighted */
++	void add(Tile &tile, const float (&weights)[kBlocks][kBlocks], float share) const
++	{
++		static constexpr int16_t ramp[8] = { 2048, 6144, 10240, 14336,
++						     18432, 22528, 26624, 30720 };
++		const int16x8_t t = vld1q_s16(ramp);
++		int16_t lines[kBlocks][kWindow + kBlock];
++
++		/* Interpolate between the centres of the blocks, across first */
++		for (int by = 0; by < kBlocks; by++) {
++			for (int i = 0; i <= kBlocks; i++) {
++				const int16_t a = weights[by][std::max(i - 1, 0)] * share * 32767;
++				const int16_t b = weights[by][std::min(i, kBlocks - 1)] * share * 32767;
++				vst1q_s16(lines[by] + i * kBlock,
++					  vqrdmlahq_s16(vdupq_n_s16(a), t, vdupq_n_s16(b - a)));
++			}
++		}
++
++		for (int y = 0; y < kWindow; y++) {
++			const int below = (y + kBlock / 2) / kBlock;
++			const int16_t *a = lines[std::max(below - 1, 0)] + kBlock / 2;
++			const int16_t *b = lines[std::min(below, kBlocks - 1)] + kBlock / 2;
++			const int16x8_t s = vdupq_n_s16(ramp[(y + kBlock / 2) % kBlock]);
++
++			for (int x = 0; x < kWindow; x += 8) {
++				const int16x8_t wa = vld1q_s16(a + x);
++				const int16x8_t w =
++					vqrdmlahq_s16(wa, vsubq_s16(vld1q_s16(b + x), wa), s);
++				const int i = y * kWindow + x;
++				for (unsigned int c = 0; c < 3; c++) {
++					const int16x8_t d = vreinterpretq_s16_u16(
++						vsubq_u16(vld1q_u16(tile.alt[c] + i),
++							  vld1q_u16(tile.ref[c] + i)));
++					vst1q_s16(tile.sum[c] + i,
++						  vqrdmlahq_s16(vld1q_s16(tile.sum[c] + i),
++								vshlq_n_s16(d, 4), w));
++				}
++			}
++		}
++	}
++
++	/* Returns the sum of the weights, 256 is one image for one block. */
++	uint64_t mergeRow(unsigned int row, Tile &tile)
++	{
++		static const std::array<int16_t, kWindow> window = [] {
++			std::array<int16_t, kWindow> w;
++			for (int i = 0; i < kWindow; i++)
++				w[i] = std::lround(32767 * (0.5 - 0.5 * std::cos(2 * std::numbers::pi *
++										 (i + 0.5) / kWindow)));
++			return w;
++		}();
++
++		const int y = (static_cast<int>(row) - 1) * kTile;
++		const int columns = (width_ + kTile - 1) / kTile + 1;
++		uint64_t total = 0;
++
++		for (int column = 0; column < columns; column++) {
++			const int x = (column - 1) * kTile;
++
++			fetch(frame(0), x, y, tile.ref);
++			for (unsigned int c = 0; c < 3; c++) {
++				for (int i = 0; i < kWindow * kWindow; i += 8)
++					vst1q_s16(tile.sum[c] + i, vreinterpretq_s16_u16(vshlq_n_u16(vld1q_u16(tile.ref[c] + i), 4)));
++			}
++
++			for (unsigned int i = 1; i < count_; i++) {
++				const Offset offset =
++					searchTile(frame(0), frame(i), x, y, global_[i]);
++				float weights[kBlocks][kBlocks];
++				float sum = 0;
++
++				fetch(frame(i), x + offset.x, y + offset.y, tile.alt);
++				compare(tile, x + offset.x, y + offset.y, weights);
++				for (const auto &line : weights)
++					for (float w : line)
++						sum += w;
++				if (sum == 0)
++					continue;
++
++				add(tile, weights, 1.0f / count_);
++				total += sum * 256;
++			}
++
++			/* Add the window to the result, it fades out to all sides. */
++			const int y0 = std::max(y, 0), y1 = std::min<int>(y + kWindow, height_);
++			const int x0 = std::max(x, 0), x1 = std::min<int>(x + kWindow, width_);
++			for (unsigned int c = 0; c < 3; c++) {
++				for (int py = y0; py < y1; py++) {
++					uint16_t *dst = merged_.data() + c * planeSize() + py * width_;
++					const int16_t *src = tile.sum[c] + (py - y) * kWindow - x;
++					const int16x8_t vertical = vdupq_n_s16(window[py - y]);
++					for (int px = x0; px < x1; px += 8) {
++						const int16x8_t w = vqrdmulhq_s16(vld1q_s16(&window[px - x]), vertical);
++						const int16x8_t v = vqrdmulhq_s16(vld1q_s16(src + px), w);
++						vst1q_u16(dst + px, vaddq_u16(vld1q_u16(dst + px), vreinterpretq_u16_s16(v)));
++					}
++				}
++			}
++		}
++
++		return total;
++	}
++
++	void smoothColour(unsigned int y, bool isBlue, float gain, float images, Line &line) const
++	{
++		/* Half of the green sum, as bright as the colour */
++		const int16x8_t factor =
++			vdupq_n_s16(std::lround(std::min(0.5f / gain, 0.99f) * 32768));
++		const auto part = [&](const uint16_t *green) {
++			return vqrdmulhq_s16(vreinterpretq_s16_u16(vld1q_u16(green)), factor);
++		};
++
++		line.sums.assign(width_ + 16, 0);
++		sumLines(y, line, [&](unsigned int l, int x) {
++			const uint16_t *c = isBlue ? blue(l) : red(l);
++			return vshrq_n_s16(vsubq_s16(vreinterpretq_s16_u16(vld1q_u16(c + x)),
++						     part(green(l) + x)), 3);
++		});
++
++		/*
++		 * With about one electron in a pixel, tiny errors of the black
++		 * level make strong colours. Let it become grey there. A grey
++		 * pixel differs from the green part only by the black level.
++		 */
++		const float black = noise_.black * 16;
++		const int16x8_t grey = vdupq_n_s16(std::lround(black * (1 - 1 / gain)));
++		const float electron = noise_.slope * 16;
++		const int16x8_t darkest = vdupq_n_s16(std::lround(black / gain + kGrey * electron));
++		const float range = std::max((kFullColour - kGrey) * electron, 1.0f);
++		const int shift = std::clamp(14 - std::ilogb(range), 0, 14);
++		const int16x8_t scale = vdupq_n_s16(shift);
++		const int16x8_t most = vdupq_n_s16(std::min(range, 32767.0f));
++		const int16_t slope = 16384.0f * 32767 / (std::floor(range) * (1 << shift));
++
++		const uint16_t *colour = isBlue ? blue(y) : red(y);
++		uint16_t *dst = isBlue ? line.blue.data() : line.red.data();
++		for (unsigned int x = 0; x < width_; x += 8) {
++			const int16x8_t mean = meanOf(sumColumns(line, x));
++			const uint16x8_t value = vld1q_u16(colour + x);
++			const int16x8_t difference =
++				vsubq_s16(vreinterpretq_s16_u16(value), part(green(y) + x));
++			/* The brightness of the smoothed green is more reliable. */
++			const int16x8_t light = part(line.green.data() + x);
++			const int16x8_t limit =
++				noise(vreinterpretq_u16_s16(light), 1, images, kColourLimit);
++			const int16x8_t above = vminq_s16(
++				vmaxq_s16(vqsubq_s16(light, darkest), vdupq_n_s16(0)), most);
++			const int16x8_t strength = vqshlq_n_s16(
++				vqrdmulhq_n_s16(vshlq_s16(above, scale), slope), 1);
++			const int16x8_t saturation =
++				vsubq_s16(approach(difference, mean, limit), grey);
++			const int16x8_t smoothed = vaddq_s16(
++				vaddq_s16(light, grey), vqrdmulhq_s16(saturation, strength));
++			vst1q_u16(dst + x, vreinterpretq_u16_s16(vmaxq_s16(smoothed, vdupq_n_s16(0))));
++		}
++	}
++
++	/* Add five lines, and repeat the pixels at the borders */
++	template<typename Load>
++	void sumLines(unsigned int y, Line &line, Load load) const
++	{
++		int16_t *sum = line.sums.data() + 8;
++
++		for (int i = -2; i <= 2; i++) {
++			const unsigned int l = std::clamp<int>(y + i, 0, height_ - 1);
++			for (unsigned int x = 0; x < width_; x += 8)
++				vst1q_s16(sum + x, vaddq_s16(vld1q_s16(sum + x), load(l, x)));
++		}
++		for (int i = 1; i <= 8; i++) {
++			sum[-i] = sum[0];
++			sum[width_ - 1 + i] = sum[width_ - 1];
++		}
++	}
++
++	/* The sum of 25 pixels, divided by 64 */
++	static int16x8_t sumColumns(const Line &line, int x)
++	{
++		const int16_t *sum = line.sums.data() + 8 + x;
++		int16x8_t total = vdupq_n_s16(0);
++		for (int i = -2; i <= 2; i++)
++			total = vaddq_s16(total, vrshrq_n_s16(vld1q_s16(sum + i), 3));
++		return total;
++	}
++
++	/* Multiply by 64 / 25 */
++	static int16x8_t meanOf(int16x8_t total)
++	{
++		return vqaddq_s16(vqshlq_n_s16(total, 1), vqrdmulhq_n_s16(total, 18350));
++	}
++
++	static int16x8_t approach(int16x8_t value, int16x8_t mean, int16x8_t limit)
++	{
++		const int16x8_t change = vsubq_s16(mean, value);
++		return vaddq_s16(value, vmaxq_s16(vminq_s16(change, limit), vnegq_s16(limit)));
++	}
++
++	/* The noise of the sum of merged pixels, 16 is one step of the raw image */
++	int16x8_t noise(uint16x8_t value, unsigned int pixels, float images, float times) const
++	{
++		const float32x4_t offset = vdupq_n_f32(noise_.offset * pixels * 256 / images);
++		const int32x4_t black = vdupq_n_s32(noise_.black * pixels * 16);
++		const float slope = noise_.slope * 16 / images;
++		const auto deviation = [&](uint16x4_t v) {
++			const int32x4_t light = vmaxq_s32(vsubq_s32(vreinterpretq_s32_u32(vmovl_u16(v)), black),
++							  vdupq_n_s32(0));
++			const float32x4_t variance = vmlaq_n_f32(offset, vcvtq_f32_s32(light), slope);
++			return vqmovn_s32(vcvtq_s32_f32(vmulq_n_f32(vsqrtq_f32(variance), times)));
++		};
++		return vcombine_s16(deviation(vget_low_u16(value)), deviation(vget_high_u16(value)));
++	}
++
++	/* How far smoothing may change a pixel, as multiple of the noise */
++	static constexpr float kGreenLimit = 1.0f;
++	static constexpr float kColourLimit = 3.0f;
++	/* Electrons in a pixel up to which it is grey, and has all its colour */
++	static constexpr float kGrey = 0.3f;
++	static constexpr float kFullColour = 2.0f;
++
++	/* Differences of the brightness that are not from a movement */
++	static constexpr float kTolerance = 0.02f;
++
++	unsigned int width_ = 0;
++	unsigned int height_ = 0;
++	unsigned int count_ = 0;
++	unsigned int last_ = 0;
++	std::array<Frame, kMaxFrames> frames_;
++	std::array<Offset, kMaxFrames> global_;
++	std::vector<uint16_t> merged_;
++	Noise noise_{};
++};
++
++} /* namespace libcamera */
++
++#endif
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index c6f5288..4463184 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -13,6 +13,9 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
++#include <chrono>
++#include <cmath>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+@@ -49,6 +52,7 @@ public:
+ 	void configure(unsigned int yStart, unsigned int yEnd);
+ 	void process(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void smoothPlanes(bool luma, bool chroma);
++	void work();
+ 
+ private:
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+@@ -879,6 +883,16 @@ int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
+ 	nv12Temp_.clear();
+ 	nv12_ = true;
+ 
++	const Size maxFromHalf = upscaled(window_.size() / 2);
++	nv12Full_ = std::any_of(nv12Outputs_.begin(), nv12Outputs_.end(),
++				[&](const Nv12Output &output) {
++					return output.size.width > maxFromHalf.width ||
++					       output.size.height > maxFromHalf.height;
++				});
++#ifdef LIBCAMERA_BURST_MERGER
++	merger_.configure(window_.width / 2, window_.height / 2);
++#endif
++
+ #ifdef LIBCAMERA_DEBAYER_NEON
+ 	/* Both the full and the half width are processed in whole steps. */
+ 	useNeon_ = bayer.bitDepth == 10 && bayer.packing == BayerFormat::Packing::None &&
+@@ -1218,6 +1232,16 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 			memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+ 
++#ifdef LIBCAMERA_BURST_MERGER
++		if (debayer_->storeImages_) {
++			const unsigned int red = debayer_->redY_ ? 2 : 1;
++			debayer_->merger_.store(y / 2,
++						reinterpret_cast<const uint16_t *>(linePointers[red]),
++						reinterpret_cast<const uint16_t *>(linePointers[3 - red]),
++						debayer_->redX_);
++		}
++#endif
++
+ 		if (half)
+ 			debayer_->halfLine(rgb + (y & 2) / 2 * rgbStride,
+ 					   linePointers[1], linePointers[2]);
+@@ -1320,6 +1344,19 @@ void DebayerCpu::updateGammaTable(const DebayerParams &params)
+ 		value = UINT8_MAX * toneCurve(i / divisor, params);
+ }
+ 
++#ifdef LIBCAMERA_DEBAYER_NEON
++void DebayerCpu::setupNeon(DebayerNeon &neon, const DebayerParams &params, float gain,
++			   float blackScale)
++{
++	const RGB<float> black = params.blackLevel * blackScale;
++	std::array<float, 9> matrix;
++	std::copy_n(params.combinedMatrix.data().begin(), matrix.size(), matrix.begin());
++	neon.setup({ black.r(), black.g(), black.b() },
++		   { params.gains.r() * gain, params.gains.g() * gain, params.gains.b() * gain },
++		   matrix, [&params](double value) { return toneCurve(value, params); });
++}
++#endif
++
+ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+ {
+ 	const bool gammaUpdateNeeded =
+@@ -1339,11 +1376,7 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+ 	if (useNeon_ &&
+ 	    (gammaUpdateNeeded || params.gains != params_.gains ||
+ 	     matrixChanged(params.combinedMatrix, params_.combinedMatrix))) {
+-		std::array<float, 9> matrix;
+-		std::copy_n(params.combinedMatrix.data().begin(), matrix.size(), matrix.begin());
+-		neon_.setup({ params.blackLevel.r(), params.blackLevel.g(), params.blackLevel.b() },
+-			    { params.gains.r(), params.gains.g(), params.gains.b() }, matrix,
+-			    [&params](double value) { return toneCurve(value, params); });
++		setupNeon(neon_, params, 1.0);
+ 	}
+ #endif
+ 
+@@ -1519,25 +1552,103 @@ void DebayerCpuThread::smoothPlanes([[maybe_unused]] bool luma,
+ {
+ #ifdef LIBCAMERA_DEBAYER_NEON
+ 	const DebayerCpu::Nv12Image &image = debayer_->nv12Target_;
+-	const DebayerParams &params = debayer_->params_;
+ 
+-	if (luma && params.lumaNoise)
++	if (luma && debayer_->lumaNoise_)
+ 		smoother_.smooth<1>(image.y, image.yStride, image.size.width,
+-				    image.size.height, params.lumaNoise);
+-	if (chroma && params.chromaNoise)
++				    image.size.height, debayer_->lumaNoise_);
++	if (chroma && debayer_->chromaNoise_)
+ 		smoother_.smooth<2>(image.uv, image.uvStride, image.size.width,
+-				    image.size.height / 2, params.chromaNoise);
++				    image.size.height / 2, debayer_->chromaNoise_);
+ #endif
+ 
+ 	finish();
+ }
+ 
+-void DebayerCpu::reduceNoise(const DebayerParams &params)
++void DebayerCpuThread::work()
++{
++	debayer_->job_();
++	finish();
++}
++
++/* Run the same function on all threads, they have to share the work. */
++void DebayerCpu::runJob(std::function<void()> job)
++{
++	job_ = std::move(job);
++	startThreads();
++	for (auto &thread : threads_)
++		thread->invokeMethod(&DebayerCpuThread::work, ConnectionTypeQueued);
++	waitForThreads();
++}
++
++#ifdef LIBCAMERA_BURST_MERGER
++/* Replace the target image by one that is merged from all stored images. */
++void DebayerCpu::mergeImages(const DebayerParams &params)
++{
++	const auto start = std::chrono::steady_clock::now();
++	const unsigned int count = merger_.count();
++	/* The noise is as low as with that many images. */
++	const float images =
++		merger_.merge({ params.noiseSlope, params.noiseOffset,
++				params.blackLevel.g() * UINT8_MAX * 4 },
++			      [this](const std::function<void()> &job) { runJob(job); });
++	const float less = std::sqrt(images);
++	/* Bring the image to the right brightness without more noise. */
++	const float gain = std::clamp(params.missingGain, 1.0f, less);
++
++	/*
++	 * The black level is a fraction of 255, not of the largest raw value.
++	 * With this gain, a quarter of a step of the raw image is visible.
++	 */
++	setupNeon(mergedNeon_, params, gain, 255.0f * 4 / 1023);
++	lumaNoise_ = std::lround(params.lumaNoise * gain / less);
++	chromaNoise_ = std::lround(params.chromaNoise * gain / less);
++
++	const unsigned int width = nv12Target_.size.width;
++	const unsigned int height = nv12Target_.size.height;
++	std::atomic<unsigned int> next = 0;
++
++	runJob([&]() {
++		std::vector<uint8_t> rgb(width * 4 * 2);
++		BurstMerger::Line smooth;
++
++		for (unsigned int y; (y = next.fetch_add(2)) < height;) {
++			for (unsigned int i = 0; i < 2; i++) {
++				uint8_t *line = &rgb[i * width * 4];
++				merger_.smooth(y + i, params.gains.r() / params.gains.g(),
++					       params.gains.b() / params.gains.g(), images, smooth);
++				if (ccmEnabled_)
++					mergedNeon_.merged<true>(line, smooth.red.data(), smooth.green.data(),
++								 smooth.blue.data(), width);
++				else
++					mergedNeon_.merged<false>(line, smooth.red.data(), smooth.green.data(),
++								  smooth.blue.data(), width);
++			}
++
++			libyuv::ARGBToNV12(rgb.data(), width * 4,
++					   nv12Target_.y + y * nv12Target_.yStride,
++					   nv12Target_.yStride,
++					   nv12Target_.uv + y / 2 * nv12Target_.uvStride,
++					   nv12Target_.uvStride, width, 2);
++		}
++	});
++
++	const std::chrono::duration<double, std::milli> duration =
++		std::chrono::steady_clock::now() - start;
++	LOG(Debayer, Info)
++		<< "Merged " << count << " images in " << duration.count()
++		<< " ms, the noise is that of " << images << ", gain " << gain;
++}
++#endif
++
++void DebayerCpu::reduceNoise(uint8_t luma, uint8_t chroma)
+ {
+ 	/* It is only fast enough with NEON. */
+-	if (!useNeon_ || (!params.lumaNoise && !params.chromaNoise))
++	if (!useNeon_ || (!luma && !chroma))
+ 		return;
+ 
++	lumaNoise_ = luma;
++	chromaNoise_ = chroma;
++
+ 	/* One thread for each plane, as far as there are enough */
+ 	startThreads();
+ 	for (unsigned int i = 0; i < threads_.size(); i++)
+@@ -1592,6 +1703,7 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 	 * visible in it anyway.
+ 	 */
+ 	const Size maxFromHalf = upscaled(halfSize);
++	[[maybe_unused]] bool photo = false;
+ 	nv12Half_ = true;
+ 
+ 	maps.reserve(outputs.size());
+@@ -1608,12 +1720,24 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		if (!nv12FromBuffer(output, maps.back(), cfg.size, cfg.stride, &images[i]))
+ 			valid = false;
+ 
+-		if ((cfg.size.width > maxFromHalf.width ||
+-		     cfg.size.height > maxFromHalf.height) &&
+-		    !params.lowLight)
+-			nv12Half_ = false;
++		if (cfg.size.width > maxFromHalf.width || cfg.size.height > maxFromHalf.height) {
++			nv12Half_ = params.lowLight;
++			photo = true;
++		}
+ 	}
+ 
++#ifdef LIBCAMERA_BURST_MERGER
++	storeImages_ = valid && useNeon_ && nv12Full_ && params.lowLight;
++	if (storeImages_) {
++		merger_.begin();
++		unusedImages_ = 0;
++	} else {
++		merger_.clear();
++		if (merger_.allocated() && ++unusedImages_ == kKeepMemory)
++			merger_.release();
++	}
++#endif
++
+ 	if (valid) {
+ 		const Size size = nv12Half_ ? halfSize : fullSize;
+ 		int direct = -1;
+@@ -1632,7 +1756,22 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		nv12Target_ = direct >= 0 ? images[direct] : tempImage(size);
+ 		runThreads(frame, in.planes()[0].data(), nullptr);
+ 
+-		reduceNoise(params);
++		uint8_t luma = params.lumaNoise;
++		uint8_t chroma = params.chromaNoise;
++
++#ifdef LIBCAMERA_BURST_MERGER
++		if (storeImages_) {
++			merger_.end();
++
++			if (params.merge && photo && merger_.count() > 1) {
++				mergeImages(params);
++				luma = lumaNoise_;
++				chroma = chromaNoise_;
++			}
++		}
++#endif
++
++		reduceNoise(luma, chroma);
+ 
+ 		for (unsigned int i = 0; i < outputs.size(); i++) {
+ 			if (outputs[i] && static_cast<int>(i) != direct)
+@@ -1685,6 +1824,10 @@ void DebayerCpu::stop()
+ 
+ 	for (auto &thread : threads_)
+ 		thread->wait();
++
++#ifdef LIBCAMERA_BURST_MERGER
++	merger_.release();
++#endif
+ }
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 0ab396d..626033c 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <functional>
+ #include <memory>
+ #include <stdint.h>
+ #include <vector>
+@@ -25,6 +26,7 @@
+ #include "libcamera/internal/software_isp/debayer_params.h"
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
++#include "burst_merger.h"
+ #include "debayer.h"
+ #include "debayer_neon.h"
+ 
+@@ -157,7 +159,15 @@ private:
+ 	void startThreads();
+ 	void waitForThreads();
+ 	void runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst);
+-	void reduceNoise(const DebayerParams &params);
++	void reduceNoise(uint8_t luma, uint8_t chroma);
++#ifdef LIBCAMERA_DEBAYER_NEON
++	static void setupNeon(DebayerNeon &neon, const DebayerParams &params, float gain,
++			      float blackScale = 1.0f);
++#endif
++	void runJob(std::function<void()> job);
++#ifdef LIBCAMERA_BURST_MERGER
++	void mergeImages(const DebayerParams &params);
++#endif
+ 
+ 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
+ 	static int getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config);
+@@ -219,6 +229,8 @@ private:
+ 	void neonFull(uint8_t *dst, const uint8_t *src[], unsigned int odd) const;
+ 
+ 	DebayerNeon neon_;
++	/* For merged images, which can have more gain */
++	DebayerNeon mergedNeon_;
+ #endif
+ 	/* The NEON functions support the input format */
+ 	bool useNeon_ = false;
+@@ -228,6 +240,21 @@ private:
+ 	/* Per-frame target of the debayer threads, valid while they run */
+ 	Nv12Image nv12Target_;
+ 	bool nv12Half_;
++	/* Largest differences to smooth, valid while the threads do that */
++	uint8_t lumaNoise_;
++	uint8_t chromaNoise_;
++	/* An output needs the full resolution, so photos can be taken */
++	bool nv12Full_;
++#ifdef LIBCAMERA_BURST_MERGER
++	/* The last images in low light, only stored if they may be needed */
++	BurstMerger merger_;
++	bool storeImages_ = false;
++	unsigned int unusedImages_ = 0;
++	/* Images without low light after which the memory gets free */
++	static constexpr unsigned int kKeepMemory = 60;
++#endif
++	/* A part of the work, which every thread does until none is left */
++	std::function<void()> job_;
+ 
+ 	Size inputSize_;
+ 	bool enableInputMemcpy_;
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+index 34d3ea0..cb7c97c 100644
+--- a/src/libcamera/software_isp/debayer_neon.h
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -113,6 +113,31 @@ public:
+ 		}
+ 	}
+ 
++	/*
++	 * Convert the pixels of a merged image, which are 16 times as large as
++	 * those of the raw image. Green is the sum of two pixels.
++	 */
++	template<bool useMatrix>
++	void merged(uint8_t *dst, const uint16_t *red, const uint16_t *green,
++		    const uint16_t *blue, unsigned int width) const
++	{
++		const Constants c(*this);
++
++		for (unsigned int x = 0; x < width; x += kStep) {
++			int16x8_t r[2], g[2], b[2];
++
++			for (unsigned int i = 0; i < 2; i++) {
++				const unsigned int p = x + 8 * i;
++				r[i] = balance8(c, 0, vqshlq_n_s16(vreinterpretq_s16_u16(vld1q_u16(red + p)), 1));
++				g[i] = balance8(c, 1, vreinterpretq_s16_u16(vld1q_u16(green + p)));
++				b[i] = balance8(c, 2, vqshlq_n_s16(vreinterpretq_s16_u16(vld1q_u16(blue + p)), 1));
++			}
++
++			convert<useMatrix>(dst, c, r, g, b);
++			dst += 4 * kStep;
++		}
++	}
++
+ 	/*
+ 	 * Interpolate one line. It has green pixels and those of one other
+ 	 * colour, which begin at colourX. The line needs one more pixel at both
+@@ -211,6 +236,13 @@ private:
+ 		return vqshlq_s16(vqrdmulhq_s16(v, c.gain[i]), c.gainShift);
+ 	}
+ 
++	/* The same for values that are 8 times as large */
++	static inline int16x8_t balance8(const Constants &c, unsigned int i, int16x8_t value)
++	{
++		const int16x8_t v = vqsubq_s16(value, vshlq_n_s16(c.black[i], 3));
++		return vqshlq_s16(vqrdmulhq_s16(v, c.gain[i]), c.gainShift);
++	}
++
+ 	static inline int16x8_t row(const Constants &c, unsigned int i,
+ 				    int16x8_t r, int16x8_t g, int16x8_t b)
+ 	{
+@@ -294,6 +326,14 @@ private:
+ 			b[i] = balance(c, 2, blue[i]);
+ 		}
+ 
++		convert<useMatrix>(dst, c, r, g, b);
++	}
++
++	/* The colours are balanced already, 32768 is white. */
++	template<bool useMatrix>
++	static inline void convert(uint8_t *dst, const Constants &c, int16x8_t (&r)[2],
++				   int16x8_t (&g)[2], int16x8_t (&b)[2])
++	{
+ 		/* Most of an image is darker, one test for all pixels is faster */
+ 		if (useMatrix && vmaxvq_s16(vmaxq_s16(g[0], g[1])) > 16384) {
+ 			fade(r[0], g[0], b[0]);
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 852a05f..3d1be19 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -8,6 +8,7 @@
+ #include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+ 
++#include <iterator>
+ #include <memory>
+ #include <optional>
+ #include <stdint.h>
+@@ -20,6 +21,7 @@
+ #include <libcamera/base/thread.h>
+ #include <libcamera/base/utils.h>
+ 
++#include <libcamera/control_ids.h>
+ #include <libcamera/controls.h>
+ #include <libcamera/formats.h>
+ #include <libcamera/stream.h>
+@@ -373,6 +375,10 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+  */
+ void SoftwareIsp::queueRequest(const uint32_t frame, const ControlList &controls)
+ {
++	const auto mode = controls.get(controls::draft::NoiseReductionMode);
++	if (mode)
++		noiseReductionModes_[frame] = *mode;
++
+ 	ipa_->queueRequest(frame, controls);
+ }
+ 
+@@ -468,6 +474,7 @@ void SoftwareIsp::stop()
+ 		inputBufferReady.emit(buffer);
+ 	}
+ 	queuedInputBuffers_.clear();
++	noiseReductionModes_.clear();
+ }
+ 
+ /**
+@@ -481,9 +488,23 @@ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input,
+ 			  std::vector<FrameBuffer *> outputs)
+ {
+ 	ipa_->computeParams(frame);
++
++	/*
++	 * The IPA runs in its own thread, so these are the parameters of an
++	 * earlier frame. What was asked for one frame only can't wait for it.
++	 */
++	DebayerParams params = debayerParams_;
++	const auto mode = noiseReductionModes_.find(frame);
++	if (mode != noiseReductionModes_.end()) {
++		if (mode->second == controls::draft::NoiseReductionModeOff)
++			params.lumaNoise = params.chromaNoise = 0;
++		params.merge = mode->second == controls::draft::NoiseReductionModeHighQuality;
++		noiseReductionModes_.erase(noiseReductionModes_.begin(), std::next(mode));
++	}
++
+ 	debayer_->invokeMethod(&Debayer::processOutputs,
+ 			       ConnectionTypeQueued, frame, input,
+-			       std::move(outputs), debayerParams_);
++			       std::move(outputs), params);
+ }
+ 
+ void SoftwareIsp::saveIspParams()
+-- 
+2.47.3
+

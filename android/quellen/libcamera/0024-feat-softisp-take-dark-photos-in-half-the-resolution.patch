@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sat, 26 Dec 2026 19:20:15 +0100
+Subject: [PATCH] feat(softisp): take dark photos in half the resolution
+
+At a gain of 24 and more, single pixels have more noise than detail. Use
+the image that is debayered in half the resolution then, and scale it to
+the size of the photo. Four raw pixels together have half the noise.
+---
+ include/libcamera/internal/software_isp/debayer_params.h | 2 ++
+ src/ipa/simple/algorithms/adjust.cpp                     | 4 ++++
+ src/libcamera/software_isp/debayer_cpu.cpp               | 8 ++++++--
+ 3 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index bca5ab2..4a1b3d7 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -33,6 +33,8 @@ struct DebayerParams {
+ 	 */
+ 	uint8_t lumaNoise = 0;
+ 	uint8_t chromaNoise = 0;
++	/* There is so little light that half the resolution looks better */
++	bool lowLight = false;
+ 	/* Part of the image to measure the contrast in, empty to skip it */
+ 	Rectangle focusWindow;
+ };
+diff --git a/src/ipa/simple/algorithms/adjust.cpp b/src/ipa/simple/algorithms/adjust.cpp
+index 44d9b1b..cd8703e 100644
+--- a/src/ipa/simple/algorithms/adjust.cpp
++++ b/src/ipa/simple/algorithms/adjust.cpp
+@@ -34,6 +34,9 @@ constexpr double kNoiseGain = 2.0;
+ constexpr double kLumaNoise = 2.25;
+ constexpr double kChromaNoise = 4.0;
+ 
++/* From this gain on, single pixels have more noise than detail */
++constexpr double kLowLightGain = 24.0;
++
+ LOG_DEFINE_CATEGORY(IPASoftAdjust)
+ 
+ int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
+@@ -128,6 +131,7 @@ void Adjust::prepare(IPAContext &context,
+ 	const double chromaNoise = kChromaNoise * std::log2(gain / kNoiseGain);
+ 	params->lumaNoise = std::min(std::lround(lumaNoise), 32L);
+ 	params->chromaNoise = std::min(std::lround(chromaNoise), 32L);
++	params->lowLight = gain >= kLowLightGain;
+ 
+ 	params->gamma = 1.0 / context.activeState.knobs.gamma;
+ 	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 23b16d2..c6f5288 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1587,7 +1587,9 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 	/*
+ 	 * The cheap half resolution will do if no output is much larger. It has
+ 	 * all colours of each pixel, so that a slight upscaling costs little
+-	 * sharpness.
++	 * sharpness. In low light it is better for all outputs: four pixels
++	 * together have half the noise, and the lost details would not be
++	 * visible in it anyway.
+ 	 */
+ 	const Size maxFromHalf = upscaled(halfSize);
+ 	nv12Half_ = true;
+@@ -1606,7 +1608,9 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		if (!nv12FromBuffer(output, maps.back(), cfg.size, cfg.stride, &images[i]))
+ 			valid = false;
+ 
+-		if (cfg.size.width > maxFromHalf.width || cfg.size.height > maxFromHalf.height)
++		if ((cfg.size.width > maxFromHalf.width ||
++		     cfg.size.height > maxFromHalf.height) &&
++		    !params.lowLight)
+ 			nv12Half_ = false;
+ 	}
+ 
+-- 
+2.47.3
+

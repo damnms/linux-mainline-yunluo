@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sun, 27 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fix(simple): ignore sensor modes that crop the image
+
+The rear camera has a 1920x1080 mode that reads only the middle of the
+pixel array. The pipeline handler took it for a 1080p video, so that the
+image was zoomed in as soon as the app switched from photo to video.
+
+Leave out modes that show less than three quarters of the largest field
+of view in both directions. A wide mode of the full width stays.
+---
+ src/libcamera/pipeline/simple/simple.cpp | 49 ++++++++++++++++++++++--
+ 1 file changed, 46 insertions(+), 3 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 812926b..4cd95d0 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -370,7 +370,11 @@ public:
+ 	SimpleFrames frameInfo_;
+ 
+ private:
++	/* The least part of the largest field of view that a mode may show */
++	static constexpr double kMinView = 0.75;
++
+ 	void tryPipeline(unsigned int code, const Size &size);
++	Size fieldOfView(unsigned int code, const Size &size);
+ 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
+ 
+ 	void tryCompleteRequest(Request *request);
+@@ -658,11 +662,35 @@ int SimpleCameraData::init()
+ 
+ 	/*
+ 	 * Generate the list of possible pipeline configurations by trying each
+-	 * media bus format and size supported by the sensor.
++	 * media bus format and size supported by the sensor. Leave out the ones
++	 * that show much less of the scene.
+ 	 */
++	std::map<std::pair<unsigned int, Size>, Size> views;
++	Size largestView;
++
+ 	for (unsigned int code : sensor_->mbusCodes()) {
+-		for (const Size &size : sensor_->sizes(code))
+-			tryPipeline(code, size);
++		for (const Size &size : sensor_->sizes(code)) {
++			const Size view = fieldOfView(code, size);
++
++			views[{ code, size }] = view;
++			largestView.expandTo(view);
++		}
++	}
++
++	for (const auto &[mode, view] : views) {
++		const auto &[code, size] = mode;
++
++		/* A wide image of the full width has the full view. */
++		if (!view.isNull() &&
++		    view.width < largestView.width * kMinView &&
++		    view.height < largestView.height * kMinView) {
++			LOG(SimplePipeline, Debug)
++				<< "Ignoring " << size << ", it shows only " << view
++				<< " of " << largestView;
++			continue;
++		}
++
++		tryPipeline(code, size);
+ 	}
+ 
+ 	if (configs_.empty()) {
+@@ -697,6 +725,21 @@ int SimpleCameraData::init()
+ 	return 0;
+ }
+ 
++/* The part of the pixel array that a sensor mode reads, or null if unknown. */
++Size SimpleCameraData::fieldOfView(unsigned int code, const Size &size)
++{
++	V4L2SubdeviceFormat format{};
++	format.code = code;
++	format.size = size;
++
++	IPACameraSensorInfo info;
++	if (sensor_->setFormat(&format) < 0 || format.size != size ||
++	    sensor_->sensorInfo(&info) < 0)
++		return {};
++
++	return info.analogCrop.size();
++}
++
+ /*
+  * Generate a list of supported pipeline configurations for a sensor media bus
+  * code and size.
+-- 
+2.47.3
+

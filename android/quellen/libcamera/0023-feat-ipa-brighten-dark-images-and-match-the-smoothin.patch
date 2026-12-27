@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sat, 26 Dec 2026 19:20:15 +0100
+Subject: [PATCH] feat(ipa): brighten dark images and match the smoothing to
+ the noise
+
+Below about 6 lux the exposure control ran out of digital gain, and the
+image stayed dark. The luma was smoothed too little for the noise there.
+
+- Raise the limit of the digital gain from 4x to 16x.
+- Let the luma limit grow with the square root of the gain, as the noise
+  of the light does. The factor fits the noise that was measured with
+  both sensors.
+---
+ src/ipa/simple/algorithms/adjust.cpp | 17 ++++++++++++-----
+ src/ipa/simple/algorithms/agc.cpp    |  4 ++--
+ 2 files changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/src/ipa/simple/algorithms/adjust.cpp b/src/ipa/simple/algorithms/adjust.cpp
+index 2dcffa2..44d9b1b 100644
+--- a/src/ipa/simple/algorithms/adjust.cpp
++++ b/src/ipa/simple/algorithms/adjust.cpp
+@@ -25,8 +25,13 @@ namespace ipa::soft::algorithms {
+ constexpr float kDefaultContrast = 1.0f;
+ constexpr float kDefaultSaturation = 1.0f;
+ 
+-/* Noise reduction for each doubling of the gain beyond 2 */
+-constexpr double kLumaNoise = 1.5;
++/*
++ * Gain up to which nothing is smoothed. Beyond it, the noise in the luma grows
++ * with the square root of the gain, as the light arrives in single photons. The
++ * limit for the chroma grows with each doubling of the gain.
++ */
++constexpr double kNoiseGain = 2.0;
++constexpr double kLumaNoise = 2.25;
+ constexpr double kChromaNoise = 4.0;
+ 
+ LOG_DEFINE_CATEGORY(IPASoftAdjust)
+@@ -118,9 +123,11 @@ void Adjust::prepare(IPAContext &context,
+ 	 * colours less than fine structures.
+ 	 */
+ 	const auto &agc = context.activeState.agc;
+-	const double noise = std::log2(std::max(agc.again * agc.digitalGain / 2, 1.0));
+-	params->lumaNoise = std::min(std::lround(kLumaNoise * noise), 32L);
+-	params->chromaNoise = std::min(std::lround(kChromaNoise * noise), 32L);
++	const double gain = std::max(agc.again * agc.digitalGain, kNoiseGain);
++	const double lumaNoise = kLumaNoise * (std::sqrt(gain) - std::sqrt(kNoiseGain));
++	const double chromaNoise = kChromaNoise * std::log2(gain / kNoiseGain);
++	params->lumaNoise = std::min(std::lround(lumaNoise), 32L);
++	params->chromaNoise = std::min(std::lround(chromaNoise), 32L);
+ 
+ 	params->gamma = 1.0 / context.activeState.knobs.gamma;
+ 	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 3022dc7..cc55dbd 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -48,8 +48,8 @@ constexpr double kDamping = 0.8;
+ /* Gain to use before the frames get longer than the shortest duration */
+ constexpr double kGainBeforeSlow = 4.0;
+ 
+-/* More than this makes little but noise visible */
+-constexpr double kMaxDigitalGain = 4.0;
++/* More than this makes little but noise visible, even after smoothing it */
++constexpr double kMaxDigitalGain = 16.0;
+ 
+ /* Lamps flicker with twice the mains frequency of 50 Hz */
+ constexpr utils::Duration kFlickerPeriod = 10ms;
+-- 
+2.47.3
+

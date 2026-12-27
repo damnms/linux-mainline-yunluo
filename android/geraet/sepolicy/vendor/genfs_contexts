@@ -64,6 +64,7 @@ genfscon sysfs /devices/platform/soc/16000000.video-codec/media	u:object_r:vendo
 genfscon sysfs /devices/platform/soc/16000000.video-codec/video4linux	u:object_r:vendor_sysfs_media:s0
 genfscon sysfs /devices/platform/soc/1a004000.camera-interface/media	u:object_r:vendor_sysfs_media:s0
 genfscon sysfs /devices/platform/soc/1a004000.camera-interface/video4linux	u:object_r:vendor_sysfs_media:s0
+genfscon sysfs /devices/platform/soc/1a030000.isp/video4linux	u:object_r:vendor_sysfs_media:s0
 genfscon sysfs /devices/platform/soc/11eb1000.i2c/i2c-4/4-0020/video4linux	u:object_r:vendor_sysfs_media:s0
 genfscon sysfs /devices/platform/soc/11eb2000.i2c/i2c-8/8-0010/video4linux	u:object_r:vendor_sysfs_media:s0
 genfscon sysfs /devices/platform/soc/11eb2000.i2c/i2c-8/8-000c/video4linux	u:object_r:vendor_sysfs_media:s0

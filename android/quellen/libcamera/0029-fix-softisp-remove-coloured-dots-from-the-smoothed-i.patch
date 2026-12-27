@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sun, 27 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fix(softisp): remove coloured dots from the smoothed image
+
+Blue has the most noise, and the colour matrix makes it larger. Single
+values are then far beyond the difference that the smoothing accepts and
+stay as coloured dots. Start with the median of each chroma value and its
+two neighbours.
+---
+ src/libcamera/software_isp/debayer_neon.h | 23 ++++++++++++++++-------
+ 1 file changed, 16 insertions(+), 7 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+index 36b24b5..912ec37 100644
+--- a/src/libcamera/software_isp/debayer_neon.h
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -372,6 +372,10 @@ public:
+ 	 * and then horizontally. A neighbour counts with at most the given
+ 	 * difference, so that edges stay. The distance of the neighbours is
+ 	 * step, 2 for interleaved chroma. The stride has to be a multiple of 16.
++	 *
++	 * Blue has the most noise and the colour matrix makes it larger. Single
++	 * values are far beyond the difference then and would stay as coloured
++	 * dots, so chroma starts with the median of the value and its neighbours.
+ 	 */
+ 	template<unsigned int step>
+ 	void smooth(uint8_t *data, unsigned int stride, unsigned int width,
+@@ -398,9 +402,9 @@ public:
+ 			for (unsigned int x = 0; x < aligned; x += 16) {
+ 				const uint8x16_t centre = vld1q_u8(line + x);
+ 				vst1q_u8(temp + margin + x,
+-					 average(centre, difference,
+-						 vld1q_u8(far + x), vld1q_u8(near + x),
+-						 vld1q_u8(below + x), vld1q_u8(below2 + x)));
++					 average<step == 2>(centre, difference,
++							    vld1q_u8(far + x), vld1q_u8(near + x),
++							    vld1q_u8(below + x), vld1q_u8(below2 + x)));
+ 				vst1q_u8(far + x, centre);
+ 			}
+ 			std::swap(far, near);
+@@ -414,19 +418,24 @@ public:
+ 			for (unsigned int x = 0; x < aligned; x += 16) {
+ 				const uint8_t *t = temp + x;
+ 				vst1q_u8(line + x,
+-					 average(vld1q_u8(t + 2 * step), difference,
+-						 vld1q_u8(t), vld1q_u8(t + step),
+-						 vld1q_u8(t + 3 * step),
+-						 vld1q_u8(t + 4 * step)));
++					 average<step == 2>(vld1q_u8(t + 2 * step), difference,
++							    vld1q_u8(t), vld1q_u8(t + step),
++							    vld1q_u8(t + 3 * step),
++							    vld1q_u8(t + 4 * step)));
+ 			}
+ 		}
+ 	}
+ 
+ private:
++	template<bool withoutSpots>
+ 	static inline uint8x16_t average(uint8x16_t centre, uint8x16_t difference,
+ 					 uint8x16_t a, uint8x16_t b,
+ 					 uint8x16_t c, uint8x16_t d)
+ 	{
++		if constexpr (withoutSpots)
++			centre = vmaxq_u8(vminq_u8(b, c),
++					  vminq_u8(vmaxq_u8(b, c), centre));
++
+ 		const uint8x16_t low = vqsubq_u8(centre, difference);
+ 		const uint8x16_t high = vqaddq_u8(centre, difference);
+ 		a = vminq_u8(vmaxq_u8(a, low), high);
+-- 
+2.47.3
+

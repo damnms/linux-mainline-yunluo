@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sun, 27 Dec 2026 05:55:43 +0100
+Subject: [PATCH] fix(android): do not report cancelled requests as errors when
+ stopping
+
+Stopping the camera cancels all pending requests. The HAL reported each
+of them as an error, although the app has only closed the camera.
+
+Use the debug level for them, but only while the HAL stops the camera
+itself. libcamera also cancels a request if the capture of its image has
+failed, that stays an error.
+---
+ src/android/camera_device.cpp | 26 ++++++++++++++++++++------
+ src/android/camera_device.h   |  3 +++
+ 2 files changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index b7b10ec..0b54dd3 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -415,6 +415,14 @@ void CameraDevice::close()
+ 	camera_->release();
+ }
+ 
++/* All requests complete before Camera::stop() returns. */
++void CameraDevice::stopCamera()
++{
++	stopping_ = true;
++	camera_->stop();
++	stopping_ = false;
++}
++
+ void CameraDevice::flush()
+ {
+ 	{
+@@ -425,7 +433,7 @@ void CameraDevice::flush()
+ 		state_ = State::Flushing;
+ 	}
+ 
+-	camera_->stop();
++	stopCamera();
+ 
+ 	MutexLocker stateLock(stateMutex_);
+ 	state_ = State::Stopped;
+@@ -435,7 +443,7 @@ void CameraDevice::stop()
+ {
+ 	MutexLocker stateLock(stateMutex_);
+ 
+-	camera_->stop();
++	stopCamera();
+ 
+ 	{
+ 		MutexLocker descriptorsLock(descriptorsMutex_);
+@@ -1288,12 +1296,18 @@ void CameraDevice::requestComplete(Request *request)
+ 
+ 	/*
+ 	 * If the Request has failed, abort the request by notifying the error
+-	 * and complete the request with all buffers in error state.
++	 * and complete the request with all buffers in error state. Stopping the
++	 * camera cancels all pending requests, that is no error. At any other
++	 * time, a cancelled request means that the capture has failed.
+ 	 */
+ 	if (request->status() != Request::RequestComplete) {
+-		LOG(HAL, Error) << "Request " << request->cookie()
+-				<< " not successfully completed: "
+-				<< request->status();
++		if (stopping_ && request->status() == Request::RequestCancelled)
++			LOG(HAL, Debug) << "Request " << request->cookie()
++					<< " cancelled";
++		else
++			LOG(HAL, Error) << "Request " << request->cookie()
++					<< " not successfully completed: "
++					<< request->status();
+ 
+ 		abortRequest(descriptor);
+ 		completeDescriptor(descriptor);
+diff --git a/src/android/camera_device.h b/src/android/camera_device.h
+index 3049da9..83ca073 100644
+--- a/src/android/camera_device.h
++++ b/src/android/camera_device.h
+@@ -7,6 +7,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <map>
+ #include <memory>
+ #include <queue>
+@@ -83,6 +84,7 @@ private:
+ 	};
+ 
+ 	void stop() LIBCAMERA_TSA_EXCLUDES(stateMutex_);
++	void stopCamera();
+ 
+ 	std::unique_ptr<HALFrameBuffer>
+ 	createFrameBuffer(const buffer_handle_t camera3buffer,
+@@ -110,6 +112,7 @@ private:
+ 
+ 	libcamera::Mutex stateMutex_; /* Protects access to the camera state. */
+ 	State state_ LIBCAMERA_TSA_GUARDED_BY(stateMutex_);
++	std::atomic<bool> stopping_ = false;
+ 
+ 	std::shared_ptr<libcamera::Camera> camera_;
+ 	std::unique_ptr<libcamera::CameraConfiguration> config_;
+-- 
+2.47.3
+

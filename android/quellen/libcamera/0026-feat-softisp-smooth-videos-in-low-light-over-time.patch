@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sat, 26 Dec 2026 19:20:15 +0100
+Subject: [PATCH] feat(softisp): smooth videos in low light over time
+
+Average each image with the ones before, from a gain of about 9 on.
+Where the image changes by more than the noise, the new one counts more
+or alone, so that moving things leave no trails. This takes about 1 ms
+on six threads for 1632x1224 pixels.
+---
+ src/libcamera/software_isp/debayer_cpu.cpp |  46 +++++++++
+ src/libcamera/software_isp/debayer_cpu.h   |   9 ++
+ src/libcamera/software_isp/debayer_neon.h  | 110 +++++++++++++++++++++
+ 3 files changed, 165 insertions(+)
+
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 4463184..5700b6e 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1570,6 +1570,43 @@ void DebayerCpuThread::work()
+ 	finish();
+ }
+ 
++/* Average an image of a video in low light with the ones before. */
++void DebayerCpu::smoothOverTime([[maybe_unused]] uint8_t noise)
++{
++#ifdef LIBCAMERA_DEBAYER_NEON
++	const Nv12Image image = nv12Target_;
++	const unsigned int width = image.size.width;
++	const unsigned int height = image.size.height;
++	const bool valid = historyValid_ && history_.size() == width * height * 3 / 2;
++	std::atomic<unsigned int> next = 0;
++
++	history_.resize(width * height * 3 / 2);
++	historyValid_ = true;
++
++	runJob([&]() {
++		TemporalSmootherNeon smoother;
++		int16_t *luma = history_.data();
++		int16_t *chroma = luma + width * height;
++
++		for (unsigned int y; (y = next.fetch_add(kLinesPerJob)) < height;) {
++			const unsigned int end = std::min(y + kLinesPerJob, height);
++
++			if (valid) {
++				/* Spatial smoothing leaves a part of the noise. */
++				smoother.smooth<1>(image.y, image.yStride, luma, width,
++						   y, end, noise / kRemainingNoise);
++				smoother.smooth<2>(image.uv, image.uvStride, chroma, width,
++						   y / 2, end / 2, noise / kRemainingNoise);
++			} else {
++				smoother.reset(image.y, image.yStride, luma, width, y, end);
++				smoother.reset(image.uv, image.uvStride, chroma, width,
++					       y / 2, end / 2);
++			}
++		}
++	});
++#endif
++}
++
+ /* Run the same function on all threads, they have to share the work. */
+ void DebayerCpu::runJob(std::function<void()> job)
+ {
+@@ -1758,6 +1795,7 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 
+ 		uint8_t luma = params.lumaNoise;
+ 		uint8_t chroma = params.chromaNoise;
++		bool merged = false;
+ 
+ #ifdef LIBCAMERA_BURST_MERGER
+ 		if (storeImages_) {
+@@ -1767,12 +1805,18 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 				mergeImages(params);
+ 				luma = lumaNoise_;
+ 				chroma = chromaNoise_;
++				merged = true;
+ 			}
+ 		}
+ #endif
+ 
+ 		reduceNoise(luma, chroma);
+ 
++		if (!useNeon_ || !nv12Half_ || params.lumaNoise < kMinNoiseOverTime)
++			historyValid_ = false;
++		else if (!merged)
++			smoothOverTime(luma);
++
+ 		for (unsigned int i = 0; i < outputs.size(); i++) {
+ 			if (outputs[i] && static_cast<int>(i) != direct)
+ 				valid &= scaleNv12(nv12Target_, images[i]);
+@@ -1828,6 +1872,8 @@ void DebayerCpu::stop()
+ #ifdef LIBCAMERA_BURST_MERGER
+ 	merger_.release();
+ #endif
++	history_ = std::vector<int16_t>();
++	historyValid_ = false;
+ }
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 626033c..37cedb5 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -160,6 +160,7 @@ private:
+ 	void waitForThreads();
+ 	void runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void reduceNoise(uint8_t luma, uint8_t chroma);
++	void smoothOverTime(uint8_t noise);
+ #ifdef LIBCAMERA_DEBAYER_NEON
+ 	static void setupNeon(DebayerNeon &neon, const DebayerParams &params, float gain,
+ 			      float blackScale = 1.0f);
+@@ -245,6 +246,14 @@ private:
+ 	uint8_t chromaNoise_;
+ 	/* An output needs the full resolution, so photos can be taken */
+ 	bool nv12Full_;
++	/* The last smoothed image in low light, luma and then chroma */
++	std::vector<int16_t> history_;
++	bool historyValid_ = false;
++	/* From this noise on it is worth to smooth over time, a gain of 9 */
++	static constexpr uint8_t kMinNoiseOverTime = 4;
++	/* The noise is divided by this after smoothing the single images */
++	static constexpr float kRemainingNoise = 5.0f;
++	static constexpr unsigned int kLinesPerJob = 64;
+ #ifdef LIBCAMERA_BURST_MERGER
+ 	/* The last images in low light, only stored if they may be needed */
+ 	BurstMerger merger_;
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+index cb7c97c..36b24b5 100644
+--- a/src/libcamera/software_isp/debayer_neon.h
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -449,6 +449,116 @@ private:
+ 	std::vector<uint8_t> lines_;
+ };
+ 
++/*
++ * Average the images of a video over time. Where the image changes by more than
++ * the noise, something moves, and the new image counts more or alone.
++ */
++class TemporalSmootherNeon
++{
++public:
++	/* The largest noise that smooth() accepts */
++	static constexpr float kMaxNoise = 8.0f;
++
++	/*
++	 * Smooth the lines from begin to end of an image with 8-bit samples.
++	 * Several threads can do different lines of an image. The history has a
++	 * sample with 16 bits for each of the image, and gets the result as well.
++	 * Pixels is 2 for interleaved colours. The width is a multiple of 16.
++	 */
++	template<unsigned int Pixels>
++	void smooth(uint8_t *image, unsigned int stride, int16_t *history,
++		    unsigned int width, unsigned int begin, unsigned int end, float noise)
++	{
++		/* Differences are summed up over 3 lines of 5 pixels, in 1/8 */
++		const float unit = 8 * 15;
++		const int16_t threshold = std::lround(std::min(noise, kMaxNoise) * unit);
++		const int16x8_t limit = vdupq_n_s16(std::max<int16_t>(threshold, 1));
++		/* The share grows from its smallest value to 1 up to twice the limit. */
++		const int shift = 14 - std::ilogb(std::max<int>(threshold, 1));
++		const int16x8_t scale = vdupq_n_s16(shift);
++		const int16_t slope = (1 - kShare) * 32768 * 16384 /
++				      (std::max<int>(threshold, 1) << shift);
++		const int16x8_t share = vdupq_n_s16(std::lround(kShare * 32768));
++
++		for (std::vector<int16_t> &line : lines_)
++			line.resize(width + 2 * kMargin);
++
++		load<Pixels>(0, image + begin * stride, history + begin * width, width);
++		lines_[2] = lines_[0];
++
++		for (unsigned int y = begin; y < end; y++) {
++			const unsigned int i = (y - begin) % 3;
++			const unsigned int next = (i + 1) % 3;
++			const unsigned int previous = (i + 2) % 3;
++			uint8_t *out = image + y * stride;
++			int16_t *past = history + y * width;
++
++			if (y + 1 < end)
++				load<Pixels>(next, out + stride, past + width, width);
++			else
++				lines_[next] = lines_[i];
++
++			const int16_t *a = lines_[previous].data() + kMargin;
++			const int16_t *b = lines_[i].data() + kMargin;
++			const int16_t *c = lines_[next].data() + kMargin;
++			constexpr int p = Pixels;
++
++			for (int x = 0; x < static_cast<int>(width); x += 8) {
++				int16x8_t sum = vdupq_n_s16(0);
++				for (int k = -2; k <= 2; k++)
++					sum = vaddq_s16(sum, vaddq_s16(vaddq_s16(vld1q_s16(a + x + k * p),
++										 vld1q_s16(b + x + k * p)),
++								       vld1q_s16(c + x + k * p)));
++
++				const int16x8_t over =
++					vminq_s16(vqsubq_s16(vabsq_s16(sum), limit), limit);
++				const int16x8_t more = vqrdmulhq_n_s16(
++					vshlq_s16(vmaxq_s16(over, vdupq_n_s16(0)), scale), slope);
++				const int16x8_t weight = vqaddq_s16(share, vqshlq_n_s16(more, 1));
++				const int16x8_t last = vld1q_s16(past + x);
++				const int16x8_t now = vreinterpretq_s16_u16(vshll_n_u8(vld1_u8(out + x), 7));
++				const int16x8_t result = vqrdmlahq_s16(last, vsubq_s16(now, last), weight);
++
++				vst1q_s16(past + x, result);
++				vst1_u8(out + x, vqrshrun_n_s16(result, 7));
++			}
++		}
++	}
++
++	/* Begin with this image */
++	static void reset(const uint8_t *image, unsigned int stride, int16_t *history,
++			  unsigned int width, unsigned int begin, unsigned int end)
++	{
++		for (unsigned int y = begin; y < end; y++)
++			for (unsigned int x = 0; x < width; x += 8)
++				vst1q_s16(history + y * width + x,
++					  vreinterpretq_s16_u16(vshll_n_u8(vld1_u8(image + y * stride + x), 7)));
++	}
++
++private:
++	/* Share of the new image where nothing moves */
++	static constexpr float kShare = 0.25f;
++	static constexpr unsigned int kMargin = 8;
++
++	/* The differences of a line to the history, in 1/8 */
++	template<unsigned int Pixels>
++	void load(unsigned int i, const uint8_t *image, const int16_t *history, unsigned int width)
++	{
++		int16_t *line = lines_[i].data() + kMargin;
++
++		for (unsigned int x = 0; x < width; x += 8) {
++			const int16x8_t now = vreinterpretq_s16_u16(vshll_n_u8(vld1_u8(image + x), 7));
++			vst1q_s16(line + x, vrshrq_n_s16(vqsubq_s16(now, vld1q_s16(history + x)), 4));
++		}
++		for (unsigned int x = 0; x < 2 * Pixels; x++) {
++			line[-1 - static_cast<int>(x)] = line[Pixels - 1 - x % Pixels];
++			line[width + x] = line[width - Pixels + x % Pixels];
++		}
++	}
++
++	std::array<std::vector<int16_t>, 3> lines_;
++};
++
+ } /* namespace libcamera */
+ 
+ #endif
+-- 
+2.47.3
+

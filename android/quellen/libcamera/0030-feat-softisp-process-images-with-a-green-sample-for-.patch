@@ -1,0 +1,737 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sat, 26 Dec 2026 20:35:28 +0100
+Subject: [PATCH] feat(softisp): process images with a green sample for every
+ pixel
+
+The scaler in the image signal processors of MediaTek writes such images,
+with 10 bits per sample and without gaps. Each 2x2 pixels have one red and
+one blue sample. There is nothing to interpolate for green, and the detail
+of green sharpens the other two colours as long as there is little noise.
+
+Convert them with NEON to NV12. The results are the same as those of the
+half resolution for even areas. Exposure, white balance and focus use the
+same measurements as before, the focus window moves to the scaled image.
+The smoothing gets weaker if the hardware averages more pixels.
+---
+ .../libcamera/internal/software_isp/full_g.h  |  30 ++++
+ .../internal/software_isp/meson.build         |   1 +
+ .../internal/software_isp/software_isp.h      |   3 +-
+ .../internal/software_isp/swstats_cpu.h       |   9 +-
+ src/libcamera/software_isp/debayer.h          |   6 +
+ src/libcamera/software_isp/debayer_cpu.cpp    | 120 ++++++++++++---
+ src/libcamera/software_isp/debayer_cpu.h      |   9 ++
+ src/libcamera/software_isp/debayer_neon.h     | 140 ++++++++++++++++++
+ src/libcamera/software_isp/software_isp.cpp   |   9 +-
+ src/libcamera/software_isp/swstats_cpu.cpp    |  74 ++++++++-
+ 10 files changed, 373 insertions(+), 28 deletions(-)
+ create mode 100644 include/libcamera/internal/software_isp/full_g.h
+
+diff --git a/include/libcamera/internal/software_isp/full_g.h b/include/libcamera/internal/software_isp/full_g.h
+new file mode 100644
+index 0000000..f0dc9fc
+--- /dev/null
++++ b/include/libcamera/internal/software_isp/full_g.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Packed Bayer images with a green sample for every pixel, from the scaler of
++ * MediaTek image signal processors
++ */
++
++#pragma once
++
++#include <libcamera/pixel_format.h>
++
++namespace libcamera {
++
++/*
++ * Two pixels are three samples of 10 bits: red or blue, green, green in the
++ * even lines and green, blue or red, green in the odd ones. The samples follow
++ * each other without gaps, the lowest bits come first.
++ *
++ * The values are the ones of V4L2_PIX_FMT_MTISP_SRGGB10F and _SBGGR10F. They
++ * are for use between the pipeline handler and the software ISP only and never
++ * reach an application.
++ */
++static constexpr uint32_t kFullGRed = 'M' | 'F' << 8 | 'R' << 16 | 'A' << 24;
++static constexpr uint32_t kFullGBlue = 'M' | 'F' << 8 | 'B' << 16 | 'A' << 24;
++
++inline bool isFullG(const PixelFormat &format)
++{
++	return format.fourcc() == kFullGRed || format.fourcc() == kFullGBlue;
++}
++
++} /* namespace libcamera */
+diff --git a/include/libcamera/internal/software_isp/meson.build b/include/libcamera/internal/software_isp/meson.build
+index df7c3b9..91ebb2c 100644
+--- a/include/libcamera/internal/software_isp/meson.build
++++ b/include/libcamera/internal/software_isp/meson.build
+@@ -3,6 +3,7 @@
+ libcamera_internal_headers += files([
+     'benchmark.h',
+     'debayer_params.h',
++    'full_g.h',
+     'software_isp.h',
+     'swisp_stats.h',
+     'swstats_cpu.h',
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index dcbb495..9e438ea 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -67,7 +67,8 @@ public:
+ 
+ 	int configure(const StreamConfiguration &inputCfg,
+ 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+-		      const ipa::soft::IPAConfigInfo &configInfo);
++		      const ipa::soft::IPAConfigInfo &configInfo,
++		      const Rectangle &inputCrop = {});
+ 
+ 	int exportBuffers(const Stream *stream, unsigned int count,
+ 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 07d750f..9bbd819 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -61,7 +61,7 @@ public:
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+ 	{
+-		if (!(y & 3) && y >= static_cast<unsigned int>(focusWindow_.y) &&
++		if (!(y & focusSkipMask_) && y >= static_cast<unsigned int>(focusWindow_.y) &&
+ 		    y < focusWindow_.y + focusWindow_.height)
+ 			focusLine(src, statsBufferIndex);
+ 
+@@ -118,6 +118,10 @@ private:
+ 	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
+ 
++	/* Bayer 10 bpp with full green, see full_g.h */
++	template<bool redFirst>
++	void statsFullGLine0(const uint8_t *src[], SwIspStats &stats);
++
+ 	void processBayerFrame2(MappedFrameBuffer &in);
+ 
+ 	processFrameFn processFrame_;
+@@ -133,6 +137,9 @@ private:
+ 	Rectangle focusWindow_;
+ 	/* Shift from 10 bit samples to the ones of the input, negative if unsupported */
+ 	int focusShift_;
++	/* Lines to skip for the focus */
++	unsigned int focusSkipMask_;
++	bool fullG_;
+ 
+ 	Size patternSize_;
+ 
+diff --git a/src/libcamera/software_isp/debayer.h b/src/libcamera/software_isp/debayer.h
+index c60ef49..934489b 100644
+--- a/src/libcamera/software_isp/debayer.h
++++ b/src/libcamera/software_isp/debayer.h
+@@ -62,6 +62,12 @@ public:
+ 		return sizes(inputFormat, inputSize);
+ 	}
+ 
++	/*
++	 * The input shows this part of an image with the given size, scaled down
++	 * by the hardware. To be called after configure(), which resets it.
++	 */
++	virtual void setInputCrop([[maybe_unused]] const Rectangle &crop) {}
++
+ 	virtual const SharedFD &getStatsFD() = 0;
+ 
+ 	unsigned int frameSize() { return outputConfig_.frameSize; }
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 33066c1..5929d25 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -35,6 +35,7 @@
+ #include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/global_configuration.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/software_isp/full_g.h"
+ 
+ namespace libcamera {
+ 
+@@ -499,6 +500,15 @@ void DebayerCpu::debayerHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *
+  */
+ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config)
+ {
++#ifdef LIBCAMERA_DEBAYER_NEON
++	if (isFullG(inputFormat)) {
++		config.bpp = 15; /* 3 samples with 10 bits for 2 pixels */
++		config.patternSize = { 2, 2 };
++		config.outputFormats = { formats::NV12 };
++		return 0;
++	}
++#endif
++
+ 	BayerFormat bayerFormat =
+ 		BayerFormat::fromPixelFormat(inputFormat);
+ 	std::vector<PixelFormat> outputFormats = { formats::RGB888,
+@@ -737,6 +747,8 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 
+ 	inputConfig_.stride = inputCfg.stride;
+ 	inputSize_ = inputCfg.size;
++	inputCrop_ = {};
++	fullG_ = isFullG(inputCfg.pixelFormat);
+ 	nv12_ = false;
+ 
+ 	if (!outputCfgs.empty() && outputCfgs[0].get().pixelFormat == formats::NV12) {
+@@ -834,15 +846,22 @@ int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
+ 		nv12Outputs_.push_back({ cfg.size, stride });
+ 	}
+ 
+-	int ret = setDebayerFunctions(inputCfg.pixelFormat, formats::NV12,
+-				      ccmEnabled_);
+-	if (ret)
+-		return ret;
+-
+ 	const BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+ 
+-	redX_ = bayer.order == BayerFormat::BGGR || bayer.order == BayerFormat::GRBG;
+-	redY_ = bayer.order == BayerFormat::BGGR || bayer.order == BayerFormat::GBRG;
++	if (fullG_) {
++		if (inputCfg.size.width % 32 || inputCfg.size.height % 4)
++			return -EINVAL;
++
++		redX_ = redY_ = inputCfg.pixelFormat.fourcc() == kFullGBlue;
++	} else {
++		int ret = setDebayerFunctions(inputCfg.pixelFormat, formats::NV12,
++					      ccmEnabled_);
++		if (ret)
++			return ret;
++
++		redX_ = bayer.order == BayerFormat::BGGR || bayer.order == BayerFormat::GRBG;
++		redY_ = bayer.order == BayerFormat::BGGR || bayer.order == BayerFormat::GBRG;
++	}
+ 
+ 	if (bayer.packing == BayerFormat::Packing::CSI2)
+ 		debayerHalf_ = ccmEnabled_ ? &DebayerCpu::debayerHalf<uint8_t, 0, true>
+@@ -884,7 +903,8 @@ int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
+ 	nv12_ = true;
+ 
+ 	const Size maxFromHalf = upscaled(window_.size() / 2);
+-	nv12Full_ = std::any_of(nv12Outputs_.begin(), nv12Outputs_.end(),
++	nv12Full_ = !fullG_ &&
++		    std::any_of(nv12Outputs_.begin(), nv12Outputs_.end(),
+ 				[&](const Nv12Output &output) {
+ 					return output.size.width > maxFromHalf.width ||
+ 					       output.size.height > maxFromHalf.height;
+@@ -895,8 +915,9 @@ int DebayerCpu::configureNv12(const StreamConfiguration &inputCfg,
+ 
+ #ifdef LIBCAMERA_DEBAYER_NEON
+ 	/* Both the full and the half width are processed in whole steps. */
+-	useNeon_ = bayer.bitDepth == 10 && bayer.packing == BayerFormat::Packing::None &&
+-		   window_.width % (2 * DebayerNeon::kStep) == 0;
++	useNeon_ = fullG_ ||
++		   (bayer.bitDepth == 10 && bayer.packing == BayerFormat::Packing::None &&
++		    window_.width % (2 * DebayerNeon::kStep) == 0);
+ #endif
+ 
+ 	return 0;
+@@ -953,8 +974,46 @@ void DebayerCpu::neonFull(uint8_t *dst, const uint8_t *src[], unsigned int odd)
+ 	else
+ 		neon_.full<false>(dst, prev, curr, next, redLine, colourX, window_.width);
+ }
++
++/* Process two lines that have a green sample for each pixel */
++void DebayerCpu::neonFullG(uint8_t *dst0, uint8_t *dst1, const uint8_t *line0,
++			   const uint8_t *line1) const
++{
++	/* The noisier the image, the less detail of green goes to the others. */
++	const float share = std::clamp(1.0f - params_.lumaNoise / 8.0f, 0.0f, 1.0f);
++	const int16_t detail = std::lround(share * 32767);
++
++	if (ccmEnabled_)
++		neon_.fullG<true>(dst0, dst1, line0, line1, !redX_, detail, window_.width);
++	else
++		neon_.fullG<false>(dst0, dst1, line0, line1, !redX_, detail, window_.width);
++}
+ #endif
+ 
++/* The focus window is in pixels of the sensor image. */
++Rectangle DebayerCpu::focusWindow() const
++{
++	if (inputCrop_.isNull() || params_.focusWindow.isNull())
++		return params_.focusWindow;
++
++	return params_.focusWindow
++		.translatedBy({ -inputCrop_.x, -inputCrop_.y })
++		.scaledBy(inputSize_, inputCrop_.size())
++		.boundedTo(Rectangle(inputSize_));
++}
++
++/*
++ * The noise to reduce is that of the half resolution. An image that the hardware
++ * scales down more has less, as each pixel is the mean of more of the sensor.
++ */
++float DebayerCpu::relativeNoise() const
++{
++	if (inputCrop_.isNull())
++		return 1.0f;
++
++	return std::min(2.0f * inputSize_.width / inputCrop_.width, 1.0f);
++}
++
+ /**
+  * \brief Configure thread to process a specific part of the image
+  * \param[in] yStart y coordinate of first line to process
+@@ -1209,6 +1268,7 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 	const unsigned int inputHeight = debayer_->inputSize_.height;
+ 	const Rectangle &window = debayer_->window_;
+ 	const bool half = debayer_->nv12Half_;
++	const bool fullG = debayer_->fullG_;
+ 	const unsigned int outWidth = half ? window.width / 2 : window.width;
+ 	const unsigned int rgbStride = window.width * 4;
+ 	uint8_t *rgb = rgbLines_.data();
+@@ -1220,18 +1280,33 @@ void DebayerCpuThread::processNv12(uint32_t frame, const uint8_t *src)
+ 	linePointers[2] = src;
+ 
+ 	/*
+-	 * The half resolution reads each line once and needs no border, a copy
+-	 * would only cost time.
++	 * The half resolution and the full green read each line once and need
++	 * no border, a copy would only cost time.
+ 	 */
+-	if (!half)
++	if (!half && !fullG)
+ 		setupInputMemcpy(linePointers);
+ 
+ 	for (unsigned int y = yStart_; y < yEnd_; y += 2) {
+ 		shiftLinePointers(linePointers, src);
+-		if (!half)
++		if (!half && !fullG)
+ 			memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+ 
++#ifdef LIBCAMERA_DEBAYER_NEON
++		if (fullG) {
++			debayer_->neonFullG(rgb, rgb + rgbStride,
++					    linePointers[1], linePointers[2]);
++			libyuv::ARGBToNV12(rgb, rgbStride,
++					   target.y + y * target.yStride, target.yStride,
++					   target.uv + y / 2 * target.uvStride,
++					   target.uvStride, window.width, 2);
++			src += inputStride;
++			shiftLinePointers(linePointers, src);
++			src += inputStride;
++			continue;
++		}
++#endif
++
+ #ifdef LIBCAMERA_BURST_MERGER
+ 		if (debayer_->storeImages_) {
+ 			const unsigned int red = debayer_->redY_ ? 2 : 1;
+@@ -1481,7 +1556,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ /* Run all threads on one frame and wait for them to finish. */
+ void DebayerCpu::runThreads(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+-	stats_->setFocusWindow(params_.focusWindow);
++	stats_->setFocusWindow(focusWindow());
+ 	stats_->startFrame(frame);
+ 
+ 	startThreads();
+@@ -1741,7 +1816,7 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 	 */
+ 	const Size maxFromHalf = upscaled(halfSize);
+ 	[[maybe_unused]] bool photo = false;
+-	nv12Half_ = true;
++	nv12Half_ = !fullG_;
+ 
+ 	maps.reserve(outputs.size());
+ 
+@@ -1757,7 +1832,8 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		if (!nv12FromBuffer(output, maps.back(), cfg.size, cfg.stride, &images[i]))
+ 			valid = false;
+ 
+-		if (cfg.size.width > maxFromHalf.width || cfg.size.height > maxFromHalf.height) {
++		if (!fullG_ &&
++		    (cfg.size.width > maxFromHalf.width || cfg.size.height > maxFromHalf.height)) {
+ 			nv12Half_ = params.lowLight;
+ 			photo = true;
+ 		}
+@@ -1794,8 +1870,8 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 		nv12Target_ = direct >= 0 ? images[direct] : tempImage(size);
+ 		runThreads(frame, in.planes()[0].data(), nullptr);
+ 
+-		uint8_t luma = params.lumaNoise;
+-		uint8_t chroma = params.chromaNoise;
++		uint8_t luma = std::lround(params.lumaNoise * relativeNoise());
++		uint8_t chroma = std::lround(params.chromaNoise * relativeNoise());
+ 		bool merged = false;
+ 
+ #ifdef LIBCAMERA_BURST_MERGER
+@@ -1813,7 +1889,7 @@ void DebayerCpu::processOutputs(uint32_t frame, FrameBuffer *input,
+ 
+ 		reduceNoise(luma, chroma);
+ 
+-		if (!useNeon_ || !nv12Half_ || params.lumaNoise < kMinNoiseOverTime)
++		if (!useNeon_ || !(nv12Half_ || fullG_) || params.lumaNoise < kMinNoiseOverTime)
+ 			historyValid_ = false;
+ 		else if (!merged)
+ 			smoothOverTime(luma);
+@@ -1885,6 +1961,10 @@ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+ 	if (patternSize.isNull())
+ 		return {};
+ 
++	/* Each block of 2x2 pixels has all colours, there is no interpolation. */
++	if (isFullG(inputFormat))
++		return SizeRange(patternSize, inputSize, 2, 2);
++
+ 	/* No need for top/bottom border with a pattern height of 2 */
+ 	if (patternSize.height == 2)
+ 		borderHeight = 0;
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 37cedb5..276048f 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -55,6 +55,7 @@ public:
+ 	void stop() override;
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
+ 	SizeRange upscaledSizes(PixelFormat inputFormat, const Size &inputSize) override;
++	void setInputCrop(const Rectangle &crop) override { inputCrop_ = crop; }
+ 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
+ 
+ private:
+@@ -228,6 +229,8 @@ private:
+ #ifdef LIBCAMERA_DEBAYER_NEON
+ 	void neonHalf(uint8_t *dst, const uint8_t *line0, const uint8_t *line1) const;
+ 	void neonFull(uint8_t *dst, const uint8_t *src[], unsigned int odd) const;
++	void neonFullG(uint8_t *dst0, uint8_t *dst1, const uint8_t *line0,
++		       const uint8_t *line1) const;
+ 
+ 	DebayerNeon neon_;
+ 	/* For merged images, which can have more gain */
+@@ -266,6 +269,12 @@ private:
+ 	std::function<void()> job_;
+ 
+ 	Size inputSize_;
++	/* The part of the sensor image that a scaled input shows, or null */
++	Rectangle inputCrop_;
++	/* The input has a green sample for each pixel, see full_g.h */
++	bool fullG_ = false;
++	Rectangle focusWindow() const;
++	float relativeNoise() const;
+ 	bool enableInputMemcpy_;
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+diff --git a/src/libcamera/software_isp/debayer_neon.h b/src/libcamera/software_isp/debayer_neon.h
+index 912ec37..6b85e4d 100644
+--- a/src/libcamera/software_isp/debayer_neon.h
++++ b/src/libcamera/software_isp/debayer_neon.h
+@@ -24,6 +24,26 @@
+ 
+ namespace libcamera {
+ 
++/*
++ * Position of samples in 15 bytes, which are 12 samples with 10 bits: the bytes
++ * that contain a sample, and the shift to move it to the top.
++ */
++struct FullGPositions {
++	template<std::size_t N>
++	explicit constexpr FullGPositions(const std::array<unsigned int, N> &samples)
++	{
++		for (unsigned int i = 0; i < 8; i++) {
++			const unsigned int bit = samples[i % N] * 10;
++			bytes[2 * i] = bit / 8;
++			bytes[2 * i + 1] = bit / 8 + 1;
++			shift[i] = 6 - bit % 8;
++		}
++	}
++
++	uint8_t bytes[16] = {};
++	int16_t shift[8] = {};
++};
++
+ class DebayerNeon
+ {
+ public:
+@@ -138,6 +158,63 @@ public:
+ 		}
+ 	}
+ 
++	/*
++	 * Convert two lines that have a green sample for each pixel, but only one
++	 * red and one blue sample for each 2x2 pixels, see full_g.h. The lines
++	 * have width * 15 / 8 bytes.
++	 *
++	 * The detail of green is added to red and blue, as the colour changes less
++	 * than the brightness from one pixel to the next. This adds the noise of
++	 * green as well. The detail is from 0 to 32767.
++	 */
++	template<bool useMatrix>
++	void fullG(uint8_t *dst0, uint8_t *dst1, const uint8_t *line0,
++		   const uint8_t *line1, bool redFirst, int16_t detail,
++		   unsigned int width) const
++	{
++		const Constants c(*this);
++		const unsigned int first = redFirst ? 0 : 2;
++		const unsigned int second = 2 - first;
++
++		for (unsigned int x = 0; x < width; x += kStep) {
++			int16x8_t green0[2], green1[2], colour0, colour1;
++
++			__builtin_prefetch(line0 + 2 * kPrefetch);
++			__builtin_prefetch(line1 + 2 * kPrefetch);
++
++			unpack(line0, kGreenEven, kColourEven, green0, &colour0);
++			unpack(line1, kGreenOdd, kColourOdd, green1, &colour1);
++			line0 += 30;
++			line1 += 30;
++
++			for (unsigned int i = 0; i < 2; i++) {
++				green0[i] = balance(c, 1, vreinterpretq_u16_s16(green0[i]));
++				green1[i] = balance(c, 1, vreinterpretq_u16_s16(green1[i]));
++			}
++			colour0 = balance(c, first, vreinterpretq_u16_s16(colour0));
++			colour1 = balance(c, second, vreinterpretq_u16_s16(colour1));
++
++			/* The colours without the detail of the pixel they are at */
++			colour0 = vqsubq_s16(colour0, vqrdmulhq_n_s16(
++				vuzp1q_s16(green0[0], green0[1]), detail));
++			colour1 = vqsubq_s16(colour1, vqrdmulhq_n_s16(
++				vuzp2q_s16(green1[0], green1[1]), detail));
++
++			colour0 = withoutSpots(colour0);
++			colour1 = withoutSpots(colour1);
++
++			const int16x8_t c0[2] = { vzip1q_s16(colour0, colour0),
++						  vzip2q_s16(colour0, colour0) };
++			const int16x8_t c1[2] = { vzip1q_s16(colour1, colour1),
++						  vzip2q_s16(colour1, colour1) };
++
++			fullGLine<useMatrix>(dst0, c, green0, c0, c1, redFirst, detail);
++			fullGLine<useMatrix>(dst1, c, green1, c0, c1, redFirst, detail);
++			dst0 += 4 * kStep;
++			dst1 += 4 * kStep;
++		}
++	}
++
+ 	/*
+ 	 * Interpolate one line. It has green pixels and those of one other
+ 	 * colour, which begin at colourX. The line needs one more pixel at both
+@@ -314,6 +391,69 @@ private:
+ 		return vqrshrun_high_n_s16(vqrshrun_n_s16(low, 6), high, 6);
+ 	}
+ 
++	static constexpr FullGPositions kGreenEven{ std::array{ 1U, 2U, 4U, 5U, 7U, 8U, 10U, 11U } };
++	static constexpr FullGPositions kGreenOdd{ std::array{ 0U, 2U, 3U, 5U, 6U, 8U, 9U, 11U } };
++	static constexpr FullGPositions kColourEven{ std::array{ 0U, 3U, 6U, 9U } };
++	static constexpr FullGPositions kColourOdd{ std::array{ 1U, 4U, 7U, 10U } };
++
++	/* Get the green samples of 16 pixels and the 8 others, with 12 bits */
++	static inline void unpack(const uint8_t *line, const FullGPositions &green,
++				  const FullGPositions &colour, int16x8_t g[2], int16x8_t *other)
++	{
++		/* Do not read behind the 30 bytes. */
++		const uint8x16_t data[2] = {
++			vld1q_u8(line),
++			vextq_u8(vld1q_u8(line + 14), vdupq_n_u8(0), 1),
++		};
++		int16x8_t o[2];
++
++		for (unsigned int i = 0; i < 2; i++) {
++			g[i] = samples(data[i], green);
++			o[i] = samples(data[i], colour);
++		}
++		*other = vreinterpretq_s16_s64(vzip1q_s64(vreinterpretq_s64_s16(o[0]),
++							  vreinterpretq_s64_s16(o[1])));
++	}
++
++	static inline int16x8_t samples(uint8x16_t data, const FullGPositions &u)
++	{
++		const uint16x8_t v = vreinterpretq_u16_u8(vqtbl1q_u8(data, vld1q_u8(u.bytes)));
++		/* The bits above the sample leave at the top, those below are cut. */
++		const uint16x8_t top = vshlq_u16(v, vld1q_s16(u.shift));
++		return vreinterpretq_s16_u16(vshlq_n_u16(vshrq_n_u16(top, 6), 2));
++	}
++
++	/*
++	 * Each value becomes the median of itself and its two neighbours. This
++	 * removes the coloured dots of defective pixels and keeps edges. At the
++	 * ends of the vector, both neighbours are on the same side.
++	 */
++	static inline int16x8_t withoutSpots(int16x8_t v)
++	{
++		const int16x8_t left = vcopyq_laneq_s16(vextq_s16(v, v, 7), 0, v, 2);
++		const int16x8_t right = vcopyq_laneq_s16(vextq_s16(v, v, 1), 7, v, 5);
++
++		return vmaxq_s16(vminq_s16(left, right),
++				 vminq_s16(vmaxq_s16(left, right), v));
++	}
++
++	template<bool useMatrix>
++	static inline void fullGLine(uint8_t *dst, const Constants &c, const int16x8_t green[2],
++				     const int16x8_t c0[2], const int16x8_t c1[2],
++				     bool redFirst, int16_t detail)
++	{
++		int16x8_t r[2], g[2], b[2];
++
++		for (unsigned int i = 0; i < 2; i++) {
++			const int16x8_t own = vqrdmulhq_n_s16(green[i], detail);
++			r[i] = vqaddq_s16(redFirst ? c0[i] : c1[i], own);
++			g[i] = green[i];
++			b[i] = vqaddq_s16(redFirst ? c1[i] : c0[i], own);
++		}
++
++		convert<useMatrix>(dst, c, r, g, b);
++	}
++
+ 	template<bool useMatrix>
+ 	static inline void store(uint8_t *dst, const Constants &c, const uint16x8_t red[2],
+ 				 const uint16x8_t green[2], const uint16x8_t blue[2])
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 3d1be19..d5fbe5f 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -310,11 +310,14 @@ uint32_t SoftwareIsp::preferredInputStride(const PixelFormat &inputFormat, const
+  * \param[in] outputCfgs The output configurations
+  * \param[in] configInfo The IPA configuration data, received from the pipeline
+  * handler
++ * \param[in] inputCrop The part of the sensor image that the input shows, if the
++ * hardware has scaled it, or null
+  * \return 0 on success, a negative errno on failure
+  */
+ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 			   const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+-			   const ipa::soft::IPAConfigInfo &configInfo)
++			   const ipa::soft::IPAConfigInfo &configInfo,
++			   const Rectangle &inputCrop)
+ {
+ 	ASSERT(ipa_ && debayer_);
+ 
+@@ -326,6 +329,8 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 	if (ret < 0)
+ 		return ret;
+ 
++	debayer_->setInputCrop(inputCrop);
++
+ 	outputs_.clear();
+ 	for (const StreamConfiguration &cfg : outputCfgs) {
+ 		auto [stride, frameSize] = strideAndFrameSize(cfg.pixelFormat, cfg.size);
+@@ -341,7 +346,7 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 
+ 	LOG(SoftwareIsp, Info)
+ 		<< "Input " << inputCfg.size
+-		<< "-" << BayerFormat::fromPixelFormat(inputCfg.pixelFormat)
++		<< "-" << inputCfg.pixelFormat
+ 		<< " stride " << inputCfg.stride;
+ 
+ 	return 0;
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index de81cc4..95218db 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "libcamera/internal/bayer_format.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/software_isp/full_g.h"
+ 
+ namespace libcamera {
+ 
+@@ -375,6 +376,40 @@ void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
++/* Get a sample with 10 bits, the lowest bits come first */
++static inline unsigned int fullGSample(const uint8_t *line, unsigned int index)
++{
++	const unsigned int bit = index * 10;
++
++	return (line[bit / 8] | line[bit / 8 + 1] << 8) >> bit % 8 & 0x3ff;
++}
++
++template<bool redFirst>
++void SwStatsCpu::statsFullGLine0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint8_t *src0 = src[1];
++	const uint8_t *src1 = src[2];
++
++	SWSTATS_START_LINE_STATS(uint16_t)
++
++	/* Every other 2x2 block, 6 samples are 4 pixels */
++	for (unsigned int i = window_.x / 4 * 6; i < (window_.x + window_.width) / 4 * 6; i += 6) {
++		r = fullGSample(src0, i);
++		g = fullGSample(src0, i + 1);
++		b = fullGSample(src1, i + 1);
++		g2 = fullGSample(src1, i + 2);
++
++		if constexpr (!redFirst)
++			std::swap(r, b);
++
++		g = (g + g2) / 2;
++
++		SWSTATS_ACCUMULATE_LINE_STATS(4)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
+ /**
+  * \brief Reset state to start statistics gathering for a new frame
+  * \param[in] frame The frame number
+@@ -486,6 +521,24 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+ 	focus_.resize(statsBufferCount);
+ 	focusWindow_ = {};
+ 	focusShift_ = -1;
++	focusSkipMask_ = 3;
++	fullG_ = isFullG(inputCfg.pixelFormat);
++
++	if (fullG_) {
++		patternSize_ = { 2, 2 };
++		ySkipMask_ = 0x02; /* Skip every 3th and 4th line */
++		xShift_ = 0;
++		swapLines_ = false;
++		sumShift_ = 2;
++		focusShift_ = 0;
++		/* Scaled down by about two, this is the same distance. */
++		focusSkipMask_ = 1;
++		processFrame_ = &SwStatsCpu::processBayerFrame2;
++		stats0_ = inputCfg.pixelFormat.fourcc() == kFullGRed
++				  ? &SwStatsCpu::statsFullGLine0<true>
++				  : &SwStatsCpu::statsFullGLine0<false>;
++		return 0;
++	}
+ 
+ 	BayerFormat bayerFormat =
+ 		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+@@ -623,7 +676,8 @@ void SwStatsCpu::setFocusWindow(const Rectangle &window)
+ void SwStatsCpu::focusLine(const uint8_t *src[], unsigned int statsBufferIndex)
+ {
+ 	FocusState &state = focus_[statsBufferIndex];
+-	const unsigned int count = focusWindow_.width / 8;
++	/* Four pixels with full green cover as much as eight without. */
++	const unsigned int count = focusWindow_.width / (fullG_ ? 4 : 8);
+ 	const uint16_t *green =
+ 		reinterpret_cast<const uint16_t *>(src[swapLines_ ? 2 : 1]) +
+ 		window_.x + focusWindow_.x + 1;
+@@ -638,10 +692,22 @@ void SwStatsCpu::focusLine(const uint8_t *src[], unsigned int statsBufferIndex)
+ 	line.resize(count);
+ 	uint16_t *sums = line.data();
+ 
+-	for (unsigned int i = 0; i < count; i++) {
+-		const uint16_t *g = green + i * 8;
++	if (fullG_) {
++		/* The first line of the pattern is colour, green, green. */
++		const unsigned int first = focusWindow_.x / 4 * 6;
++
++		for (unsigned int i = 0; i < count; i++) {
++			const unsigned int s = first + i * 6;
+ 
+-		sums[i] = (g[0] + g[2] + g[4] + g[6]) >> focusShift_;
++			sums[i] = fullGSample(src[1], s + 1) + fullGSample(src[1], s + 2) +
++				  fullGSample(src[1], s + 4) + fullGSample(src[1], s + 5);
++		}
++	} else {
++		for (unsigned int i = 0; i < count; i++) {
++			const uint16_t *g = green + i * 8;
++
++			sums[i] = (g[0] + g[2] + g[4] + g[6]) >> focusShift_;
++		}
+ 	}
+ 
+ 	for (unsigned int i = 0; i < count; i++)
+-- 
+2.47.3
+

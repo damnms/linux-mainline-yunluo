@@ -1,0 +1,1027 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Sat, 26 Dec 2026 20:35:28 +0100
+Subject: [PATCH] feat(simple): scale images in hardware for preview and video
+
+CAM A of the MT6789 can crop and scale the image of one sensor before it
+reaches the memory. The CPU then reads 4 MB instead of 16 MB for each
+1080p image of the rear camera, and has no image to scale afterwards.
+
+The scaler takes over if all streams are NV12 and no larger than what the
+half resolution was used for. It delivers no more than the half
+resolution, more costs memory bandwidth and CPU time. Photos, raw images
+and a second camera take the direct path as before. The same happens if
+the scaler does not start, or if no image arrives for two seconds. The
+requests in the queue then continue on the direct path, even if the
+device is gone.
+
+Set hardware_scaler to false in the configuration file to turn it off.
+
+Tested on a Redmi Pad with both cameras: colours, sharpness and focus are
+those of the direct path, also in low light. With the full size of the
+rear sensor, the preview needs 551 mA instead of 566 mA and a 1080p
+recording 725 mA instead of 736 mA. The CPU load is about the same, and
+the scaler does not lose single images as the direct path does. A sensor
+mode of a fitting size needs less power than both and is preferred.
+---
+ Documentation/runtime_configuration.rst  |   8 +
+ src/libcamera/pipeline/simple/simple.cpp | 753 +++++++++++++++++------
+ 2 files changed, 568 insertions(+), 193 deletions(-)
+
+diff --git a/Documentation/runtime_configuration.rst b/Documentation/runtime_configuration.rst
+index 2cdffb3..ba5b6a0 100644
+--- a/Documentation/runtime_configuration.rst
++++ b/Documentation/runtime_configuration.rst
+@@ -46,6 +46,7 @@ file structure:
+         supported_devices:
+           - driver: # driver name, e.g. `mxc-isi`
+             software_isp: # true/false
++            hardware_scaler: # true/false
+     software_isp:
+       copy_input_buffer: # true/false
+       measure:
+@@ -157,6 +158,13 @@ pipelines.simple.supported_devices.driver, pipelines.simple.supported_devices.so
+ 
+    Example `software_isp` value: ``true``
+ 
++pipelines.simple.supported_devices.driver, pipelines.simple.supported_devices.hardware_scaler
++   Define whether the software ISP may get images that the hardware has scaled
++   down. This is done by default on devices with such a scaler. The setting has
++   no effect on the others.
++
++   Example `hardware_scaler` value: ``false``
++
+ software_isp.copy_input_buffer
+    Define whether input buffers should be copied into standard (cached)
+    memory in software ISP. This is done by default to prevent very slow
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 4cd95d0..2347ac9 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -47,6 +47,7 @@
+ #include "libcamera/internal/media_device.h"
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/request.h"
++#include "libcamera/internal/software_isp/full_g.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+ #include "libcamera/internal/v4l2_subdevice.h"
+ #include "libcamera/internal/v4l2_videodevice.h"
+@@ -166,6 +167,17 @@ LOG_DEFINE_CATEGORY(SimplePipeline)
+  * the capture video node, and stores the information in the outputFormats and
+  * outputSizes of the SimpleCameraData::Configuration structure.
+  *
++ * Hardware Scaler
++ * ---------------
++ *
++ * Some devices have a scaler between the CSI-2 receivers and the memory, with a
++ * video node of its own. The software ISP can process the smaller images with
++ * less work. The scaler doesn't change what a camera offers. configure() uses
++ * it if all streams are NV12 and small enough, and if no other camera is
++ * streaming through it. Otherwise, the images take the path in
++ * SimpleCameraData::entities_. This is also what happens if the scaler doesn't
++ * start or stops to deliver images, even while the camera is running.
++ *
+  * Concurrent Access to Cameras
+  * ----------------------------
+  *
+@@ -256,6 +268,11 @@ struct SimplePipelineInfo {
+ 	 * The Software ISP can't be used together with the converters.
+ 	 */
+ 	bool swIspEnabled;
++	/*
++	 * A subdev that scales the image of one camera down on its way to a video
++	 * node of its own, for the Software ISP.
++	 */
++	const char *scaler = nullptr;
+ };
+ 
+ namespace {
+@@ -266,7 +283,7 @@ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "intel-ipu6", {}, true },
+ 	{ "intel-ipu7", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
+-	{ "mt6789-camif", {}, true },
++	{ "mt6789-camif", {}, true, "mt6789-cam-raw" },
+ 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
+@@ -296,6 +313,9 @@ public:
+ 	int setupFormats(V4L2SubdeviceFormat *format,
+ 			 V4L2Subdevice::Whence whence,
+ 			 Transform transform = Transform::Identity);
++	int configurePath(bool scaled);
++	int startCapture();
++	void stopCapture();
+ 	void imageBufferReady(FrameBuffer *buffer);
+ 	void clearIncompleteRequests();
+ 
+@@ -349,9 +369,21 @@ public:
+ 	 */
+ 	std::list<Entity> entities_;
+ 	std::unique_ptr<CameraSensor> sensor_;
++	/* The video node at the end of entities_ */
++	V4L2VideoDevice *directVideo_;
++	/* The one in use, which can be that of the scaler */
+ 	V4L2VideoDevice *video_;
+ 	V4L2Subdevice *frameStartEmitter_;
+ 
++	/* The link from the last subdev in entities_ to the scaler, or null */
++	MediaLink *scalerLink_;
++	bool scaled_;
++
++	/* What configure() was asked for, to change the path later */
++	const Configuration *pipeConfig_;
++	Transform transform_;
++	std::vector<StreamConfiguration> outputCfgs_;
++
+ 	std::vector<Configuration> configs_;
+ 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
+ 
+@@ -367,12 +399,23 @@ public:
+ 
+ 	std::unique_ptr<Converter> converter_;
+ 	std::unique_ptr<SoftwareIsp> swIsp_;
++	bool converterRunning_;
++	bool failed_ = false;
+ 	SimpleFrames frameInfo_;
+ 
+ private:
++	static constexpr unsigned int kNumInternalBuffers = 4;
+ 	/* The least part of the largest field of view that a mode may show */
+ 	static constexpr double kMinView = 0.75;
+-
++	/* Longer than the longest frame and the start of a sensor together */
++	static constexpr utils::Duration kScalerTimeout = std::chrono::milliseconds(2000);
++
++	Size scaledSize() const;
++	int setupScaler(V4L2SubdeviceFormat *format, const Size &size,
++			Rectangle *crop, V4L2DeviceFormat *captureFormat);
++	int setupDirect(const V4L2SubdeviceFormat &format,
++			V4L2DeviceFormat *captureFormat);
++	void scalerTimeout();
+ 	void tryPipeline(unsigned int code, const Size &size);
+ 	Size fieldOfView(unsigned int code, const Size &size);
+ 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
+@@ -441,12 +484,20 @@ public:
+ 	std::shared_ptr<MediaDevice> converter() { return converter_; }
+ 	bool swIspEnabled() const { return swIspEnabled_; }
+ 
++	/* The hardware scaler, which one camera can use at a time */
++	struct Scaler {
++		std::unique_ptr<V4L2Subdevice> subdev;
++		std::unique_ptr<V4L2VideoDevice> video;
++		SimpleCameraData *owner = nullptr;
++		unsigned int failures = 0;
++	};
++	Scaler *scaler() { return scaler_.video ? &scaler_ : nullptr; }
++
+ protected:
+ 	int queueRequestDevice(Camera *camera, Request *request) override;
+ 
+ private:
+ 	static constexpr unsigned int kMaxQueuedRequestsDevice = 4;
+-	static constexpr unsigned int kNumInternalBuffers = 4;
+ 
+ 	struct EntityData {
+ 		std::unique_ptr<V4L2VideoDevice> video;
+@@ -463,6 +514,7 @@ private:
+ 			 const SimplePipelineInfo &info,
+ 			 DeviceEnumerator *enumerator);
+ 
++	void openScaler(MediaDevice *media, const char *name);
+ 	std::vector<MediaEntity *> locateSensors(MediaDevice *media);
+ 	static int resetRoutingTable(V4L2Subdevice *subdev);
+ 
+@@ -473,6 +525,7 @@ private:
+ 
+ 	std::shared_ptr<MediaDevice> converter_;
+ 	bool swIspEnabled_;
++	Scaler scaler_;
+ };
+ 
+ /* -----------------------------------------------------------------------------
+@@ -482,7 +535,9 @@ private:
+ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 				   unsigned int numStreams,
+ 				   MediaEntity *sensor)
+-	: Camera::Private(pipe), streams_(numStreams), rawStream_(nullptr)
++	: Camera::Private(pipe), streams_(numStreams), rawStream_(nullptr),
++	  scalerLink_(nullptr), scaled_(false), pipeConfig_(nullptr),
++	  converterRunning_(false)
+ {
+ 	/*
+ 	 * Find the shortest path from the camera sensor to a video capture
+@@ -649,8 +704,22 @@ int SimpleCameraData::init()
+ 		}
+ 	}
+ 
+-	video_ = pipe->video(entities_.back().entity);
+-	ASSERT(video_);
++	directVideo_ = pipe->video(entities_.back().entity);
++	ASSERT(directVideo_);
++	video_ = directVideo_;
++
++	if (swIsp_ && pipe->scaler()) {
++		const MediaEntity *scaler = pipe->scaler()->subdev->entity();
++
++		for (const Entity &e : entities_) {
++			for (const MediaPad *pad : e.entity->pads()) {
++				for (MediaLink *link : pad->links()) {
++					if (link->sink()->entity() == scaler)
++						scalerLink_ = link;
++				}
++			}
++		}
++	}
+ 
+ 	/*
+ 	 * Setup links first as some subdev drivers take active links into
+@@ -861,7 +930,11 @@ int SimpleCameraData::setupLinks()
+ 				if ((link->flags() & MEDIA_LNK_FL_ENABLED) &&
+ 				    !(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
+ 					ret = link->setEnabled(false);
+-					if (ret < 0)
++					/*
++					 * The scaler may be gone. Its link does
++					 * not disturb the direct path.
++					 */
++					if (ret < 0 && link != scalerLink_)
+ 						return ret;
+ 				}
+ 			}
+@@ -938,6 +1011,425 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
+ 	return 0;
+ }
+ 
++/*
++ * The smallest image that has enough pixels for all outputs, or a null size if
++ * the scaler can't help.
++ */
++Size SimpleCameraData::scaledSize() const
++{
++	const Size &image = pipeConfig_->captureSize;
++	Size used;
++	/* The scaler can do no less. */
++	double scale = 1.0 / 6;
++
++	for (const StreamConfiguration &cfg : outputCfgs_) {
++		if (cfg.pixelFormat != formats::NV12)
++			return {};
++
++		/* The software ISP crops the image to the shape of each output. */
++		const Size crop = image.boundedToAspectRatio(cfg.size);
++		used.expandTo(crop);
++		scale = std::max({ scale,
++				   static_cast<double>(cfg.size.width) / crop.width,
++				   static_cast<double>(cfg.size.height) / crop.height });
++	}
++
++	/*
++	 * Photos need all pixels of the sensor. The limit is what the software ISP
++	 * makes of the half resolution. With binning in the sensor there are no
++	 * photos, but near its full size the scaler saves nothing.
++	 */
++	const bool largest =
++		std::none_of(configs_.begin(), configs_.end(),
++			     [&](const Configuration &config) {
++				     return image < config.captureSize;
++			     });
++	if (scale > (largest ? 0.6 : 0.8))
++		return {};
++
++	/*
++	 * More than half the size costs more memory bandwidth and CPU time than
++	 * the direct path, which enlarges the half resolution as well.
++	 */
++	if (largest)
++		scale = std::min(scale, 0.5);
++
++	return Size(std::lround(used.width * scale), std::lround(used.height * scale))
++		.alignedUpTo(32, 4);
++}
++
++/* Send the image through the scaler, format is the one of the scaler's input. */
++int SimpleCameraData::setupScaler(V4L2SubdeviceFormat *format, const Size &size,
++				  Rectangle *crop, V4L2DeviceFormat *captureFormat)
++{
++	SimplePipelineHandler::Scaler *scaler = pipe()->scaler();
++	V4L2Subdevice *subdev = scaler->subdev.get();
++	int ret;
++
++	/* Take it from the other camera, which fails if that is streaming. */
++	for (MediaLink *link : scalerLink_->sink()->links()) {
++		if (link != scalerLink_ && (link->flags() & MEDIA_LNK_FL_ENABLED)) {
++			ret = link->setEnabled(false);
++			if (ret < 0)
++				return ret;
++		}
++	}
++
++	/* The other video node would have to have a matching format. */
++	for (const Entity &e : entities_) {
++		if (e.sourceLink && e.sourceLink->source() != scalerLink_->source() &&
++		    e.entity == scalerLink_->source()->entity()) {
++			ret = e.sourceLink->setEnabled(false);
++			if (ret < 0)
++				return ret;
++		}
++	}
++
++	ret = scalerLink_->setEnabled(true);
++	if (ret < 0)
++		return ret;
++
++	const V4L2SubdeviceFormat input = *format;
++	ret = subdev->setFormat(0, format);
++	if (ret < 0)
++		return ret;
++	if (format->code != input.code || format->size != input.size)
++		return -EINVAL;
++
++	/* The first pixel has to have the right colour, the border may be missing. */
++	Rectangle bounds;
++	ret = subdev->getSelection(0, V4L2_SEL_TGT_CROP_BOUNDS, &bounds);
++	if (ret < 0)
++		return ret;
++
++	*crop = bounds.size().boundedToAspectRatio(size).alignedDownTo(2, 2)
++			.centeredTo(bounds.center());
++	ret = subdev->setSelection(0, V4L2_SEL_TGT_CROP, crop);
++	if (ret < 0)
++		return ret;
++
++	format->size = size;
++	ret = subdev->setFormat(1, format);
++	if (ret < 0)
++		return ret;
++	if (format->size != size)
++		return -EINVAL;
++
++	switch (format->code) {
++	case MEDIA_BUS_FMT_SRGGB10_1X10:
++		captureFormat->fourcc = V4L2PixelFormat(kFullGRed);
++		break;
++	case MEDIA_BUS_FMT_SBGGR10_1X10:
++		captureFormat->fourcc = V4L2PixelFormat(kFullGBlue);
++		break;
++	default:
++		return -EINVAL;
++	}
++	captureFormat->size = size;
++
++	const V4L2DeviceFormat wanted = *captureFormat;
++	ret = scaler->video->setFormat(captureFormat);
++	if (ret < 0)
++		return ret;
++	if (captureFormat->fourcc != wanted.fourcc || captureFormat->size != size)
++		return -EINVAL;
++
++	scaler->owner = this;
++	return 0;
++}
++
++/* Send the image of the sensor to the memory as it is. */
++int SimpleCameraData::setupDirect(const V4L2SubdeviceFormat &format,
++				  V4L2DeviceFormat *captureFormat)
++{
++	/* Configure the video node, taking into account any Bayer pattern change. */
++	V4L2PixelFormat videoFormat;
++	if (format.code == pipeConfig_->code) {
++		videoFormat = directVideo_->toV4L2PixelFormat(pipeConfig_->captureFormat);
++	} else {
++		/*
++		 * Bayer pattern has changed because of the transform that was applied on
++		 * the sensor. Get the V4L2PixelFormat corresponding to the configured Bayer
++		 * pattern.
++		 */
++		BayerFormat cfgBayer = BayerFormat::fromPixelFormat(pipeConfig_->captureFormat);
++		cfgBayer.order = sensor_->bayerOrder(transform_);
++		videoFormat = cfgBayer.toV4L2PixelFormat();
++	}
++
++	captureFormat->fourcc = videoFormat;
++	captureFormat->size = pipeConfig_->captureSize;
++
++	uint32_t requested_bpl = 0;
++	if (swIsp_)
++		requested_bpl = swIsp_->preferredInputStride(videoFormat.toPixelFormat(), pipeConfig_->captureSize);
++	captureFormat->planes[0].bpl = requested_bpl;
++
++	int ret = directVideo_->setFormat(captureFormat);
++	if (ret)
++		return ret;
++
++	if (captureFormat->planesCount != 1) {
++		LOG(SimplePipeline, Error)
++			<< "Planar formats using non-contiguous memory not supported";
++		return -EINVAL;
++	}
++
++	if (captureFormat->fourcc != videoFormat ||
++	    captureFormat->size != pipeConfig_->captureSize) {
++		LOG(SimplePipeline, Error)
++			<< "Unable to configure capture in "
++			<< pipeConfig_->captureSize << "-" << videoFormat
++			<< " (got " << *captureFormat << ")";
++		return -EINVAL;
++	}
++
++	if (requested_bpl && captureFormat->planes[0].bpl != requested_bpl) {
++		LOG(SimplePipeline, Info)
++			<< "Input buffer stride ignored by the driver. "
++			<< "Requested " << requested_bpl
++			<< ", got " << captureFormat->planes[0].bpl;
++	}
++
++	return 0;
++}
++
++/*
++ * Configure everything from the sensor to the software ISP or converter. This
++ * uses what configure() has stored, so that start() and scalerTimeout() can go
++ * back to the direct path.
++ */
++int SimpleCameraData::configurePath(bool scaled)
++{
++	SimplePipelineHandler::Scaler *scaler = pipe()->scaler();
++	Size size;
++	int ret;
++
++	if (scaled) {
++		if (!scalerLink_ || !useConversion_ || rawStream_ ||
++		    scaler->failures >= 3 || !scaler->video->isOpen())
++			return -ENOTSUP;
++
++		size = scaledSize();
++		if (size.isNull())
++			return -ENOTSUP;
++	}
++
++	/*
++	 * Configure links on the pipeline and propagate formats from the
++	 * sensor to the video node.
++	 */
++	ret = setupLinks();
++	if (ret < 0)
++		return ret;
++
++	V4L2SubdeviceFormat format{};
++	format.code = pipeConfig_->code;
++	format.size = pipeConfig_->sensorSize;
++
++	ret = setupFormats(&format, V4L2Subdevice::ActiveFormat, transform_);
++	if (ret < 0)
++		return ret;
++
++	V4L2DeviceFormat captureFormat;
++	StreamConfiguration inputCfg;
++	Rectangle crop;
++
++	if (scaled) {
++		ret = setupScaler(&format, size, &crop, &captureFormat);
++		if (ret < 0) {
++			LOG(SimplePipeline, Info)
++				<< "Can't use the scaler: " << strerror(-ret);
++			return ret;
++		}
++
++		inputCfg.pixelFormat = PixelFormat(captureFormat.fourcc.fourcc());
++		video_ = scaler->video.get();
++		LOG(SimplePipeline, Info)
++			<< "Scaling " << crop << " to " << size << " in hardware";
++	} else {
++		ret = setupDirect(format, &captureFormat);
++		if (ret < 0)
++			return ret;
++
++		inputCfg.pixelFormat = captureFormat.fourcc.toPixelFormat();
++		video_ = directVideo_;
++	}
++	scaled_ = scaled;
++
++	/* Configure the converter if needed. */
++	if (outputCfgs_.empty())
++		return 0;
++
++	inputCfg.size = captureFormat.size;
++	inputCfg.stride = captureFormat.planes[0].bpl;
++	inputCfg.bufferCount = kNumInternalBuffers;
++
++	const std::vector<std::reference_wrapper<const StreamConfiguration>>
++		outputCfgs(outputCfgs_.begin(), outputCfgs_.end());
++
++	if (converter_)
++		return converter_->configure(inputCfg, outputCfgs);
++
++	ipa::soft::IPAConfigInfo configInfo;
++	/* The range of the exposure has to belong to the shortest frames. */
++	const ControlInfoMap &sensorControls = sensor_->controls();
++	const auto vblank = sensorControls.find(V4L2_CID_VBLANK);
++	if (vblank != sensorControls.end()) {
++		ControlList ctrls(sensorControls);
++		ctrls.set(V4L2_CID_VBLANK, vblank->second.min().get<int32_t>());
++		ret = sensor_->setControls(&ctrls);
++		if (ret)
++			return ret;
++		sensor_->device()->updateControlInfo();
++	}
++
++	ret = sensor_->sensorInfo(&configInfo.sensorInfo);
++	if (ret)
++		return ret;
++	configInfo.sensorControls = sensor_->controls();
++	if (sensor_->focusLens())
++		configInfo.lensControls = sensor_->focusLens()->controls();
++	return swIsp_->configure(inputCfg, outputCfgs, configInfo, crop);
++}
++
++int SimpleCameraData::startCapture()
++{
++	int ret;
++
++	if (useConversion_ && !rawStream_) {
++		/*
++		 * When using the converter allocate a fixed number of internal
++		 * buffers.
++		 */
++		ret = video_->allocateBuffers(kNumInternalBuffers,
++					      &conversionBuffers_);
++	} else {
++		/*
++		 * Otherwise, prepare for using buffers from either the raw stream, if
++		 * requested, or the only stream configured.
++		 */
++		Stream *stream = (rawStream_ ? rawStream_ : &streams_[0]);
++		ret = video_->importBuffers(stream->configuration().bufferCount);
++	}
++	if (ret < 0)
++		return ret;
++
++	video_->bufferReady.connect(this, &SimpleCameraData::imageBufferReady);
++	if (scaled_) {
++		video_->dequeueTimeout.connect(this, &SimpleCameraData::scalerTimeout);
++		video_->setDequeueTimeout(kScalerTimeout);
++	}
++
++	/* Without power the lens would only not move, the images are still fine. */
++	if (sensor_->focusLens())
++		sensor_->focusLens()->setPower(true);
++
++	delayedCtrls_->reset();
++	if (frameStartEmitter_) {
++		ret = frameStartEmitter_->setFrameStartEnabled(true);
++		if (ret)
++			return ret;
++		frameStartEmitter_->frameStart.connect(delayedCtrls_.get(),
++						       &DelayedControls::applyControls);
++	}
++
++	ret = video_->streamOn();
++	if (ret < 0)
++		return ret;
++
++	if (useConversion_) {
++		if (converter_)
++			ret = converter_->start();
++		else if (swIsp_)
++			ret = swIsp_->start();
++
++		if (ret < 0)
++			return ret;
++		converterRunning_ = true;
++
++		/* Queue all internal buffers for capture. */
++		if (!rawStream_)
++			for (std::unique_ptr<FrameBuffer> &buffer : conversionBuffers_)
++				video_->queueBuffer(buffer.get());
++	}
++
++	return 0;
++}
++
++/* Undo startCapture(), also if that has failed */
++void SimpleCameraData::stopCapture()
++{
++	if (frameStartEmitter_) {
++		frameStartEmitter_->setFrameStartEnabled(false);
++		frameStartEmitter_->frameStart.disconnect(delayedCtrls_.get(),
++							  &DelayedControls::applyControls);
++	}
++
++	if (converterRunning_) {
++		if (converter_)
++			converter_->stop();
++		else if (swIsp_)
++			swIsp_->stop();
++		converterRunning_ = false;
++	}
++
++	/*
++	 * Without its device the video node cannot stop. It would keep pointers to
++	 * the buffers freed below, and poll() would return at once for its file.
++	 */
++	if (video_->streamOff() < 0)
++		video_->close();
++	video_->releaseBuffers();
++
++	video_->bufferReady.disconnect(this, &SimpleCameraData::imageBufferReady);
++	if (scaled_) {
++		video_->setDequeueTimeout(0s);
++		video_->dequeueTimeout.disconnect(this, &SimpleCameraData::scalerTimeout);
++	}
++
++	if (sensor_->focusLens())
++		sensor_->focusLens()->setPower(false);
++
++	conversionBuffers_.clear();
++}
++
++/*
++ * No image has arrived from the scaler for a long time. Continue without it, the
++ * requests in the queue get the images of the direct path.
++ */
++void SimpleCameraData::scalerTimeout()
++{
++	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
++
++	LOG(SimplePipeline, Error)
++		<< "No images from the scaler, continuing without it";
++	pipe->scaler()->failures++;
++
++	/* The buffers in the video device do not belong to a request. */
++	std::queue<RequestOutputs> requests;
++	requests.swap(conversionQueue_);
++	stopCapture();
++	conversionQueue_.swap(requests);
++
++	int ret = configurePath(false);
++	if (!ret)
++		ret = startCapture();
++	if (ret) {
++		LOG(SimplePipeline, Error)
++			<< "Failed to continue without the scaler: " << strerror(-ret);
++		failed_ = true;
++		clearIncompleteRequests();
++		return;
++	}
++
++	/* The IPA has forgotten the requests. */
++	for (requests = conversionQueue_; !requests.empty(); requests.pop()) {
++		Request *request = requests.front().request;
++		swIsp_->queueRequest(request->sequence(), request->controls());
++	}
++}
++
+ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ {
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+@@ -1487,10 +1979,10 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 				return Invalid;
+ 		} else {
+ 			V4L2DeviceFormat format;
+-			format.fourcc = data_->video_->toV4L2PixelFormat(cfg.pixelFormat);
++			format.fourcc = data_->directVideo_->toV4L2PixelFormat(cfg.pixelFormat);
+ 			format.size = cfg.size;
+ 
+-			int ret = data_->video_->tryFormat(&format);
++			int ret = data_->directVideo_->tryFormat(&format);
+ 			if (ret < 0)
+ 				return Invalid;
+ 
+@@ -1622,82 +2114,13 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	SimpleCameraConfiguration *config =
+ 		static_cast<SimpleCameraConfiguration *>(c);
+ 	SimpleCameraData *data = cameraData(camera);
+-	V4L2VideoDevice *video = data->video_;
+-	int ret;
+ 
+-	/*
+-	 * Configure links on the pipeline and propagate formats from the
+-	 * sensor to the video node.
+-	 */
+-	ret = data->setupLinks();
+-	if (ret < 0)
+-		return ret;
+-
+-	const SimpleCameraData::Configuration *pipeConfig = config->pipeConfig();
+-	V4L2SubdeviceFormat format{};
+-	format.code = pipeConfig->code;
+-	format.size = pipeConfig->sensorSize;
+-
+-	ret = data->setupFormats(&format, V4L2Subdevice::ActiveFormat,
+-				 config->combinedTransform());
+-	if (ret < 0)
+-		return ret;
+-
+-	/* Configure the video node, taking into account any Bayer pattern change. */
+-	V4L2PixelFormat videoFormat;
+-	if (format.code == pipeConfig->code) {
+-		videoFormat = video->toV4L2PixelFormat(pipeConfig->captureFormat);
+-	} else {
+-		/*
+-		 * Bayer pattern has changed because of the transform that was applied on
+-		 * the sensor. Get the V4L2PixelFormat corresponding to the configured Bayer
+-		 * pattern.
+-		 */
+-		BayerFormat cfgBayer = BayerFormat::fromPixelFormat(pipeConfig->captureFormat);
+-		cfgBayer.order = data->sensor_->bayerOrder(config->combinedTransform());
+-		videoFormat = cfgBayer.toV4L2PixelFormat();
+-	}
+-
+-	V4L2DeviceFormat captureFormat;
+-	captureFormat.fourcc = videoFormat;
+-	captureFormat.size = pipeConfig->captureSize;
+-
+-	uint32_t requested_bpl = 0;
+-	if (data->swIsp_)
+-		requested_bpl = data->swIsp_->preferredInputStride(videoFormat.toPixelFormat(), pipeConfig->captureSize);
+-	captureFormat.planes[0].bpl = requested_bpl;
+-
+-	ret = video->setFormat(&captureFormat);
+-	if (ret)
+-		return ret;
+-
+-	if (captureFormat.planesCount != 1) {
+-		LOG(SimplePipeline, Error)
+-			<< "Planar formats using non-contiguous memory not supported";
+-		return -EINVAL;
+-	}
+-
+-	if (captureFormat.fourcc != videoFormat ||
+-	    captureFormat.size != pipeConfig->captureSize) {
+-		LOG(SimplePipeline, Error)
+-			<< "Unable to configure capture in "
+-			<< pipeConfig->captureSize << "-" << videoFormat
+-			<< " (got " << captureFormat << ")";
+-		return -EINVAL;
+-	}
+-
+-	if (requested_bpl && captureFormat.planes[0].bpl != requested_bpl) {
+-		LOG(SimplePipeline, Info)
+-			<< "Input buffer stride ignored by the driver. "
+-			<< "Requested " << requested_bpl
+-			<< ", got " << captureFormat.planes[0].bpl;
+-	}
+-
+-	/* Configure the converter if needed. */
+-	std::vector<std::reference_wrapper<const StreamConfiguration>> outputCfgs;
++	data->pipeConfig_ = config->pipeConfig();
++	data->transform_ = config->combinedTransform();
+ 	data->useConversion_ = config->needConversion();
+ 
+ 	data->rawStream_ = nullptr;
++	data->outputCfgs_.clear();
+ 	for (unsigned int i = 0; i < config->size(); ++i) {
+ 		StreamConfiguration &cfg = config->at(i);
+ 		bool rawStream = isRaw(cfg);
+@@ -1705,45 +2128,16 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		cfg.setStream(&data->streams_[i]);
+ 
+ 		if (data->useConversion_ && !rawStream)
+-			outputCfgs.push_back(cfg);
++			data->outputCfgs_.push_back(cfg);
+ 
+ 		if (rawStream)
+ 			data->rawStream_ = &data->streams_[i];
+ 	}
+ 
+-	if (outputCfgs.empty())
++	if (data->configurePath(true) == 0)
+ 		return 0;
+ 
+-	StreamConfiguration inputCfg;
+-	inputCfg.pixelFormat = videoFormat.toPixelFormat();
+-	inputCfg.size = pipeConfig->captureSize;
+-	inputCfg.stride = captureFormat.planes[0].bpl;
+-	inputCfg.bufferCount = kNumInternalBuffers;
+-
+-	if (data->converter_) {
+-		return data->converter_->configure(inputCfg, outputCfgs);
+-	} else {
+-		ipa::soft::IPAConfigInfo configInfo;
+-		/* The range of the exposure has to belong to the shortest frames. */
+-		const ControlInfoMap &sensorControls = data->sensor_->controls();
+-		const auto vblank = sensorControls.find(V4L2_CID_VBLANK);
+-		if (vblank != sensorControls.end()) {
+-			ControlList ctrls(sensorControls);
+-			ctrls.set(V4L2_CID_VBLANK, vblank->second.min().get<int32_t>());
+-			ret = data->sensor_->setControls(&ctrls);
+-			if (ret)
+-				return ret;
+-			data->sensor_->device()->updateControlInfo();
+-		}
+-
+-		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
+-		if (ret)
+-			return ret;
+-		configInfo.sensorControls = data->sensor_->controls();
+-		if (data->sensor_->focusLens())
+-			configInfo.lensControls = data->sensor_->focusLens()->controls();
+-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
+-	}
++	return data->configurePath(false);
+ }
+ 
+ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
+@@ -1767,8 +2161,6 @@ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+-	V4L2VideoDevice *video = data->video_;
+-	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
+ 	int ret;
+ 
+ 	const MediaPad *pad = acquirePipeline(data);
+@@ -1779,101 +2171,44 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		return -EBUSY;
+ 	}
+ 
+-	if (data->useConversion_ && !data->rawStream_) {
+-		/*
+-		 * When using the converter allocate a fixed number of internal
+-		 * buffers.
+-		 */
+-		ret = video->allocateBuffers(kNumInternalBuffers,
+-					     &data->conversionBuffers_);
+-	} else {
+-		/*
+-		 * Otherwise, prepare for using buffers from either the raw stream, if
+-		 * requested, or the only stream configured.
+-		 */
+-		Stream *stream = (data->rawStream_ ? data->rawStream_ : &data->streams_[0]);
+-		ret = video->importBuffers(stream->configuration().bufferCount);
+-	}
+-	if (ret < 0) {
+-		releasePipeline(data);
+-		return ret;
+-	}
+-
+-	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
++	data->failed_ = false;
+ 
+-	/* Without power the lens would only not move, the images are still fine. */
+-	if (data->sensor_->focusLens())
+-		data->sensor_->focusLens()->setPower(true);
+-
+-	data->delayedCtrls_->reset();
+-	if (frameStartEmitter) {
+-		ret = frameStartEmitter->setFrameStartEnabled(true);
+-		if (ret) {
+-			stop(camera);
++	/* Another camera may have taken the scaler since configure(). */
++	if (data->scaled_ && scaler_.owner != data) {
++		ret = data->configurePath(false);
++		if (ret < 0) {
++			releasePipeline(data);
+ 			return ret;
+ 		}
+-		frameStartEmitter->frameStart.connect(data->delayedCtrls_.get(),
+-						      &DelayedControls::applyControls);
+-	}
+-
+-	ret = video->streamOn();
+-	if (ret < 0) {
+-		stop(camera);
+-		return ret;
+ 	}
+ 
+-	if (data->useConversion_) {
+-		if (data->converter_)
+-			ret = data->converter_->start();
+-		else if (data->swIsp_)
+-			ret = data->swIsp_->start();
+-		else
+-			ret = 0;
++	ret = data->startCapture();
++	if (ret < 0 && data->scaled_) {
++		LOG(SimplePipeline, Warning)
++			<< "Failed to start the scaler, continuing without it: "
++			<< strerror(-ret);
++		scaler_.failures++;
+ 
+-		if (ret < 0) {
+-			stop(camera);
+-			return ret;
+-		}
+-
+-		/* Queue all internal buffers for capture. */
+-		if (!data->rawStream_)
+-			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
+-				video->queueBuffer(buffer.get());
++		data->stopCapture();
++		ret = data->configurePath(false);
++		if (!ret)
++			ret = data->startCapture();
+ 	}
+ 
+-	return 0;
++	if (ret < 0)
++		stop(camera);
++
++	return ret;
+ }
+ 
+ void SimplePipelineHandler::stopDevice(Camera *camera)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+-	V4L2VideoDevice *video = data->video_;
+-	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
+-
+-	if (frameStartEmitter) {
+-		frameStartEmitter->setFrameStartEnabled(false);
+-		frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
+-							 &DelayedControls::applyControls);
+-	}
+ 
+-	if (data->useConversion_) {
+-		if (data->converter_)
+-			data->converter_->stop();
+-		else if (data->swIsp_)
+-			data->swIsp_->stop();
+-	}
+-
+-	video->streamOff();
+-	video->releaseBuffers();
+-
+-	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+-
+-	if (data->sensor_->focusLens())
+-		data->sensor_->focusLens()->setPower(false);
++	data->stopCapture();
+ 
+ 	data->frameInfo_.clear();
+ 	data->clearIncompleteRequests();
+-	data->conversionBuffers_.clear();
+ 
+ 	releasePipeline(data);
+ }
+@@ -1886,6 +2221,10 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ 	std::map<const Stream *, FrameBuffer *> buffers;
+ 	bool metadataRequired = false;
+ 
++	/* No image will come any more, see scalerTimeout(). */
++	if (data->failed_)
++		return -EIO;
++
+ 	for (auto &[stream, buffer] : request->buffers()) {
+ 		/*
+ 		 * If conversion is needed, push the buffer to the converter
+@@ -2009,6 +2348,29 @@ int SimplePipelineHandler::resetRoutingTable(V4L2Subdevice *subdev)
+ 	return 0;
+ }
+ 
++/* Open the subdev with the given name and the video node behind it. */
++void SimplePipelineHandler::openScaler(MediaDevice *media, const char *name)
++{
++	MediaEntity *entity = media->getEntityByName(name);
++	if (!entity)
++		return;
++
++	const MediaPad *source = entity->getPadByIndex(1);
++	if (!source || source->links().empty())
++		return;
++
++	auto subdev = std::make_unique<V4L2Subdevice>(entity);
++	auto video = std::make_unique<V4L2VideoDevice>(source->links()[0]->sink()->entity());
++	if (subdev->open() < 0 || video->open() < 0) {
++		LOG(SimplePipeline, Warning)
++			<< "Failed to open " << name << ", not using it";
++		return;
++	}
++
++	scaler_.subdev = std::move(subdev);
++	scaler_.video = std::move(video);
++}
++
+ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 					const SimplePipelineInfo &info,
+ 					DeviceEnumerator *enumerator)
+@@ -2036,6 +2398,7 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 	}
+ 
+ 	swIspEnabled_ = info.swIspEnabled;
++	bool scalerEnabled = true;
+ 	const GlobalConfiguration &configuration = cameraManager()->_d()->configuration();
+ 	for (const ValueNode &entry :
+ 	     configuration.configuration()["pipelines"]["simple"]["supported_devices"]
+@@ -2043,6 +2406,7 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 		auto name = entry["driver"].get<std::string>();
+ 		if (name == info.driver) {
+ 			swIspEnabled_ = entry["software_isp"].get<bool>().value_or(swIspEnabled_);
++			scalerEnabled = entry["hardware_scaler"].get<bool>().value_or(true);
+ 			LOG(SimplePipeline, Debug)
+ 				<< "Configuration file overrides software ISP for "
+ 				<< info.driver << " to " << swIspEnabled_;
+@@ -2144,6 +2508,9 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 		entities_[entity] = { std::move(video), std::move(subdev), {} };
+ 	}
+ 
++	if (info.scaler && swIspEnabled_ && scalerEnabled)
++		openScaler(media.get(), info.scaler);
++
+ 	/* Initialize each pipeline and register a corresponding camera. */
+ 	bool registered = false;
+ 
+-- 
+2.47.3
+
