@@ -186,7 +186,7 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
    PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android LLVM=1
    ```
 
-4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it) and, for Widevine, `hardware/interfaces`:
+4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too) and, for Widevine, `hardware/interfaces`:
 
    ```
    android/tablet/bauen-alles.sh
@@ -261,29 +261,36 @@ Both slots share `/data`. There are two ways:
 
 | Way | Data | Needs |
 |---|---|---|
-| [Install ZIP](#install-zip-for-the-recovery) | stays | LineageOS 24, build 20261220-3, running from slot A; writes to the RPMB |
+| [Install ZIP](#install-zip-for-the-recovery) | stays if an older LineageOS 24 of ours was installed | the recovery of LineageOS 24; writes to the RPMB |
 | [Scripts](#scripts) | **is deleted**, also that of the system on slot A | the rescue system |
 
 ### Install ZIP for the recovery
 
-The ZIP installs to slot B from the recovery of LineageOS 24. Slot A stays as it is, and both systems use the same data, with the same PIN. It needs a boot image with `tee-schreiben`: read [Key store in the TEE](#key-store-in-the-tee) first.
+One ZIP for everybody, by sideload in the recovery of LineageOS 24, whatever system was on the tablet before:
+
+- **An older LineageOS 24 of ours is installed:** the data stay, with the same PIN.
+- **Any other system:** the data have to be deleted first, with "Format data" in the recovery. The ZIP stops and says so if they are still there.
+
+It needs a boot image with `tee-schreiben`: read [Key store in the TEE](#key-store-in-the-tee) first.
 
 ```
 bau/android-start.sh RAMDISK IMAGES intern encoder schlaf-a schlaf-b schlaf-c schlaf-d funk-offen tee-schreiben
-LINEAGE=SOURCE_TREE SCHLUESSEL=KEY ALT="lineage-24.0-20261220-3" STAND="my build" \
+LINEAGE=SOURCE_TREE SCHLUESSEL=KEY STAND="my build" \
     android/installation/bauen.sh PACKAGE IMAGES/boot_b.img RELEASE mainline.zip
 ```
 
-`PACKAGE` holds `system.img`, `system_ext.img`, `product.img` and `vendor.img`, `RELEASE` the unpacked images of the build on slot A (`ota_extractor`). `KEY` is the path of the signing key without `.pk8` and `.x509.pem`; use the one of the release. With another key the recovery asks before it installs, and Android does not accept the data of its system apps.
+`PACKAGE` holds `system.img`, `system_ext.img`, `product.img` and `vendor.img`. `RELEASE` holds the unpacked images of the normal LineageOS 24 (`ota_extractor`): the bootloader, the firmware, `dtbo`, `logo`, `vendor_boot` and `vbmeta*` of the ZIP come from there. `KEY` is the path of the signing key without `.pk8` and `.x509.pem`. It has to be the key of the recovery, and the data of an older build need the same one.
+
+Without a recovery of LineageOS 24, flash `boot` and `vendor_boot` of the normal build with fastboot and start with volume up held. Then:
 
 ```
 adb reboot sideload
 adb sideload mainline.zip
 ```
 
-Before the first write the ZIP checks that the panel is one of the three known ones, that the firmware is that of the release, that the battery has 30 % and no update is waiting, and that slot B fits into `super`. It writes `system`, `system_ext`, `product` and `vendor` of slot B in `super`, `boot_b`, and the slot in `misc`. Where slot B has other versions of the bootloader, the firmware of the helper processors, `dtbo`, `vendor_boot` or `vbmeta*`, it copies those of slot A. The preloader is only compared. It compares every partition after writing and selects slot B last. If it stops, the old system starts again.
+Before the first write the ZIP checks the panel, the battery (30 %), whose data are on the tablet, and that no update is waiting. Then `update_engine_sideload` of the recovery writes everything to the slot that does not run, compares it and selects the slot last, the same way as for the normal build. If it stops, the old system starts again. The preloader is part of it, as in the normal build. On a new installation the ZIP then copies the firmware to the other slot as well, because the [updates](#updates) bring none.
 
-Back to the old system, with the data: `fastboot set_active a`, `fastboot reboot`. Tested in both directions on one tablet with a PIN, files, a photo and a key in the TEE.
+Back to an older LineageOS 24, with the data: `fastboot set_active` with the letter of the old slot, then `fastboot reboot`. This works until the first update.
 
 ### Updates
 
@@ -295,9 +302,9 @@ LINEAGE=SOURCE_TREE SCHLUESSEL=KEY android/ota/bauen.sh PACKAGE IMAGES/boot_b.im
 ```
 
 - `KEY` has to be the key of the running system, and the build has to be newer.
-- With an address the script also writes `update.zip.json`, the entry for the update list. The app reads the list from `lineage.updater.uri` in `android/geraet/system_ext.prop`: put your own address there, or pick the file in the app.
+- With an address the script also writes `update.zip.json`, the entry for the update list. The app reads the list from `lineage.updater.uri` in `android/geraet/system_ext.prop`: put your own address there, or pick the file in the app. It checks once a week in the background and notifies about new builds; the interval is in its settings. TEST5 does not notify about the first update, there the app has to be opened.
 
-**The first update after the install ZIP overwrites the original system on slot A, and with it the only recovery.** The app says so before it starts. From then on the previous build of this system is in the other slot.
+**The first update after the install ZIP overwrites the system in the other slot, and with it the only recovery.** The app says so before it starts. From then on the previous build of this system is in the other slot.
 
 If the new system does not start, the tablet goes back by itself: after three failed starts, or three times 10 minutes without a finished start, the first stage selects the previous slot. `/data` then has the state from before the update.
 
@@ -359,7 +366,7 @@ Android lists the partitions of this card as storage in the settings, also when 
 
 ## Start of a kernel from slot B
 
-Slot A keeps the original system until the first [update](#updates). Write only to slot B.
+This is for a tablet with the original system in slot A. The [install ZIP](#install-zip-for-the-recovery) and the [updates](#updates) use both slots; look with `fastboot getvar current-slot` first. Write only to slot B.
 
 ```
 adb reboot bootloader

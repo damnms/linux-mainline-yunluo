@@ -6,7 +6,7 @@ This repository is for three groups:
 
 - **Kernel developers:** `patches-yunluo/` holds MT6789 support, drivers, fixes and the devicetree as patches on top of v7.4. Start with [For kernel developers](#for-kernel-developers). Nothing has been sent to a mailing list yet. Take what you need.
 - **Owners of the tablet:** [BUILDING.md](BUILDING.md) describes how to build the kernel and Android, what to save first, and the way back. If you build it yourself, some files [have to come from your own tablet](#what-you-have-to-add-yourself).
-- **Testers:** the [releases](https://github.com/damnms/android_releases_yunluo/releases) have a test ZIP for tablets that run LineageOS 24, build 20261220-3, from slot A. It keeps the data and checks the tablet before it writes. Read the notes there first.
+- **Testers:** the [releases](https://github.com/damnms/android_releases_yunluo/releases) have a test ZIP to install by sideload, whatever system is on the tablet. It keeps the data of an older LineageOS 24 of ours; coming from another system they have to be deleted first. It checks the tablet before it writes. Read the notes there first.
 
 **Help is welcome**, most of all with the open drivers for WiFi and Bluetooth, which work here and still have to get into Linux. [HELP-WANTED.md](HELP-WANTED.md) lists what still has to get into Linux and every closed part of the tablet, with what is known about it.
 
@@ -17,8 +17,8 @@ This repository is for three groups:
 - The bootloader has to be unlocked. That deletes all data.
 - The tablet comes with 4 or 6 GB of memory and with one of three panels. The kernel supports all of them, but only 4 GB and the panel of the vendor `0x36` were tested on a tablet. If yours is another one, the screen may stay black: the way back works without a picture.
 - Make your own backup of the partitions named in [BUILDING.md](BUILDING.md#save-first) before the first write, and keep it on another computer. The calibration partitions exist only once, nobody can replace them.
-- Write only to slot B. Slot A keeps the original system, it is the way back. The first [update](BUILDING.md#updates) with the Updater app overwrites it.
-- Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) for LineageOS 24 keeps it, the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
+- The scripts write only to slot B, slot A keeps the original system. The install ZIP writes to the slot that does not run. The other one is the way back until the first [update](BUILDING.md#updates) with the Updater app overwrites it.
+- Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) keeps it, and only that of an older LineageOS 24 of ours; the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
 - **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system on slot A. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
 ## What you have to add yourself
@@ -107,10 +107,13 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | 512 MB to the internal storage, 128 MB to the microSD card | checksums right |
 | HEVC video, WiFi scan, Bluetooth off and on, Vulkan on and off | all right |
 | Kernel log of three starts | no crash, no CFI failure, no fault of the IOMMU, no error of the camera |
+| Install ZIP over LineageOS 24 `20261220-3`, from slot B to A | 2 min 40 s, data and PIN stayed, both cameras work |
+| Install ZIP on erased data, from slot A to B | the first start takes about 45 s, a new PIN works. With the data of another system still there, the ZIP stopped before it wrote |
+| "Erase all data" at a restart | the setup starts again, the old files are gone |
 
-The released build has one more SELinux rule, for the GPU service. With it the update, photo, video, microSD, Vulkan and the kernel log were tested again.
+The released build has one more SELinux rule, for the GPU service, and notifies about the first update that the Updater app finds. With it the installation, the update, photo, video and microSD were tested again.
 
-Two minutes of standby with the same drivers of display, radio and storage (`yunluo-7.4-v28`) drew 9.4 mA. Not repeated with this version: the long test below, the sound (the volume was at zero), a connection to a WiFi network and a start after "Erase all data".
+Two minutes of standby with the same drivers of display, radio and storage (`yunluo-7.4-v28`) drew 9.4 mA. Not repeated with this version: the long test below, the sound (the volume was at zero) and a connection to a WiFi network. The new notification of the Updater app has not been seen on the tablet yet.
 
 The long test ran on 25 December 2026 with the development version and `yunluo-7.4-v18`, with the open radio drivers, the key store in the TEE and tap to wake switched on. It took under three hours and had no crash. The tests of brightness and dimming ran with `yunluo-7.4-v19`:
 
@@ -123,7 +126,7 @@ The long test ran on 25 December 2026 with the development version and `yunluo-7
 | Camera recordings of both cameras | 30 pictures per second, none missing in the file, at most 52 °C |
 | 100 keys in the TEE, right and wrong PIN | as expected; of the RPMB only a block that is allowed has changed, read again with `yunluo-7.4-v19` |
 | Three failed starts | the fourth stops in the bootloader. The rescue system reads the storage, and the tablet goes back to Android with its data |
-| Change from LineageOS 24 and back, `yunluo-7.4-v20` | data, PIN and a key in the TEE stayed in both directions, also with the install ZIP on the way to mainline |
+| Change from LineageOS 24 and back, `yunluo-7.4-v20` | data, PIN and a key in the TEE stayed in both directions |
 | Update with the Updater app, `yunluo-7.4-v24` and `v25` | written in 80 s, Android up 33 s after the restart, in both directions between the slots; data and PIN stayed. An update stopped halfway left the running system alone |
 | Update that cannot start | back on the previous system by itself after 2 minutes, with data and PIN |
 | Update that hangs during the start | back after three times 10 minutes, with data and PIN |
