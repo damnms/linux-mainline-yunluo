@@ -174,25 +174,41 @@ The missing `break` in other places of the radio driver is intended: the cases a
 
 ## Closed parts
 
+**The Linux kernel and all its drivers are open here, also those for WiFi and Bluetooth.** What is closed is firmware: programs that run in a chip of their own or before Linux starts, and a few programs for the key store and for protected video. This is a list of what could be replaced by open software, not of what does not work.
+
+**1. Used by this system.** These files come from the original system, Linux or Android loads them:
+
 | Part | Runs on | Signed | Effort | Benefit |
 |---|---|---|---|---|
 | [WiFi firmware](#firmware-of-the-radio) | radio | no check in the driver, 14 of 690 KB encrypted with AES | very large | high |
 | [Bluetooth firmware](#firmware-of-the-radio) | radio | no check in the driver | very large | high |
 | [Firmware of the radio's processor](#firmware-of-the-radio) | radio | no check in the driver | very large | high |
 | [Touch firmware NT36523](#touch-firmware-nt36523) | touch controller | no signature known, checksums | large | medium |
-| [SSPM](#sspm) | SoC | yes | large | medium |
-| [MCUPM](#mcupm) | SoC | yes | large | medium |
-| [SPM](#spm) | SoC | yes | large | high |
-| [DPM](#dpm) | SoC | yes | very large | small |
-| [SCP, sensor hub](#scp-sensor-hub) | SoC | yes | medium | medium |
-| [Camera processor CCU and image processing](#camera-processor-ccu-and-image-processing) | SoC and CPU | no check in the driver | very large | medium |
+| [Secure world with KeyMint and Gatekeeper](#secure-world-with-keymint-and-gatekeeper) | CPU | the image yes, its programs unknown | very large | medium |
+| Widevine | CPU | – | – | closed, out of scope |
+
+The key store in the TEE is optional and off by default, the install ZIP in the releases uses it. Its image belongs to group 2, its programs to this one.
+
+**2. Part of every Redmi Pad.** These are loaded before Linux starts, whatever system is installed. This project does not change them, the install ZIP only writes the original files:
+
+| Part | Runs on | Signed | Effort | Benefit |
+|---|---|---|---|---|
 | [Preloader](#preloader) | CPU | yes | very large | high |
 | [Bootloader LK](#bootloader-lk) | CPU | yes | medium for a second stage | high |
 | [Trusted firmware, BL31](#trusted-firmware-bl31) | CPU | yes | very large | high |
 | [GenieZone, hypervisor](#geniezone-hypervisor) | CPU | yes, probably encrypted | very large | small |
-| [Secure world with KeyMint and Gatekeeper](#secure-world-with-keymint-and-gatekeeper) | CPU | the image yes, its programs unknown | very large | medium |
+| [SSPM](#sspm) | SoC | yes | large | medium |
+| [MCUPM](#mcupm) | SoC | yes | large | medium |
 | [`pi_img`, "picachu"](#pi_img) | settings for the MCUPM | yes | large | small |
-| Widevine | CPU | – | – | closed, out of scope |
+| [SPM](#spm) | SoC | yes | large | high |
+| [DPM](#dpm) | SoC | yes | very large | small |
+| [SCP, sensor hub](#scp-sensor-hub) | SoC | yes | medium | medium |
+
+**3. Not used by this system.** Open software does the work instead:
+
+| Part | Runs on | Signed | Effort | Benefit |
+|---|---|---|---|---|
+| [Camera processor CCU and image processing](#camera-processor-ccu-and-image-processing) | SoC and CPU | no check in the driver | very large | medium |
 
 "No check in the driver" means that the vendor driver loads the file without checking a signature; whether the chip checks one itself is unknown. "Signed: yes" means that the image carries two certificates; for nearly all of them the boot log also reports a successful check. The preloader has a format of its own, see there. The tablet the log comes from is unlocked and still checks. What happens after a failed check is unknown, and trying it risks the tablet.
 
