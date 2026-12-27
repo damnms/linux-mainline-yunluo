@@ -78,7 +78,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
 | Accelerometer, Bosch, ID `0x10` | `spi2@11012000` | works | registers like the BMA422, the exact model is unknown |
-| Step counter | same | missing | the chip counts only after it got a configuration file of Bosch. No file with a license is known for this ID, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
+| Step counter | same | missing | Xiaomi's system seems to count on the SCP. Whether the sensor can count by itself is unknown; it would need a configuration file of Bosch, and none with a license is known for this ID, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Light sensor BU27030 | I2C 1, 0x38 | works | the factor for the cover glass is an estimate |
 | Proximity sensor SX9325 at the antennas | I2C 1, 0x28 | partly | all three electrodes measure, the effect of a hand was not tested. It is not at the screen, so it is hidden from Android on purpose, and nothing lowers the transmit power with it, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 

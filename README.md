@@ -54,7 +54,7 @@ The hardware can do this, the software here cannot:
 | What | Today |
 |---|---|
 | Camera ISP | its first stage works and can scale pictures; the CPU computes the colours of all pictures and reduces their noise. Videos in very low light stay dark, see [HELP-WANTED.md](HELP-WANTED.md#camera-processor-ccu-and-image-processing) |
-| Step counter | the accelerometer works; its step counter needs a file of Bosch, and none with a license is known, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
+| Step counter | the accelerometer works, but nothing counts the steps: neither a program nor the sensor, which would need a file of Bosch, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Less transmit power near a body | the sensor at the antennas measures, but nothing uses it yet, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
 More, with the details: [known problems](BUILDING.md#known-problems).

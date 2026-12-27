@@ -35,7 +35,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | small, saves CPU time only while a photo is stored |
 | Analog headphones at USB-C, `mainline/0187` to `0195` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
 | Proximity sensor at the antennas, `mainline/0196` and `0197` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
-| Step counter | missing, only a file of Bosch is in the way | a file with a license, then a small addition to `bma4xx`, see [below](#step-counter) | small with the file | medium |
+| Step counter | missing | a program that counts from the acceleration, or a file of Bosch with a license if the sensor can count at all, see [below](#step-counter) | small to medium | small |
 | Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | medium |
 
 `local/0002`, `0004`, `0006` to `0009`, `0011` and `0018` are test aids or belong to this one tablet and stay out. `local/0016` and `0017` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0021` then move into the devicetree of the board.
@@ -137,17 +137,17 @@ If USB does not come back: unplug everything and hold the power key until the ta
 
 ### Step counter
 
-The accelerometer can count steps by itself, also while the CPU sleeps. It does so only after Linux has loaded a configuration file of Bosch into it. **No such file with a license is known for this chip.** That is the only reason why it is missing.
+Nothing counts steps here yet. There are two ways: a program that computes them from the acceleration, or the sensor itself. Related Bosch sensors count steps by themselves, also while the CPU sleeps, but only after a configuration file of Bosch was loaded. **No such file with a license is known for this chip**, and whether it can count steps at all is unknown.
 
 | | |
 |---|---|
 | Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0159` |
 | Bosch's own code | on 25 December 2026 [Bosch's GitHub](https://github.com/boschsensortec) has, of the BMA4 series, only the BMA400 and the [BMA456](https://github.com/boschsensortec/BMA456_SensorAPI). The files of the BMA456 are under BSD-3-Clause and two of its variants count steps, but its ID is `0x16`. Whether such a file runs on this chip is unknown and was not tried |
 | linux-firmware | has nothing for the BMA4 series. It does have the file for another Bosch sensor, the BMI260, under BSD-3-Clause, taken from ChromiumOS. So the way is open once a license is clear |
-| Xiaomi's system | the SCP runs the sensor, with closed firmware. **Do not take the file from there**, it has no license |
-| In Linux | `bma4xx` has to load the file and offer a channel for the steps. Android's sensor service here already turns such a channel into a step counter |
+| Xiaomi's system | by the text messages in its firmware, a program on the SCP counts the steps (`step_recognition_algo`), from the acceleration and the motion detection of the sensor. The driver for the sensor (`bma4xy`) loads a configuration file, too, but its messages name only motion detection, no steps. The code was not disassembled. **Do not take the file from there**, it has no license |
+| Without the file | a program on the CPU can count from the acceleration. With the display off the tablet has to wake up for it again and again. An open program for the [SCP](#scp-sensor-hub) would avoid that |
+| With the file | `bma4xx` has to load it and offer a channel for the steps. Android's sensor service here already turns such a channel into a step counter |
 | First step | ask Bosch which model has the ID `0x10` and for its configuration file under the license of the BMA456, best for linux-firmware |
-| Other ways | an open program for the [SCP](#scp-sensor-hub). Counting on the CPU works without the file, but keeps the tablet awake |
 
 ### What the compiler reports
 
@@ -394,7 +394,7 @@ A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in 
 | WiFi drivers | review of the MT6789 variant of `mt7615`, removal after a long sleep |
 | Serial ports or MediaTek's WMT | [the cut off answer](#the-cut-off-answer-of-the-radios-processor) |
 | The same tablet | hotspot, Wi-Fi Direct and Bluetooth headphones; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
-| Bosch sensors | [the file for the step counter](#step-counter) |
+| Bosch sensors | [the model and its configuration file](#step-counter) |
 | Kernel process | one of the series marked "ready for a human review" in the [patch list](patches-yunluo/README.md) |
 | Bootloaders | U-Boot as a second stage |
 | Microcontrollers | SCP |

@@ -760,7 +760,7 @@ Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 ### 0158–0159 accelerometer
 
-Status: **gaps, see text**. Tested with a variant only, which has no public data sheet. FIFO and events are missing. The step counter of the chip is missing: it needs a configuration file of Bosch, and none with a license is known for the ID `0x10`.
+Status: **gaps, see text**. Tested with a variant only, which has no public data sheet. FIFO and events are missing. Step counting is missing: whether the chip can do it is unknown, and it would need a configuration file of Bosch. None with a license is known for the ID `0x10`.
 
 Lists: `devicetree@vger.kernel.org`, `linux-iio@vger.kernel.org`
 
