@@ -40,7 +40,8 @@ fi
 # WLAN ohne HAL: nach dem Hotspot wieder an, Hotspot auch auf 5 GHz und neben dem WLAN. Aendert nur Wege ohne HAL, das normale ROM bleibt gleich.
 # hostapd: Hotspot auch auf 40, 48, 153 und 161 mit voller Breite, gilt fuer den ganzen Baum. Es fehlt nur, was nach dem letzten kommt, der rueckwaerts passt
 # mesa: meldet GPU-Haenger, sonst sperrt der eingebaute Browser WebGL
-for x in wifi:packages/modules/Wifi hostapd:external/wpa_supplicant_8 mesa:external/mesa; do
+# updater: meldet auch das erste Update, das die Suche im Hintergrund findet. Gilt fuer den ganzen Baum
+for x in wifi:packages/modules/Wifi hostapd:external/wpa_supplicant_8 mesa:external/mesa updater:packages/apps/Updater; do
 	m=$baum/${x#*:}; fehlt=
 	for p in "$hier/quellen/${x%%:*}"/*.patch; do if git -C "$m" apply -R --check "$p" 2>/dev/null; then fehlt=; else fehlt="$fehlt ${p##*/}"; fi; done
 	for p in $fehlt; do git -C "$m" apply "$hier/quellen/${x%%:*}/$p" || exit 1; done

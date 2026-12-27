@@ -17,6 +17,7 @@ The license of a file is the one in its head. `REUSE.toml` names it for files th
 | `android/quellen/v4l2_codec2` | BSD-3-Clause | for <https://github.com/LineageOS/android_external_v4l2_codec2>, commit `6685af1c6546` |
 | `android/quellen/hardware_interfaces` | Apache-2.0 | for AOSP `hardware/interfaces` |
 | `android/quellen/wifi` | Apache-2.0 | for <https://github.com/LineageOS/android_packages_modules_Wifi>, commit `a037b186db71` |
+| `android/quellen/updater` | Apache-2.0 | for <https://github.com/LineageOS/android_packages_apps_Updater>, commit `e04a26328ec5` |
 | `android/quellen/hostapd` | BSD-3-Clause | for <https://github.com/LineageOS/android_external_wpa_supplicant_8>, commit `4d70ee05` |
 | `android/quellen/mesa` | MIT | for <https://github.com/LineageOS/android_external_mesa>, commit `2c12989`; the patch is by lexia lim, from <https://github.com/t70-pro-multi-os/mesa>, branch `t70pro` |
 | `android/vulkan/mesa` | MIT | for <https://github.com/t70-pro-multi-os/mesa>, branch `t70pro`, commit `3c20ec70986` |

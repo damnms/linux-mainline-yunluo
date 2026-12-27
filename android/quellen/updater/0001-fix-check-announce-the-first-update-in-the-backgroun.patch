@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:40:00 +0100
+Subject: [PATCH] fix(check): announce the first update found in the
+ background
+
+The notification about new updates needs an entry in the local list. A
+build that never saw an update has none, because its own entry is
+filtered out: the periodic check stores the first update silently, and
+the user learns about it only by opening the app.
+
+Announce every new update that the periodic check finds. A check from
+the open app stays as it is, the user sees the result there.
+---
+ app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt | 8 ++++++--
+ .../java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt | 2 +-
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index c9e2350..bc8f449 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -33,11 +33,13 @@ class UpdatesRepository(
+      * notification if new updates are found. Callers observe [observeLocalUpdates] for results —
+      * Room only emits when the stored data actually changes.
+      *
++     * @param inBackground true if the user does not see the result. The first update a build finds
++     *   is then announced, too, although the list was empty before.
+      * @return the timestamp of the fetch, or null if skipped due to no network.
+      * @throws IOException on network or HTTP errors.
+      * @throws SerializationException if the response cannot be parsed.
+      */
+-    suspend fun fetchUpdates(): Long? {
++    suspend fun fetchUpdates(inBackground: Boolean = false): Long? {
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+ 
+         val localUpdates = withContext(Dispatchers.IO) {
+@@ -61,7 +63,9 @@ class UpdatesRepository(
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+ 
+-        if (localUpdates.isNotEmpty() && networkUpdates.any { it.downloadId !in localUpdates }) {
++        if ((inBackground || localUpdates.isNotEmpty()) &&
++            networkUpdates.any { it.downloadId !in localUpdates }
++        ) {
+             notificationHelper.showNewUpdatesNotification()
+         }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+index 49dce2a..1bcde19 100644
+--- a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
++++ b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+@@ -33,7 +33,7 @@ class UpdatesCheckWorker(
+     override suspend fun doWork(): Result {
+         return try {
+             val application = applicationContext as UpdaterApplication
+-            val fetchedAt = application.updatesRepository.fetchUpdates()
++            val fetchedAt = application.updatesRepository.fetchUpdates(inBackground = true)
+             if (fetchedAt != null) {
+                 application.appStateRepository.setLastCheckedTimestamp(fetchedAt)
+             }
+-- 
+2.47.3
