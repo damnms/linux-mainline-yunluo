@@ -2,7 +2,7 @@
 
 This tablet should run with Linux for as long as the hardware lives. Two things stand in the way: drivers that are open but not in Linux, and programs that exist only as binaries. This page lists both, for people who want to take one of them on.
 
-State: 26 December 2026, one tablet with 4 GB of memory. "Unknown" means that nobody here has checked it. Effort and benefit are estimates.
+State: 27 December 2026, one tablet with 4 GB of memory. "Unknown" means that nobody here has checked it. Effort and benefit are estimates.
 
 ## Rules for contributions
 
@@ -22,7 +22,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | WiFi | `mt76/mt7615` works and is the default, `mainline/0174` to `0182` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
 | Bluetooth | `btmtkuart` finds devices, `mainline/0172` and `0173` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
 | Power and start of the radio | `mtk-connsys`, `mainline/0166` to `0171` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 200 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 230 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | high |
 | Memory and panel of the tablet, `local/0003` | taken over from the bootloader's devicetree. 6 GB and the two panels `0x44` ran only in QEMU | **a tester** with such a tablet; goes away together with `local/0001` | small | high for these tablets |
 | Panel power, `local/0014` and `0015` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | small |
@@ -30,14 +30,13 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Secure world, `local/0005`, `0019`, `0020`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | medium |
 | GPU hangs in Mesa, `android/quellen/mesa` | a patch of lexia lim reports them, WebView blocks WebGL without it; not in Mesa itself | review and a merge request, by its author | small | medium, for every tablet with a Mali before v10 |
 | GPU page fault in `panfrost` | once in four tries, after an app was killed while it drew a heavy WebGL picture: `Unhandled Page fault`, `JOB_BUS_FAULT`, a timeout. Everything else went on | find the cause, it is unknown; first repeat it with the kernel log | medium | medium |
-| Memory and core voltage scaling (DVFSRC), bandwidth control | missing | MT6789 data for `mtk-dvfsrc` and an interconnect driver; the vendor kernel has both | medium | medium, not measured |
-| Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | small, needed for the scaler |
-| Scaler (MDP), JPEG encoder | missing | variants of the mainline drivers, not checked how close they are | medium | small |
-| Encryption in the UFS controller | the CPU encrypts | the crypto support of the UFS core; the way the keys get in is unknown | medium | small |
-| Analog headphones at USB-C, `mainline/0189` to `0198` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
-| Proximity sensor at the antennas, `mainline/0199` and `0200` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
+| Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | none alone, only the scaler needs it |
+| Scaler (MDP) | missing. The CPU turns the tiled pictures of the video decoder into lines, 4 % of a big core or 7 to 10 % of a small one at 1080p60 | `mtk-mdp3` needs the GCE and gets its settings for each picture from a firmware in the SCP that exists for Chromebooks only; for this tablet the driver has to compute them itself | large | small |
+| JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | small, saves CPU time only while a photo is stored |
+| Analog headphones at USB-C, `mainline/0187` to `0195` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
+| Proximity sensor at the antennas, `mainline/0196` and `0197` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
 | Step counter | missing, only a file of Bosch is in the way | a file with a license, then a small addition to `bma4xx`, see [below](#step-counter) | small with the file | medium |
-| Fast charging with 9 V | works with one charger with Quick Charge 2.0: `local/0012`, `0013` | tests with more chargers, then `bq25890`; Pump Express | medium | medium |
+| Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | medium |
 
 `local/0002`, `0004`, `0006` to `0009`, `0011` and `0018` are test aids or belong to this one tablet and stay out. `local/0016` and `0017` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0021` then move into the devicetree of the board.
 
@@ -126,7 +125,7 @@ If USB does not come back: unplug everything and hold the power key until the ta
 
 | | |
 |---|---|
-| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0199` and `0200` |
+| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0196` and `0197` |
 | Purpose | sensors of this kind (SAR) tell the radio to send with less power near a body. That Xiaomi's system does this here was not observed; its firmware for the SCP reads the chip |
 | Works | the three electrodes measure, each with values of its own in the registers. The settings of the electrodes are those of the vendor firmware |
 | How to read it | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. A single read gives 0, because the driver lets the chip sleep between two reads and the average starts anew. Write 1 to `events/in_proximity0_thresh_either_en` and the same for `1` and `2`, as root in the folder of the device under `/sys/bus/iio/devices/`: the chip then stays awake and the values move, between -5 and 27 on a tablet that nobody touched. Channel 3 has no electrode |
@@ -156,7 +155,7 @@ Read from the logs of full builds and from an extra build with `W=1` (Clang, har
 
 | Part | Result |
 |---|---|
-| Our kernel patches | no compiler warning with `W=1` in the 109 C files the series touches. `kernel-doc` reports badly formatted comments in `net/netfilter/xt_quota2.c`, which comes from the Android common kernel |
+| Our kernel patches | no compiler warning with `W=1` in the 119 C files the series touches. `kernel-doc` reports badly formatted comments in `net/netfilter/xt_quota2.c`, which comes from the Android common kernel |
 | TEE driver `treiber/isee` | no warning with `W=1` |
 | MediaTek's radio driver, built with `treiber/holen.sh` and `treiber/bauen.sh`, not the default | about 1200 with `W=1` and without the switches in its makefile that hide some. Nearly all are missing prototypes, unused variables and its own version of `offsetof` |
 | Android | hundreds, in unchanged code of AOSP and LineageOS: links in comments, deprecated functions, names in interfaces |
@@ -220,10 +219,10 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | File | `novatek_nt36523_L83_fw01.bin` for the panel `0x36`, `novatek_nt36523_L83_fw02.bin` for the panels `0x44`, 192 KB, in `/vendor/firmware`. It is loaded into the RAM of the controller after every reset of the panel |
 | Processor | unknown |
 | Signed | unknown. The driver writes checksums for two parts, code and data; no signature is known |
-| Known | download, checksums, event buffer and the commands for sleep: `mainline/0129`; the double tap: `mainline/0131`. The vendor driver is GPL |
+| Known | download, checksums, event buffer and the commands for sleep: `mainline/0130`; the double tap: `mainline/0132`. The vendor driver is GPL |
 | Gestures | the GPL driver knows 14 numbers: 12 to 14 and 16 to 20 for the letters C, W, V, Z, M, O, e and S, 15 for the double tap, 21 to 24 for swipes up, down, left and right, 25 for a tap with the pen |
 | Open | which of these gestures the firmware of this tablet reports; raw data of the sensor (32 × 48); all other commands |
-| First step | log the gesture number in the driver of `mainline/0131` and try the gestures. This needs no change of the firmware |
+| First step | log the gesture number in the driver of `mainline/0132` and try the gestures. This needs no change of the firmware |
 | Estimate | gestures small, open firmware large; benefit medium, because each file only works with its panels and Xiaomi has to provide it |
 
 ### SSPM
@@ -313,9 +312,9 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Files | `lib3a.ccu` in `/vendor/firmware`, 2.6 MB, and many libraries in `/vendor/lib64` (`libcamalgo.*`, `libmtkisp_metadata.so`, tuning per sensor) |
 | Processor | the file is an ELF for ARCv2; the libraries are arm64 |
 | Signed | the vendor driver copies the parts of the ELF file into the memory of the CCU by itself, without a check and without a call into the secure firmware |
-| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0157` |
-| Open | the meaning of the ISP registers |
-| First step | the first ISP stage, which writes raw pictures and statistics: describe its registers from the vendor kernel driver |
+| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0157`, and the scaler of the first ISP stage, `mainline/0228` |
+| Open | the statistics of the first stage, and the second stage (DIP) with colours and noise reduction |
+| First step | the statistics for exposure and white balance (AAO) of the first stage: its control registers and the format in memory |
 | Estimate | very large; benefit medium. libcamera's software ISP takes the pictures today |
 
 ### Preloader

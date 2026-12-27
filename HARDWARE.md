@@ -19,27 +19,27 @@ State: 26 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | CPU idle states | `/cpus/idle-states` | partly | core, cluster and MCUSYS off work. The deeper states while the system is awake saved nothing and are off |
 | Interrupt controller, timers | `systimer@10017000` | works | |
 | PMU of the CPU | `pmu`, `dsu-pmu-0` | partly | works with `simpleperf`; `arm_dsu_pmu` has to be loaded by hand |
-| Clocks | several | partly | the clocks of ISP, IPE and CAM_RAW are not in the devicetree |
-| Power domains | `power-controller@10006000` | partly | the driver knows all of them, ISP, IPE and CAM_RAW are not in the devicetree |
+| Clocks | several | partly | the clocks of ISP, IPE and CAM_RAWB are not in the devicetree |
+| Power domains | `power-controller@10006000` | partly | the driver knows all of them, ISP, IPE and CAM_RAWB are not in the devicetree |
 | Pin control, external interrupts | `pinctrl` | works | |
 | Watchdog, restart mode | `watchdog@10007000` | works | |
 | PMIC wrapper, MT6366 | `pwrap@10026000` | works | regulators, keys, ADC, sound |
 | eFuse | `efuse@11c10000` | works | |
-| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0045` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0087` they return no value after the first deep sleep; Android also starts without them |
+| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0047` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0089` they return no value after the first deep sleep; Android also starts without them |
 | Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
-| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0039`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
-| Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | missing | |
-| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 962 MHz, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan is built in, off and not tested |
-| GPU at 976 and 1003 MHz | `gpufreq` | missing | needs `vsram` to follow |
+| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0041`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
+| Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | works | below 3250 mV the CPU slows down to 900 MHz; below 3100 mV or above 7 A the GPU slows down to 467 MHz as well. Tested with raised thresholds |
+| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 1003 MHz with the voltages of the vendor kernel, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan (PanVK) is off by default, the switch is in the display settings and needs a restart. With it on, the settings and the clock draw through Vulkan, WebGL and WebGPU run. 1650 of the 1654 Vulkan tests that apply passed; it is not certified |
 | Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
-| Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | missing | stays as the bootloader set it |
-| Bandwidth control | `interconnect`, `/mmdvfs` | missing | |
+| Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | works | follows the requests of display, GPU, decoder, encoder, camera and microSD. Current of the whole tablet before and after: awake with the display off 66.7 and 48.7 mA, home screen 178.7 and 158.0 mA, video 1080p60 383 and 371 mA, 1440p60 364 and 359 mA |
+| Bandwidth control | `interconnect`, `/mmdvfs` | works | part of the scaling above, the display had no underrun |
 | Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key and a double tap wake the tablet up, cover and charger not tested |
-| Clock gating by hardware (DCM), spread spectrum | `/dcm@10001000`, `/fhctl@1000ce00` | missing | |
+| Clock gating by hardware (DCM) | `/dcm@10001000` | works | the bootloader sets all switches, Linux leaves them alone |
+| Spread spectrum | `/fhctl@1000ce00` | missing | |
 | DMA (CQDMA, UART) | `cq_dma@10212000` | missing | |
 | Serial ports | `serial@11002000` | not needed | not reachable on the tablet |
-| IOMMU, SMI | `iommu@14016000` | works | display, decoder, encoder, camera. Seldom one read fault of the display when it turns on |
-| Command queue (GCE) | `gce@10228000` | missing | |
+| IOMMU, SMI | `iommu@14016000` | works | display, decoder, encoder, camera. Earlier kernels sometimes reported one read fault when the display turned on; none in the last 120 times |
+| Command queue (GCE) | `gce@10228000` | missing | not needed: the display works without it |
 | Sensor hub (SCP) | `scp@10500000` | not needed | the sensors are connected to the CPU directly |
 | Video processor (VCP) | `vcp@1ec00000` | not needed | decoder and encoder do not need it |
 | Real-time clock | in the MT6366 | works | Xiaomi counts the years from 1968 |
@@ -51,7 +51,7 @@ State: 26 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Charger Silergy SY6970 | `i2c@11017000/bq2589x@6A` | works | driver `bq25890`; 1.5 A at a PC port that offers it, 0.5 A at others, 2 A from a 5 V charger |
-| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | partly | Quick Charge 2.0 works: 1.5 A at 9 V, up to 2.3 A into the battery, tested with one charger. Pump Express is missing |
+| Fast charging with 9 V | `/pe`, `/pe2`, `/pdc` | partly | Quick Charge 2.0 with the currents of Xiaomi's kernel: 2.05 A at 9 V, up to 3.6 A into the battery. On the tablet tested with 1.5 A at 9 V, which gave 2.3 A into the battery, and with one charger; the full current with a simulated charger only. Pump Express is not used, and Xiaomi's kernel does not use it either: its driver for this charger chip lacks the functions for it |
 | Coulomb counter | `mtk_gauge` in the MT6366 | works | level, current and learned capacity; the scale was not checked against the charger |
 | Protection by temperature | `/lk_charger` | works | with simulated temperatures; the real ones reached 32 °C while charging |
 | Battery ID | `bat_id_adc` | missing | one fixed table |
@@ -66,7 +66,7 @@ State: 26 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Display path OVL0 to DITHER | `disp_ovl0@14005000` … | works | |
 | Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | missing | the blocks pass the picture through |
 | OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | not needed | the GPU does this work |
-| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0037`: 2048 steps, the slider reaches the last one |
+| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0039`: 2048 steps, the slider reaches the last one |
 
 ## Input and sensors
 
@@ -88,13 +88,14 @@ State: 26 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 |---|---|---|---|
 | Video decoder | `vdec@16000000` | works | H.264, HEVC, VP9 up to 2560 × 1440, HEVC and VP9 also with 10 bit; 63 clips bit-exact against software. AV1 in software |
 | Video encoder | `venc@17000000` | works | H.264 up to 1080p at 30 fps. At low bit rates worse than the software encoder, about 6 dB in a 640 × 360 call |
-| JPEG encoder, scaler (MDP) | `jpgenc@17030000`, `mdp@1f000000` | missing | |
-| Rear camera GC08A3 | `i2c@11eb2000/camera_main@20` | works | 8 MP photos, 1080p video at 30 fps |
+| JPEG encoder, scaler (MDP) | `jpgenc@17030000`, `mdp@1f000000` | missing | nothing in this Android would use them, see [HELP-WANTED.md](HELP-WANTED.md) |
+| Rear camera GC08A3 | `i2c@11eb2000/camera_main@20` | works | 8 MP photos, 1080p video at 30 fps with the full field of view, from 1632x1224 binned in the sensor. In low light 8 raw images are merged to one photo, and videos are smoothed over time |
 | Front camera HI846 | `i2c@11eb1000/camera_sub@40` | works | same, four sizes up to 3264 × 2448 |
 | Autofocus motor | `i2c@11eb2000/camera_main_af@18` | works | |
 | Camera EEPROMs | `camera_eeprom0@51` | partly | values of one tablet are fixed in the tuning files |
-| Camera receiver SENINF, CAMSV | `seninf1@1a004000`, `camsv2_legacy@1a092000` | works | under load an earlier driver once warned about a buffer at the stop; the fix is only tested in QEMU |
-| Camera ISP | `cam1_legacy@1a030000`, `dip_a0@15021000` … | missing | no open driver; libcamera's software ISP is used |
+| Camera receiver SENINF, CAMSV | `seninf1@1a004000`, `camsv2_legacy@1a092000` | works | under load an earlier driver once warned about a buffer at the stop; the fix is only tested in QEMU. With a busy GPU and 3264x2448: 9964 pictures in 10 minutes without an overrun of the FIFO |
+| Camera ISP, first stage (CAM A) | `cam1_legacy@1a030000` | partly | crops and scales the picture of one camera. Preview and video of the camera app do not need it, as both sensors deliver small pictures; it serves sizes in between, such as 1280x960. Colours and noise reduction stay on the CPU. If it stops, the CPU takes over after 2.3 s |
+| Camera ISP, the rest | `dip_a0@15021000` … | missing | no open driver; libcamera's software ISP is used |
 
 ## Sound
 
@@ -129,8 +130,8 @@ The column "State" holds for both sets unless the notes say something else.
 | USB host, 5 V output | same | untested | tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role not |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | |
-| Encryption in the UFS controller | same | missing | the CPU encrypts, 203 MB/s when writing, 413 MB/s when reading |
-| microSD | `mmc@11240000` | works | up to SDR104, 84 MiB/s |
+| Encryption in the UFS controller | same | works | 280 MB/s when writing, 940 MB/s when reading. The CPU gives 280 and 271 MB/s and takes over when the engine is missing at the start; the format is the same |
+| microSD | `mmc@11240000` | works | up to SDR104, 84 MiB/s; a file through the file system is written at 48 MB/s and read at 76 MB/s. Asks for 650 mV core voltage while the card is accessed, like the vendor kernel. Android shows a card once the tablet is unlocked |
 
 ## Security
 

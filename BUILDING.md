@@ -75,7 +75,7 @@ The files were tested with these versions (start of the sha256):
 | `soc2_2_ram_mcu_1d_1_hdr.bin` | `97c34ee277bb8bf4` |
 | `soc2_2_ram_bt_1d_1_hdr.bin` | `3234ab34b2b31f41` |
 
-**Without the closed files** set `YUNLUO_WIDEVINE`, `YUNLUO_TEE` and `YUNLUO_VULKAN` in `android/geraet/schalter.mk` to `false`. The PanVK library is built outside of this repository, from a Mesa branch that is not included here.
+**Without the closed files** set `YUNLUO_WIDEVINE`, `YUNLUO_TEE` and `YUNLUO_VULKAN` in `android/geraet/schalter.mk` to `false`. The PanVK library is built outside of this repository, from the branch `t70pro` of <https://github.com/t70-pro-multi-os/mesa> at commit `3c20ec70986` with the patches in `android/vulkan/mesa`.
 
 Display, GPU, storage, USB, sound, cameras, sensors and the video codecs need no firmware.
 
@@ -203,7 +203,7 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
 | `android-6-intern-mediatek` | MediaTek's radio drivers instead of the open ones |
 | `android-6-intern-permissiv` | SELinux only reports; if a rule keeps Android from starting |
 
-`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0087`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
+`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0089`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
 
 ### Open drivers for WiFi and Bluetooth
 
@@ -238,6 +238,18 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 - Never write the key of the RPMB. The gate refuses that in every mode.
 - Use only the programs of the TEE from your own tablet, never newer ones.
 - Every change between images with and without `tee` needs `android/intern-schreiben.sh leeren`. This deletes all data of Android and its key in `metadata`.
+
+### Vulkan
+
+By default everything draws with OpenGL ES. **Settings → Display → Vulkan** turns on PanVK after a restart; some apps of the system, such as the settings, then use it, too. If Android does not start with it, a boot image with the switch `ohne-vulkan` keeps it off.
+
+### Core voltage and memory clock
+
+The kernel sets both by the load. A configuration of your own needs `CONFIG_MTK_DVFSRC`, `CONFIG_REGULATOR_MTK_DVFSRC` and `CONFIG_INTERCONNECT_MTK_DVFSRC_EMI` built in (`=y`), as in `bau/yunluo.config`: without them display and GPU do not start. After a factory reset the bootloader leaves out the firmware for it, both then stay at the maximum until the next restart. This case was tested in QEMU only.
+
+### Encryption
+
+The UFS controller encrypts `/data`: `CONFIG_SCSI_UFS_CRYPTO=y` in the kernel, `inlinecrypt` in `fstab.yunluo`. The format is the one the CPU writes, so data of an earlier build stays readable, and a kernel without the engine reads the new data. If the engine is missing at the start, the CPU takes over. `kernel.ufs_mediatek.nocrypto = 1` in the bootconfig forces that.
 
 ### Daily version
 
@@ -343,6 +355,8 @@ The first installation on the maintainer's tablet copied `/data` from a microSD 
 
 `android/karte.sfdisk` is the partition table for `sfdisk`. With the rescue system running and `karte 2`, `android/karte-schreiben.sh` writes the system to the card. The matching boot image comes from `bau/android-start.sh RAMDISK TARGET` without `intern`; this kernel has no driver for the internal storage. This way was tested with an older build.
 
+Android lists the partitions of this card as storage in the settings, also when it runs from the card. Do not format it there.
+
 ## Start of a kernel from slot B
 
 Slot A keeps the original system until the first [update](#updates). Write only to slot B.
@@ -413,9 +427,10 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
 - This system has no recovery. The one of slot A stays until the first [update](#updates). "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
-- When the display turns on, the IOMMU seldom reports one read fault. The picture is right.
+- When the display turned on, the IOMMU sometimes reported one read fault with earlier kernels, the picture was right. It did not appear in the last 120 times.
+- If the crypto engine of the UFS controller fails while the system runs, the kernel refuses writes to `/data` until the next restart, instead of writing plain text. This was tested in QEMU only and never seen on the tablet.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.
-- In very low light the cameras are dark, the front one more than the rear.
+- In very low light a photo has the detail of 2 MP. Videos stay darker there than photos and can have a color cast.
 - The kernel log of a crash is only on the microSD card. A restart is a full reset by the PMIC, so ramoops loses its contents.
 
 [HARDWARE.md](HARDWARE.md) lists every part, `patches-yunluo/README.md` every patch.
