@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # bauen.sh PAKET STARTBILD ZIEL.zip [ADRESSE]: Update-Paket fuer die Updater-App, ein ganzes System fuer den Slot, der gerade nicht laeuft.
 # PAKET: Ordner mit system.img, system_ext.img, product.img, vendor.img. STARTBILD: boot_b*.img aus android-start.sh mit "tee-schreiben" aus demselben Bau,
-# es passt auf beide Slots. Bootloader und Firmware sind nicht dabei: Das Installations-ZIP hat sie in beiden Slots gleich gemacht.
+# es passt auf beide Slots. Bootloader und Firmware sind nicht dabei: Nach dem Installations-ZIP sind sie in beiden Slots gleich.
 # LINEAGE=Quellbaum nach android/bauen.sh mit den Zielen delta_generator signapk aprotoc dazu, WERKZEUGE=anderer Ordner host/linux-x86. SCHLUESSEL=PFAD ohne Endung (.pk8, .x509.pem): Das laufende System nimmt nur Pakete mit dem Schluessel, mit dem es selbst gebaut ist.
 # ZEIT=Sekunden seit 1970, nur fuer Tests: Bauzeit, die das Paket nennt. Vorgabe ist die des Systems. Ein aelteres Paket lehnt das Tablet ab.
+# DAZU=ORDNER: auch alle anderen Abbilder dieses Ordners einpacken (Firmware, vendor_boot, vbmeta), fuer installation/bauen.sh.
 # Mit ADRESSE (URL des ZIP) entsteht daneben ZIEL.zip.json, der Eintrag fuer die Liste der Updates (lineage.updater.uri in android/geraet/system_ext.prop).
 set -euo pipefail
-[ $# -ge 3 ] || { sed -n 3,9p "$0"; exit 1; }
+[ $# -ge 3 ] || { sed -n 3,10p "$0"; exit 1; }
 hier=$(cd "$(dirname "$0")" && pwd); p=$(realpath "$1"); b=$(realpath "$2"); z=$(realpath -m "$3"); adresse=${4:-}
 L=${LINEAGE:?LINEAGE fehlt}; k=${SCHLUESSEL:?SCHLUESSEL fehlt}; h=${WERKZEUGE:-$L/out-mainline/host/linux-x86}; export LD_LIBRARY_PATH="$h/lib64"
 t=$(mktemp -d "$(realpath "$hier/../../..")/ota-XXXX"); trap 'rm -rf "$t"' EXIT; mkdir -p "$t/z/META-INF/com/android"
@@ -23,6 +24,7 @@ super_main_group_size=4290772992
 super_main_partition_list=$teile
 D
 namen=boot; bilder=$b; for n in $teile; do namen=$namen:$n; bilder=$bilder:$p/$n.img; done
+[ -z "${DAZU:-}" ] || for f in "$DAZU"/*.img; do n=${f##*/}; namen=$namen:${n%.img}; bilder=$bilder:$f; done
 g() { "$h/bin/delta_generator" "$@" >>"$t/log" 2>&1 || { tail -20 "$t/log"; exit 1; }; }
 g --partition_names="$namen" --new_partitions="$bilder" --dynamic_partition_info_file="$t/dynamisch" --max_timestamp="$zeit" --out_file="$t/roh"
 # Der Schluessel hat 2048 Bit, die Unterschrift 256 Bytes

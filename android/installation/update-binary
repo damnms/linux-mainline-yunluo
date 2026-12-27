@@ -1,72 +1,69 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# update-binary FASSUNG FD ZIP: installs the mainline system next to a running LineageOS 24, from its recovery.
-# Slot A and the data stay as they are. Everything is checked before the first write, and slot B is chosen last:
-# after an error or a power failure the tablet starts the old system.
-OUT=/proc/self/fd/$2; ZIP=$3; T=/tmp/yunluo; B=${YUNLUO_BLOCK:-/dev/block/by-name}; S=${YUNLUO_SYS:-/sys}; P=${YUNLUO_PROC:-/proc}
+# update-binary FASSUNG FD ZIP: installs the mainline system by sideload in the recovery of LineageOS 24, whatever system was there before.
+# It checks the tablet, then lets update_engine_sideload of the recovery write everything, firmware included, to the slot that is not running.
+# The slot is chosen last: after an error or a power failure the tablet starts what it had.
+OUT=/proc/self/fd/$2; ZIP=$3; T=${YUNLUO_TMP:-/tmp/yunluo}; B=${YUNLUO_BLOCK:-/dev/block/by-name}; S=${YUNLUO_SYS:-/sys}; P=${YUNLUO_PROC:-/proc}
+ENGINE=${YUNLUO_ENGINE:-/system/bin/update_engine_sideload}
 sag() { echo "ui_print $*" >"$OUT"; echo ui_print >"$OUT"; }
-weiter() { echo "set_progress $1" >"$OUT"; }
-ende() { sag " "; sag "STOPPED: $1"; shift; for z; do sag "$z"; done; sag "$stand"; rm -rf $T; exit 1; }
+ende() { sag " "; sag "STOPPED: $1"; shift; for z; do sag "$z"; done; sag "$stand"; cd /; rm -rf $T; exit 1; }
 stand="Nothing was changed."
-summe() { head -c "$2" "$1" | sha256sum | cut -d' ' -f1; }
 rm -rf $T; mkdir -p $T; cd $T || exit 1
-unzip -o -q "$ZIP" 'yunluo/*' -d $T || ende "the ZIP cannot be read"
+unzip -o -q "$ZIP" 'yunluo/*' payload_properties.txt -d $T || ende "the ZIP cannot be read"
 cd yunluo; chmod 755 helfer; . ./stand
 
-sag "Redmi Pad, mainline Linux: $STAND"; sag "TEST VERSION"; sag " "; echo "progress 1.0 0" >"$OUT"
-sag "Checking the tablet ..."
+sag "Redmi Pad, mainline Linux: $STAND"; sag "TEST VERSION"; sag " "; sag "Checking the tablet ..."
 [ "$(getprop ro.product.device)" = yunluo ] || ende "this is not a Redmi Pad (yunluo)"
-case $(getprop ro.boot.slot_suffix) in
-_a) ;;
-*) ende "the running system is in slot B, and this version can only go there" "Install $ALT once more, start it, then try again. It then runs from slot A." ;;
-esac
-# The tablet comes with one of three panels. The bootloader names it in the way the mainline kernel looks for, and only
-# the driver that fits it is bound. Both have to agree
-panel=; for x in $PANELS; do
-	n=${x%:*}; set -- "$S/bus/mipi-dsi/drivers/${n}_cphy_vdo,lcm/"*.dsi.*; [ -e "$1" ] || continue
-	tr ' \0' '\n\n' <$P/device-tree/chosen/bootargs >args; k=panel-$(echo $n | tr _ -)-cphy-vdo.
+[ -x "$ENGINE" ] || ende "this recovery cannot install the ZIP" "Use the recovery of LineageOS 24 from the release page."
+slot=$(getprop ro.boot.slot_suffix)
+case $slot in _a) ziel=_b ;; _b) ziel=_a ;; *) ende "the running slot is unknown" ;; esac
+# The tablet comes with one of three panels. The bootloader names it in the way the mainline kernel looks for
+panel=; tr ' \0' '\n\n' <$P/device-tree/chosen/bootargs >args; for x in $PANELS; do
+	n=${x%:*}; k=panel-$(echo $n | tr _ -)-cphy-vdo.
 	grep -qF "$k" args && grep -q "^mediatek_drm.panel_opt=0xc0,${x#*:}," args && panel=$n
 done
 [ -n "$panel" ] || ende "this tablet has a display panel that is not known" "The screen would stay black. Please report it in the thread, with the output of:" "ls /sys/bus/mipi-dsi/drivers/*/*.dsi.*"
 [ "$(cat $S/class/power_supply/battery/capacity)" -ge 30 ] || ende "the battery is below 30 %" "Charge the tablet first."
-for n in boot super misc metadata; do [ -e $B/$n ] || [ -e $B/${n}_b ] || ende "partition $n is missing"; done
-[ "$(./helfer startet $B/misc | cut -d' ' -f1)" = a ] || ende "an update for slot B is waiting" "Start LineageOS once, then try again."
-mkdir -p m; mount -t ext4 -o ro,noload $B/metadata m || ende "metadata cannot be read"
-offen=$(ls m/ota/snapshots 2>/dev/null | wc -l); umount m
-[ "$offen" = 0 ] || ende "the last update of LineageOS is not finished" "Start LineageOS, wait ten minutes, then try again."
-while read -r n g h; do
-	[ "$(summe $B/${n}_a $g)" = $h ] || ende "the firmware ($n) is not the one of $ALT" "Install $ALT first, start it, then try again."
-done <firmware
-[ "$(sha256sum <$B/preloader_raw_a)" = "$(sha256sum <$B/preloader_raw_b)" ] || ende "the two slots have different bootloaders" "Install $ALT twice, starting it after each time."
-./helfer lage $B/super $GROESSEN >lage 2>fehler || ende "$(cat fehler)"
+for n in super misc metadata boot$ziel vendor_boot$ziel vbmeta_system$slot metadata userdata; do [ -e $B/$n ] || ende "partition $n is missing"; done
+# Data of an older build of this ROM stay. Data of another system would keep this one from starting. metadata holds the key of the
+# data. After "Format data" there is none, and /data is erased or an empty f2fs without encryption
+mkdir -p m; daten=ja; offen=0; schluessel=
+if mount -t ext4 -o ro,noload $B/metadata m 2>/dev/null; then
+	offen=$(ls m/ota/snapshots 2>/dev/null | wc -l); schluessel=$(ls m/vold/metadata_encryption/key 2>/dev/null); umount m
+fi
+if [ -z "$schluessel" ]; then
+	if mount -t f2fs -o ro $B/userdata m 2>/dev/null; then [ -e m/system ] || [ -e m/misc ] || daten=nein; umount m
+	elif [ "$(head -c 4194304 $B/userdata | tr -d '\0' | head -c 1 | wc -c)" = 0 ]; then daten=nein; fi
+fi
+if [ $daten = ja ]; then
+	[ -n "$schluessel" ] && grep -qaE "$EIGEN" $B/vbmeta_system$slot || ende "the tablet still has the data of another system" \
+		"Go back, choose Factory reset, Format data, and install the ZIP again." "THIS DELETES ALL DATA. Save what you need first."
+	[ "$offen" = 0 ] || ende "the last update is not finished" "Start the system, wait ten minutes, then try again."
+	[ "_$(./helfer startet $B/misc | cut -d' ' -f1)" = $slot ] || ende "an update for the other slot is waiting" "Start the system once, then try again."
+fi
 gb=$(($(sed -n 's/^MemTotal: *\([0-9]*\) .*/\1/p' $P/meminfo) / 1048576 + 1)); sag "Panel $panel, $gb GB of memory"
 [ $gb -le 4 ] && [ "$panel" = l83_36_02_0a ] || sag "Nobody has tested this model yet. Please report whether it works."
-weiter 0.05
+[ $daten = ja ] && sag "An older build is installed: your data stays." || sag "New installation, there is no data on the tablet."
 
-stand="The old system is untouched and will start again."
-i=0; n=$(wc -l <lage); while read -r p mib bytes; do
-	i=$((i + 1)); sag "Writing $p ($i of $n) ..."
-	unzip -p "$ZIP" $p.img | ./helfer schreibe $B/super $mib 2>fehler || ende "$(cat fehler)"
-	h=$(dd if=$B/super bs=1048576 skip=$mib 2>/dev/null | head -c $bytes | sha256sum | cut -d' ' -f1)
-	[ "$h" = "$(sed -n "s/^$p //p" summen)" ] || ende "$p was not written correctly"
-	weiter 0.$((5 + i * 20))
-done <lage
-sag "Writing the boot image ..."
-# The bootloader needs its own parts in slot B. Take the ones that slot A runs with
-{ cut -d' ' -f1 firmware; echo "$KOPIEN" | tr ' ' '\n'; } >teile
-while read -r n; do
-	[ -e $B/${n}_a ] || ende "partition ${n}_a is missing"
-	g=$(sed -n "s/^$n \([0-9]*\) .*/\1/p" firmware); [ -n "$g" ] || g=$(blockdev --getsize64 $B/${n}_a)
-	h=$(summe $B/${n}_a $g); [ "$(summe $B/${n}_b $g)" != "$h" ] || continue
-	head -c $g $B/${n}_a | ./helfer schreibe $B/${n}_b 0 2>fehler || ende "$(cat fehler)"
-	[ "$(summe $B/${n}_b $g)" = "$h" ] || ende "$n was not written correctly"
-done <teile
-unzip -p "$ZIP" boot.img | ./helfer schreibe $B/boot_b 0 2>fehler || ende "$(cat fehler)"
-[ "$(summe $B/boot_b $BOOT)" = "$(sed -n 's/^boot //p' summen)" ] || ende "the boot image was not written correctly"
-./helfer tabelle $B/super $GROESSEN >lage2 2>fehler && cmp -s lage lage2 || ende "$(cat fehler)"
-./helfer slot $B/misc b 2>fehler || ende "$(cat fehler)"; sync
-weiter 1.0
-sag " "; sag "Done. Your data stays, use the PIN you know."
-sag "The first start takes about a minute."; sag " "
-sag "Back to the old system, with your data:"; sag "  start the bootloader (power + volume down)"; sag "  fastboot set_active a"; sag "  fastboot reboot"
+sag "Writing the system to slot ${ziel#_}, this takes a few minutes ..."
+stand="The slot was not changed. If the old system does not start, install the ZIP again."
+o=$(./helfer stelle "$ZIP" payload.bin 2>fehler) || ende "$(cat fehler)"
+"$ENGINE" "--payload=file://$ZIP" "--offset=$o" "--headers=$(cat ../payload_properties.txt)" --status_fd=3 3>"$OUT"; r=$?
+[ $r = 0 ] || ende "the system could not be written (error $r)" "Please report it with the log of the recovery: adb pull /tmp/recovery.log"
+[ "_$(./helfer startet $B/misc | cut -d' ' -f1)" = $ziel ] || ende "the new slot was not selected"
+# Updates of the running system bring no firmware. After another system the old slot gets the same one, its data is gone anyway.
+# The new slot is complete and selected here, so an interruption does no harm
+if [ $daten = nein ]; then
+	sag "Copying the firmware to slot ${slot#_} for later updates ..."
+	for n in $FIRMWARE; do
+		q=$B/$n$ziel; z=$B/$n$slot; g=$(blockdev --getsize64 $q); h=$(blockdev --getsize64 $z); [ $g -le $h ] || g=$h	# tee_a is smaller than tee_b
+		gleich() { echo 3 >/proc/sys/vm/drop_caches; [ "$(head -c $g $q | sha256sum)" = "$(head -c $g $z | sha256sum)" ]; }
+		gleich && continue
+		head -c $g $q >$z && sync && gleich || sag "WARNING: $n was not copied. Please report it, and do not install updates in the Updater app."
+	done
+fi
+sync
+sag " "
+if [ $daten = ja ]; then sag "Done. Your data stays, use the PIN you know."; else sag "Done."; fi
+sag "Choose Reboot system now. The first start takes a few minutes at most."
 cd /; rm -rf $T; exit 0
