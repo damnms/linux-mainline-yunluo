@@ -2,7 +2,7 @@
 
 This tablet should run with Linux for as long as the hardware lives. Two things stand in the way: drivers that are open but not in Linux, and programs that exist only as binaries. This page lists both, for people who want to take one of them on.
 
-State: 27 December 2026, one tablet with 4 GB of memory. "Unknown" means that nobody here has checked it. Effort and benefit are estimates.
+State: 27 December 2026, one tablet with 4 GB of memory. "Unknown" means that nobody here has checked it. Effort and "what it would bring" are estimates.
 
 ## Rules for contributions
 
@@ -17,26 +17,26 @@ State: 27 December 2026, one tablet with 4 GB of memory. "Unknown" means that no
 
 The source code is there, GPL or better. No reverse engineering is needed.
 
-| Part | Today | Way into Linux | Effort | Benefit |
+| Part | Today | Way into Linux | Effort | What it would bring |
 |---|---|---|---|---|
-| WiFi | `mt76/mt7615` works and is the default, `mainline/0174` to `0182` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | very high |
-| Bluetooth | `btmtkuart` finds devices, `mainline/0172` and `0173` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | very high |
-| Power and start of the radio | `mtk-connsys`, `mainline/0166` to `0171` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | very high, both radios need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 230 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | very high |
-| Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | high |
-| Memory and panel of the tablet, `local/0003` | taken over from the bootloader's devicetree. 6 GB and the two panels `0x44` ran only in QEMU | **a tester** with such a tablet; goes away together with `local/0001` | small | high for these tablets |
-| Panel power, `local/0014` and `0015` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | small |
-| Deep sleep switches, `local/0010` | all steps on by default, one hour of standby and 20 restarts tested | some weeks of daily use, then drop the switches | small | high |
-| Secure world, `local/0005`, `0019`, `0020`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | medium |
-| GPU hangs in Mesa, `android/quellen/mesa` | a patch of lexia lim reports them, WebView blocks WebGL without it; not in Mesa itself | review and a merge request, by its author | small | medium, for every tablet with a Mali before v10 |
-| GPU page fault in `panfrost` | once in four tries, after an app was killed while it drew a heavy WebGL picture: `Unhandled Page fault`, `JOB_BUS_FAULT`, a timeout. Everything else went on | find the cause, it is unknown; first repeat it with the kernel log | medium | medium |
-| Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | none alone, only the scaler needs it |
-| Scaler (MDP) | missing. The CPU turns the tiled pictures of the video decoder into lines, 4 % of a big core or 7 to 10 % of a small one at 1080p60 | `mtk-mdp3` needs the GCE and gets its settings for each picture from a firmware in the SCP that exists for Chromebooks only; for this tablet the driver has to compute them itself | large | small |
-| JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | small, saves CPU time only while a photo is stored |
-| Analog headphones at USB-C, `mainline/0187` to `0195` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | medium |
-| Proximity sensor at the antennas, `mainline/0196` and `0197` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | medium |
-| Step counter | missing | a program that counts from the acceleration, or a file of Bosch with a license if the sensor can count at all, see [below](#step-counter) | small to medium | small |
-| Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | medium |
+| WiFi | `mt76/mt7615` works and is the default, `mainline/0174` to `0182` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
+| Bluetooth | `btmtkuart` finds devices, `mainline/0172` and `0173` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
+| Power and start of the radio | `mtk-connsys`, `mainline/0166` to `0171` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 230 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
+| Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | one kernel image for several devices instead of one for this tablet only |
+| Memory and panel of the tablet, `local/0003` | taken over from the bootloader's devicetree. 6 GB and the two panels `0x44` ran only in QEMU | **a tester** with such a tablet; goes away together with `local/0001` | small | certainty that 6 GB and the other panels work |
+| Panel power, `local/0014` and `0015` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | cleaner code, no change in use |
+| Deep sleep switches, `local/0010` | all steps on by default, one hour of standby and 20 restarts tested | some weeks of daily use, then drop the switches | small | proof that standby is stable, less code |
+| Secure world, `local/0005`, `0019`, `0020`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | keys and PIN in the TEE with a driver that Linux maintains |
+| GPU hangs in Mesa, `android/quellen/mesa` | a patch of lexia lim reports them, WebView blocks WebGL without it; not in Mesa itself | review and a merge request, by its author | small | WebGL in the browser, on every tablet with a Mali before v10 |
+| GPU page fault in `panfrost` | once in four tries, after an app was killed while it drew a heavy WebGL picture: `Unhandled Page fault`, `JOB_BUS_FAULT`, a timeout. Everything else went on | find the cause, it is unknown; first repeat it with the kernel log | medium | an app no longer loses its picture in this rare case |
+| Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | nothing alone, only the scaler needs it |
+| Scaler (MDP) | missing. The CPU turns the tiled pictures of the video decoder into lines, 4 % of a big core or 7 to 10 % of a small one at 1080p60 | `mtk-mdp3` needs the GCE and gets its settings for each picture from a firmware in the SCP that exists for Chromebooks only; for this tablet the driver has to compute them itself | large | a little less CPU load when playing video |
+| JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | less CPU time, only while a photo is stored |
+| Analog headphones at USB-C, `mainline/0187` to `0195` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | certainty that such headphones work |
+| Proximity sensor at the antennas, `mainline/0196` and `0197` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | less transmit power near a body |
+| Step counter | missing | a program that counts from the acceleration, or a file of Bosch with a license if the sensor can count at all, see [below](#step-counter) | small to medium | counts steps |
+| Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | certainty that 18 W charging works as in the original system |
 
 `local/0002`, `0004`, `0006` to `0009`, `0011` and `0018` are test aids or belong to this one tablet and stay out. `local/0016` and `0017` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0021` then move into the devicetree of the board.
 
@@ -178,37 +178,37 @@ The missing `break` in other places of the radio driver is intended: the cases a
 
 **1. Used by this system.** These files come from the original system, Linux or Android loads them:
 
-| Part | Runs on | Signed | Effort | Benefit |
+| Part | Runs on | Signed | Effort | What it would bring |
 |---|---|---|---|---|
-| [WiFi firmware](#firmware-of-the-radio) | radio | no check in the driver, 14 of 690 KB encrypted with AES | very large | high |
-| [Bluetooth firmware](#firmware-of-the-radio) | radio | no check in the driver | very large | high |
-| [Firmware of the radio's processor](#firmware-of-the-radio) | radio | no check in the driver | very large | high |
-| [Touch firmware NT36523](#touch-firmware-nt36523) | touch controller | no signature known, checksums | large | medium |
-| [Secure world with KeyMint and Gatekeeper](#secure-world-with-keymint-and-gatekeeper) | CPU | the image yes, its programs unknown | very large | medium |
+| [WiFi firmware](#firmware-of-the-radio) | radio | no check in the driver, 14 of 690 KB encrypted with AES | very large | security fixes without MediaTek, faults can be corrected at their source, no file to take from the tablet. No change in daily use |
+| [Bluetooth firmware](#firmware-of-the-radio) | radio | no check in the driver | very large | the same as for WiFi |
+| [Firmware of the radio's processor](#firmware-of-the-radio) | radio | no check in the driver | very large | the same as for WiFi |
+| [Touch firmware NT36523](#touch-firmware-nt36523) | touch controller | no signature known, checksums | large | other gestures; no file to take from the tablet |
+| [Secure world with KeyMint and Gatekeeper](#secure-world-with-keymint-and-gatekeeper) | CPU | the image yes, its programs unknown | very large | the code that guards PIN and keys can be checked and fixed |
 | Widevine | CPU | – | – | closed, out of scope |
 
 The key store in the TEE is optional and off by default, the install ZIP in the releases uses it. Its image belongs to group 2, its programs to this one.
 
 **2. Part of every Redmi Pad.** These are loaded before Linux starts, whatever system is installed. This project does not change them, the install ZIP only writes the original files:
 
-| Part | Runs on | Signed | Effort | Benefit |
+| Part | Runs on | Signed | Effort | What it would bring |
 |---|---|---|---|---|
-| [Preloader](#preloader) | CPU | yes | very large | high |
-| [Bootloader LK](#bootloader-lk) | CPU | yes | medium for a second stage | high |
-| [Trusted firmware, BL31](#trusted-firmware-bl31) | CPU | yes | very large | high |
-| [GenieZone, hypervisor](#geniezone-hypervisor) | CPU | yes, probably encrypted | very large | small |
-| [SSPM](#sspm) | SoC | yes | large | medium |
-| [MCUPM](#mcupm) | SoC | yes | large | medium |
-| [`pi_img`, "picachu"](#pi_img) | settings for the MCUPM | yes | large | small |
-| [SPM](#spm) | SoC | yes | large | high |
-| [DPM](#dpm) | SoC | yes | very large | small |
-| [SCP, sensor hub](#scp-sensor-hub) | SoC | yes | medium | medium |
+| [Preloader](#preloader) | CPU | yes | very large | updates and checks of the first code that runs. Not possible on this tablet, secure boot is on |
+| [Bootloader LK](#bootloader-lk) | CPU | yes | medium for a second stage | with a second stage: own devicetree, boot menu, start from the microSD card |
+| [Trusted firmware, BL31](#trusted-firmware-bl31) | CPU | yes | very large | security fixes for the highest privilege level. Not possible on this tablet, only on other boards with this SoC |
+| [GenieZone, hypervisor](#geniezone-hypervisor) | CPU | yes, probably encrypted | very large | perhaps virtual machines with KVM, nothing noticeable otherwise |
+| [SSPM](#sspm) | SoC | yes | large | nothing noticeable is known, Linux works without talking to it |
+| [MCUPM](#mcupm) | SoC | yes | large | nothing noticeable, CPU clock and idle states work without it |
+| [`pi_img`, "picachu"](#pi_img) | settings for the MCUPM | yes | large | nothing noticeable |
+| [SPM](#spm) | SoC | yes | large | perhaps less than the 10 mA the tablet draws in standby |
+| [DPM](#dpm) | SoC | yes | very large | nothing noticeable |
+| [SCP, sensor hub](#scp-sensor-hub) | SoC | yes | medium | sensors while the CPU sleeps, such as a [step counter](#step-counter) |
 
 **3. Not used by this system.** Open software does the work instead:
 
-| Part | Runs on | Signed | Effort | Benefit |
+| Part | Runs on | Signed | Effort | What it would bring |
 |---|---|---|---|---|
-| [Camera processor CCU and image processing](#camera-processor-ccu-and-image-processing) | SoC and CPU | no check in the driver | very large | medium |
+| [Camera processor CCU and image processing](#camera-processor-ccu-and-image-processing) | SoC and CPU | no check in the driver | very large | less noise in videos in low light, less CPU load |
 
 "No check in the driver" means that the vendor driver loads the file without checking a signature; whether the chip checks one itself is unknown. "Signed: yes" means that the image carries two certificates; for nearly all of them the boot log also reports a successful check. The preloader has a format of its own, see there. The tablet the log comes from is unlocked and still checks. What happens after a failed check is unknown, and trying it risks the tablet.
 
@@ -239,7 +239,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Gestures | the GPL driver knows 14 numbers: 12 to 14 and 16 to 20 for the letters C, W, V, Z, M, O, e and S, 15 for the double tap, 21 to 24 for swipes up, down, left and right, 25 for a tap with the pen |
 | Open | which of these gestures the firmware of this tablet reports; raw data of the sensor (32 × 48); all other commands |
 | First step | log the gesture number in the driver of `mainline/0132` and try the gestures. This needs no change of the firmware |
-| Estimate | gestures small, open firmware large; benefit medium, because each file only works with its panels and Xiaomi has to provide it |
+| Estimate | gestures small, open firmware large. Each file only works with its panels and Xiaomi has to provide it |
 
 ### SSPM
 
@@ -252,7 +252,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | mailboxes, message numbers and an SCMI node (`arm,scmi`) with one vendor protocol, `0x80`, with eight features: `qos`, `pmic`, `met`, `gpupm`, `plt`, `smi`, `cm` and `apmcupm`. See `drivers/misc/mediatek/sspm` and `mt6789.dts` in the vendor kernel. Coreboot ships the same kind of firmware for the MT8186, also as a binary |
 | Open | what it does without requests. Under this kernel it runs, but nobody talks to it |
 | First step | the SCMI base protocol from mainline over a mailbox driver, only reading |
-| Estimate | interface medium, open firmware large; benefit medium |
+| Estimate | interface medium, open firmware large |
 
 ### MCUPM
 
@@ -265,7 +265,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | eight channels, among them CPU clock, clock hopping, idle, suspend and the voltage calibration, and the mailbox that shows its state: `drivers/misc/mediatek/mcupm` in the vendor kernel. CPU clock and idle states work in mainline without a message to it |
 | Open | how it decides, and what the messages would improve |
 | First step | describe the mailbox and the state it shows in memory, read-only |
-| Estimate | large; benefit medium |
+| Estimate | large |
 
 ### pi_img
 
@@ -278,7 +278,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | the bootloader loads it before the kernel starts; Linux does not talk to it |
 | Open | the format |
 | First step | none that helps this tablet: the CPU clock in mainline works without it |
-| Estimate | large; benefit small |
+| Estimate | large |
 
 ### SPM
 
@@ -292,7 +292,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | What keeps it awake | readable, `SRC_REQ_STA_0` to `_4` (from `0x114`) show which part requests power: modem, radio, display, SCP, audio, storage, GCE. `SPM_BK_VTCXO_DUR` (`0x638`) holds how long the oscillator was off. The vendor kernel decodes them in `lpm/modules/debug/mt6789/lpm_logger.c` |
 | Open | the instruction set, the voltage of the core in sleep |
 | First step | show these registers after a sleep in debugfs, as an addition to `mainline/0165` |
-| Estimate | large; benefit high: about 10 mA in standby are left |
+| Estimate | large. About 10 mA in standby are left |
 
 ### DPM
 
@@ -305,7 +305,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | `dpmpm` is the program (16 KB), `dpmdm` the data (132 bytes). The bootloader loads both. It loads `dpmpt` (119 KB) only while it writes a crash dump. No parameters are passed, and Linux does not talk to it |
 | Open | the instruction set and how it decides |
 | First step | none that helps this tablet: it works without anything from Linux |
-| Estimate | very large, a mistake corrupts memory; benefit small |
+| Estimate | very large, a mistake corrupts memory |
 
 ### SCP, sensor hub
 
@@ -318,7 +318,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | registers and mailboxes: `drivers/misc/mediatek/scp` in the vendor kernel. The devicetree lists its tasks: sensors, location, wake word, ultrasound and speaker processing. Mainline has `mtk_scp` for the MT8186, MT8188, MT8192 and MT8195, which loads a firmware from Linux. The ChromiumOS EC project has [open firmware](https://chromium.googlesource.com/chromiumos/platform/ec/+/refs/heads/firmware-geralt-15842.B-main/chip/mt_scp/) for the SCP of the MT8188 and others |
 | Open | whether Linux may load its own program into the SCP of the MT6789 or whether the secure firmware blocks it |
 | First step | in the rescue system, read the control registers of the SCP and compare them with the MT8188 variant of `mtk_scp` |
-| Estimate | medium if Linux may load it, else not possible; benefit medium: a [step counter](#step-counter) without the file of Bosch, wake word. **The best candidate for an open firmware on this tablet** |
+| Estimate | medium if Linux may load it, else not possible. It would bring a [step counter](#step-counter) without the file of Bosch, and a wake word. **The best candidate for an open firmware on this tablet** |
 
 ### Camera processor CCU and image processing
 
@@ -333,7 +333,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | First step | the statistics for exposure and white balance (AAO) of the first stage: its control registers and the format in memory |
 | Today | libcamera's software ISP on the CPU takes about a quarter of all cores while recording 1080p30. In low light it merges 8 raw pictures to one photo and smooths videos over time |
 | Benefit | small for photos and in good light, the ISP collects no additional light. Videos in low light would gain most, from the noise reduction of the second stage |
-| Estimate | very large; benefit medium |
+| Estimate | very large |
 
 ### Preloader
 
@@ -346,7 +346,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | the order of the start from the boot log. Coreboot replaces this stage on Chromebooks with the MT8186; its memory training is a binary there, too |
 | Open | the memory training for this board |
 | First step | none on the tablet. **A wrong preloader makes it unusable.** Useful is a comparison of the clock and PMIC setup with coreboot's MT8186 code |
-| Estimate | very large; benefit high in theory. With secure boot on, an own preloader cannot replace this one |
+| Estimate | very large. With secure boot on, an own preloader cannot replace this one |
 
 ### Bootloader LK
 
@@ -359,7 +359,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | what it hands over: devicetree, reserved memory, picture. [Little Kernel](https://github.com/littlekernel/lk) itself is open, MediaTek's version is not |
 | Open | whether U-Boot runs on this tablet. The postmarketOS wiki has a [page about the MT6789](https://wiki.postmarketos.org/wiki/MediaTek_MT6789) |
 | First step | U-Boot as a second stage, packed like a kernel into `boot_b`. The signed parts stay as they are, the way back is the old `boot_b` |
-| Estimate | medium; benefit high: own devicetree, boot menu, a start from the microSD card, and `local/0001` can go |
+| Estimate | medium. It would bring an own devicetree, boot menu, a start from the microSD card, and `local/0001` can go |
 
 ### Trusted firmware, BL31
 
@@ -372,7 +372,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0165`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found; the closest is the MT8186, see [SPM](#spm) |
 | Open | the other calls of the vendor kernel and the setup of the memory protection |
 | First step | a list of all calls (`MTK_SIP_*`) in the vendor kernel with arguments and effect, compared with TF-A's MT8186 port |
-| Estimate | the list small, a port very large; benefit high. The signature keeps a port off this tablet, but it would serve boards with the same SoC |
+| Estimate | the list small, a port very large. The signature keeps a port off this tablet, but it would serve boards with the same SoC |
 
 ### GenieZone, hypervisor
 
@@ -385,7 +385,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | Linux starts in EL1, so KVM is not available. The vendor kernel has the open side in `drivers/misc/mediatek/geniezone`: calls in the style of Google's Trusty, numbers in `smcall_mtee.h`. The boot log shows `mkp_service` and `unmap2` as loaded, "nebula" and the partition `rkp` as switched off |
 | Open | what stays active under this kernel |
 | First step | ask it for its version in the rescue system (`SMC_FC_GZ_API_VERSION`, `SMC_FC_GZ_GET_VERSION_STR`) |
-| Estimate | very large; benefit small |
+| Estimate | very large |
 
 ### Secure world with KeyMint and Gatekeeper
 
@@ -398,7 +398,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | the driver is GPL (`treiber/isee`), with shared memory, interrupt and calls. Android starts with KeyMint and Gatekeeper from there. A PIN works once the driver may write two blocks of the RPMB, which is off by default. `treiber/isee-rpmb` shows every access to the RPMB |
 | Open | the protocol between `teei_daemon`, KeyMint and their programs |
 | First step | an open replacement for `teei_daemon`: record what it reads and writes at the driver. **Keep the RPMB closed**: what is written there cannot be undone |
-| Estimate | `teei_daemon` large, everything very large; benefit medium. OP-TEE cannot replace the signed image |
+| Estimate | `teei_daemon` large, everything very large. OP-TEE cannot replace the signed image |
 
 A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in [BUILDING.md](BUILDING.md#files-from-your-own-tablet).
 
