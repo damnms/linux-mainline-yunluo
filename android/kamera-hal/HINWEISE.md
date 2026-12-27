@@ -47,9 +47,29 @@ Measured on the tablet:
 | rear, 3264x2448 | 29 |
 | front, 1632x1224 | 30 |
 | front, 3264x2448 | 17 with 60 ms exposure |
-| 1080p video with sound, rear and front | 30 |
+| 1080p video with sound, rear and front | 30, the CPU at 22 % |
 
-Outputs up to 1.2 times half the size of the raw picture are computed from half the resolution: 1080p of the rear camera comes from 1632x1224. Larger outputs, that is photos, use all pixels. The front sensor delivers 1632x1224 for preview and video, 1080p is scaled up from that, and 3264x2448 for photos.
+Outputs up to 1.2 times half the size of the raw picture are computed from half the resolution: 1080p of the rear camera comes from 1632x1224. Larger outputs, that is photos, use all pixels. For preview and video both sensors deliver 1632x1224 with the full field of view, 1080p is scaled up from that. Photos use 3264x2448.
+
+**Image signal processor:** its first stage, CAM A, can scale a picture before it reaches the memory (`mainline/0228`). The camera app does not need it, because the sensors deliver small pictures already. libcamera decides when a camera is set up:
+
+| Case | Way |
+|---|---|
+| Preview, 1080p and 720p in the app, both cameras | CPU |
+| only NV12 in a size the sensor does not have, such as 1280x960 | CAM A, from 1632x1224 |
+| rear camera with a devicetree without the link frequency 171 MHz | CAM A, from 3264x2448 |
+| photo mode, raw pictures | CPU |
+| second camera while the first one runs | CPU |
+| CAM A does not start, or delivers nothing for 2 s | CPU, the pictures go on after 2.3 s; after three failures always, until the service restarts |
+
+Rear camera, full field of view, whole tablet:
+
+| | Sensor 1632x1224, CPU | Sensor 3264x2448, CAM A |
+|---|---|---|
+| Preview | 457 mA | 546 mA |
+| 1080p recording | 641 mA | 716 mA |
+
+To turn it off, add an entry with `driver: mt6789-camif`, `software_isp: true` and `hardware_scaler: false` under `pipelines: simple: supported_devices` in `kamera/configuration.yaml`.
 
 Time per picture at half resolution on one core, 3264x2448:
 
@@ -66,8 +86,19 @@ That holds for 10 bit data with NEON (`debayer_neon.h`). Other formats use table
 |---|---|---|
 | Black level, white points, color matrices, range of the focus motor | `src/ipa/simple/data/gc08a3.yaml`, `hi846.yaml` | per sensor; the files say where the values come from |
 | Autofocus | `src/ipa/simple/algorithms/af.cpp` | continuous, single, one window |
-| Exposure | `src/ipa/simple/algorithms/agc.cpp` | up to 60 ms, 16× analog, 4× digital |
-| Noise reduction | `src/ipa/simple/algorithms/adjust.cpp` | `kLumaNoise`, `kChromaNoise` |
+| Exposure | `src/ipa/simple/algorithms/agc.cpp` | up to 60 ms, 16× analog, 16× digital |
+| Noise reduction | `src/ipa/simple/algorithms/adjust.cpp` | `kLumaNoise`, `kChromaNoise`, `kLowLightGain`; the measured noise of the sensors is in the `.yaml` files |
+| Photos in low light | `src/libcamera/software_isp/burst_merger.h` | 8 raw pictures, `kMaxFrames` |
+| Video in low light | `src/libcamera/software_isp/debayer_neon.h`, `TemporalSmootherNeon` | smooths over time |
+
+**Photos in low light**, from a total gain of 24 on:
+
+- They come from half the resolution and are scaled to the chosen size, so they have the detail of 2 MP.
+- The preview of the photo mode keeps the last 8 raw pictures. For a photo they are aligned in tiles and averaged. Blocks that differ by more than the noise do not count: what moves stays single, with more noise.
+- This holds for every app that takes a normal photo (`CAPTURE_INTENT_STILL_CAPTURE`). `NOISE_REDUCTION_MODE_OFF` turns it off.
+- It takes about 260 ms for each photo, and 100 to 150 MB of memory while the preview runs in the dark.
+
+**Video** is smoothed over time from a gain of 9 on. Parts that move take the new picture.
 
 New values can be tested without a build: change the folder `simple` with all `.yaml` files and overlay it with `android/tablet/schnell.sh datei FOLDER /apex/com.android.hardware.camera.libcamera/etc/libcamera/ipa/simple kamera`.
 
@@ -77,4 +108,5 @@ New values can be tested without a build: change the folder `simple` with all `.
 - Autofocus only at the rear, the front camera has no motor. No flash, no manual exposure or focus. Hardware level LIMITED.
 - `YUV_420_888` has the range 16 to 235, Android apps expect 0 to 255.
 - `device/mainline/common` announces `camera.full` and `camera.raw`, the HAL does not fulfil them.
-- In very low light the pictures are dark, those of the front camera more than those of the rear one.
+- Photos and videos in low light were tested with the tablet standing still, not from the hand.
+- In very low light photos have the detail of 2 MP and lose their colour below about one electron per pixel. Videos stay darker than photos and can have a colour cast.

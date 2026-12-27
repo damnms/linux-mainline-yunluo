@@ -1,6 +1,6 @@
 # Building, installing and going back
 
-This describes the kernel alone, the rescue system and Android for the Xiaomi Redmi Pad (`yunluo`). **Flashing is at your own risk.** Read [Save first](#save-first) and [Way back](#way-back) before the first write. **You can lose all data and, with a wrong write, the tablet.** Write only to slot B, slot A is the way back.
+This describes the kernel alone, the rescue system and Android for the Xiaomi Redmi Pad (`yunluo`). **Flashing is at your own risk.** Read [Save first](#save-first) and [Way back](#way-back) before the first write. **You can lose all data and, with a wrong write, the tablet.** The scripts and commands here write only to slot B, slot A is the way back; only the [install ZIP](#install-zip-for-the-recovery) and the [updates](#updates) use both slots.
 
 Only the maintainer has built this so far, on one PC and for one tablet. On 25 December 2026 the commands of [Kernel only](#kernel-only) and [Rescue system](#rescue-system) and 14 of the 24 QEMU tests ran from a copy of this repository, without access to the maintainer's other files except BusyBox and the files from the tablet. Of the other ten, five need an Android build or files from the tablet, and five are newer (`hotspot`, `kopfhoerer`, `modell`, `reset`, `tippen`). Android was only built in the maintainer's own folder.
 
@@ -233,7 +233,7 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 **Read this before you use `tee-schreiben`:**
 
 - The RPMB is a protected part of the storage chip. **It can be neither saved nor restored**, and every write counts up a counter that never goes back.
-- With an empty `/data`, Android deletes all PIN entries before it sets the first PIN, **also those of the system on slot A**, which shares the RPMB. With the data of the system on slot A it keeps them.
+- With an empty `/data`, Android deletes all PIN entries before it sets the first PIN, **also those of the system in the other slot**, which shares the RPMB. With the data of that system it keeps them.
 - The two blocks were found on one tablet. Whether other tablets use the same ones is unknown. On a tablet with other blocks the PIN does not work, or the writes hit something else.
 - Never write the key of the RPMB. The gate refuses that in every mode.
 - Use only the programs of the TEE from your own tablet, never newer ones.
@@ -387,8 +387,10 @@ Hold volume down and power until fastboot appears.
 | Situation | Step |
 |---|---|
 | Only `boot_b` was flashed | `fastboot flash boot_b boot_b-original.img`, `fastboot set_active a`, `fastboot reboot` |
-| Android was installed with the ZIP, no update since then | `fastboot set_active a`, `fastboot reboot`. The data stays |
-| An update was installed | `fastboot set_active` with the other slot starts the previous build. The original system is gone and has to be installed again, that was not tested |
+| Android was installed with the ZIP over an older LineageOS 24 of ours, no update since then | `fastboot set_active` with the other slot, `fastboot reboot`. The data stays |
+| Android was installed with the ZIP on erased data | install the old system again the way its developer describes |
+| An update was installed | `fastboot set_active` with the other slot starts the previous build |
+| Back to the normal LineageOS 24 at any time | flash its `boot` and `vendor_boot`, start with volume up held, sideload its ZIP. Do not format data. Tested with `20261220-3` over TEST6: data and PIN stayed |
 | Android was installed with the scripts | as in the first row. The original system then finds data it cannot read and has to be reset to factory settings |
 | Android does not start | flash the rescue system, or `android-6-intern-permissiv`, to `boot_b` |
 | The slot changed by itself | `fastboot set_active b` |
@@ -433,7 +435,7 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
-- This system has no recovery. The one of slot A stays until the first [update](#updates). "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
+- This system has no recovery. After the install ZIP the other slot still has one until the first [update](#updates). "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
 - When the display turned on, the IOMMU sometimes reported one read fault with earlier kernels, the picture was right. It did not appear in the last 120 times.
 - If the crypto engine of the UFS controller fails while the system runs, the kernel refuses writes to `/data` until the next restart, instead of writing plain text. This was tested in QEMU only and never seen on the tablet.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.

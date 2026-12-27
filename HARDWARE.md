@@ -1,6 +1,6 @@
 # Hardware of the Redmi Pad and its state with mainline Linux
 
-State: 26 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
+State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
 
 | State | Meaning |
 |---|---|
@@ -138,7 +138,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Secure world (MICROTRUST) | `/utos` | partly | off by default. Android starts with its KeyMint and Gatekeeper. With `tee-schreiben` a PIN works, also after a restart and after deep sleep, as does the waiting time after wrong PINs. Without it a PIN cannot be set |
-| RPMB | in the UFS | partly | reads work. The driver refuses all writes by default; the switch `tee-schreiben` opens two blocks. On the tablet only one of them changed. **Writes cannot be undone**, and slot A shares the RPMB, see [BUILDING.md](BUILDING.md#key-store-in-the-tee) |
+| RPMB | in the UFS | partly | reads work. The driver refuses all writes by default; the switch `tee-schreiben` opens two blocks. On the tablet only one of them changed. **Writes cannot be undone**, and both slots share the RPMB, see [BUILDING.md](BUILDING.md#key-store-in-the-tee) |
 | Widevine | – | partly | L3 starts, playback not tested |
 | Crypto blocks of the SoC | `dxcc_sec@10210000` … | not needed | belong to the secure world |
 

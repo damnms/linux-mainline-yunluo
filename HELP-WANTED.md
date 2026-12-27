@@ -315,7 +315,9 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0157`, and the scaler of the first ISP stage, `mainline/0228` |
 | Open | the statistics of the first stage, and the second stage (DIP) with colours and noise reduction |
 | First step | the statistics for exposure and white balance (AAO) of the first stage: its control registers and the format in memory |
-| Estimate | very large; benefit medium. libcamera's software ISP takes the pictures today |
+| Today | libcamera's software ISP on the CPU takes about a quarter of all cores while recording 1080p30. In low light it merges 8 raw pictures to one photo and smooths videos over time |
+| Benefit | small for photos and in good light, the ISP collects no additional light. Videos in low light would gain most, from the noise reduction of the second stage |
+| Estimate | very large; benefit medium |
 
 ### Preloader
 

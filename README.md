@@ -19,7 +19,7 @@ This repository is for three groups:
 - Make your own backup of the partitions named in [BUILDING.md](BUILDING.md#save-first) before the first write, and keep it on another computer. The calibration partitions exist only once, nobody can replace them.
 - The scripts write only to slot B, slot A keeps the original system. The install ZIP writes to the slot that does not run. The other one is the way back until the first [update](BUILDING.md#updates) with the Updater app overwrites it.
 - Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) keeps it, and only that of an older LineageOS 24 of ours; the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
-- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system on slot A. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
+- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system in the other slot. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
 ## What you have to add yourself
 
@@ -39,7 +39,7 @@ This repository is for three groups:
 - **Closed source:** there is no license that allows to pass these files on. They are the same on every tablet of this model.
 - **Unique to each tablet:** the files of another tablet do not fit. The calibration would give wrong radio power, the address would exist twice.
 
-Do not add any of them to this repository. The ZIP in the releases does contain the closed files, unchanged, because the system does not work without them. The license of this repository does not cover them, and no license of their owners is known. It contains nothing that is unique to a tablet: calibration and address are read from the tablet it runs on.
+Do not add any of them to this repository. The install ZIP in the releases does contain the closed files, unchanged, because the system does not work without them; since TEST6 also the bootloader and the firmware of the SoC. The license of this repository does not cover them, and no license of their owners is known. It contains nothing that is unique to a tablet: calibration and address are read from the tablet it runs on.
 
 [BUILDING.md](BUILDING.md#files-from-your-own-tablet) names every file, its place and its checksum. Display, GPU, storage, USB, sound, cameras, sensors and the video codecs need no firmware. [HELP-WANTED.md](HELP-WANTED.md#closed-parts) says what each closed part does.
 
@@ -53,7 +53,7 @@ The hardware can do this, the software here cannot:
 
 | What | Today |
 |---|---|
-| Camera ISP | its first stage works and can scale pictures; the CPU computes the colours of all pictures |
+| Camera ISP | its first stage works and can scale pictures; the CPU computes the colours of all pictures and reduces their noise. Videos in very low light stay dark, see [HELP-WANTED.md](HELP-WANTED.md#camera-processor-ccu-and-image-processing) |
 | Step counter | the accelerometer works; its step counter needs a file of Bosch, and none with a license is known, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Less transmit power near a body | the sensor at the antennas measures, but nothing uses it yet, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
@@ -86,6 +86,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
+| Installation | one ZIP for the recovery, whatever system was there before; the data of an older LineageOS 24 of ours stays |
 | Updates | with the Updater app to the other slot, back by itself if the new system does not start |
 | Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound; in low light 8 pictures are merged to one photo |
 | Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service; CPU and GPU slow down when the battery is weak |
@@ -109,6 +110,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Kernel log of three starts | no crash, no CFI failure, no fault of the IOMMU, no error of the camera |
 | Install ZIP over LineageOS 24 `20261220-3`, from slot B to A | 2 min 40 s, data and PIN stayed, both cameras work |
 | Install ZIP on erased data, from slot A to B | the first start takes about 45 s, a new PIN works. With the data of another system still there, the ZIP stopped before it wrote |
+| Normal LineageOS 24 `20261220-3` over TEST6, by sideload in its recovery | the way back works, data and PIN stayed |
 | "Erase all data" at a restart | the setup starts again, the old files are gone |
 
 The released build has one more SELinux rule, for the GPU service, and notifies about the first update that the Updater app finds. With it the installation, the update, photo, video and microSD were tested again.
