@@ -3,6 +3,7 @@
 # bauen.sh [MODULORDNER]: Programme und initramfs-Liste bauen (ohne root).
 set -eu
 cd "$(dirname "$0")"
+export TMPDIR="$PWD/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 kopf=../bau/out/kopf/include
 [ -d "$kopf" ] || make -s -C ../bau/linux O="$PWD/../bau/out" ARCH=arm64 headers_install INSTALL_HDR_PATH="$PWD/../bau/out/kopf"
 cc() { aarch64-linux-gnu-gcc -O2 -static -Wall -Wextra "$@"; }

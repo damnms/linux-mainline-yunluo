@@ -4,6 +4,7 @@
 # Mit LLVM_BAU="LLVM=1" baut Clang, das braucht qemu-haertung.config
 set -eu
 hier=$(cd "$(dirname "$0")" && pwd)
+export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 export KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=
 m="nice -n 10 make -C $hier/linux O=$hier/$1 ARCH=arm64 ${LLVM_BAU:-CROSS_COMPILE=aarch64-linux-gnu-} -j${JOBS:-28}"
 ko=$hier/$1/module-mini

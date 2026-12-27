@@ -6,6 +6,7 @@
 # eine Soong-Analyse aus und ueberschreibt die Images. BAUORDNER=NAME nimmt einen eigenen, er braucht rund 100 GB.
 awk '/^SwapTotal:/ {exit $2 < 30000000}' /proc/meminfo || { echo "Zu wenig Swap, noetig sind 30 GB"; exit 1; }
 hier=$(cd "$(dirname "$0")" && pwd)
+export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 export LINEAGE=${LINEAGE:-$(cd "$hier/../.." && pwd)/lineage}
 export ART=${ART:-userdebug}
 # Stehen in build.prop: Name und Rechner sollen nicht in den Images landen

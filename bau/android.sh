@@ -6,6 +6,7 @@
 # LINEAGE=ORDNER: LineageOS-Baum, Vorgabe lineage neben dem Projektordner.
 set -eu
 hier=$(cd "$(dirname "$0")" && pwd)
+export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 werk=${LINEAGE:-$(cd "$hier/../.." && pwd)/lineage}/prebuilts
 clang=$werk/clang/host/linux-x86/clang-r547379
 export PATH="$clang/bin:$PATH" LIBCLANG_PATH="$clang/lib" KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=

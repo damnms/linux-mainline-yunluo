@@ -3,6 +3,7 @@
 # konfigurieren.sh ZIEL [Zusatzfragment...]: Konfiguration erzeugen und gegen die Fragmente pruefen. Das letzte gilt.
 set -eu
 hier=$(cd "$(dirname "$0")" && pwd); ziel=$hier/$1; shift; mkdir -p "$ziel"
+export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 { cat "$hier/yunluo.config"; echo "CONFIG_INITRAMFS_SOURCE=\"$hier/../mini-linux/initramfs.list\""; for f; do sed "s,@BAU@,$hier," "$hier/$f"; done; } > "$ziel/fragment"
 m="make -C $hier/linux O=$ziel ARCH=arm64 ${LLVM_BAU:-CROSS_COMPILE=aarch64-linux-gnu-}"
 KCONFIG_ALLCONFIG=$ziel/fragment $m alldefconfig >/dev/null

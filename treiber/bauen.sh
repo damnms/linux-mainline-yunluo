@@ -4,6 +4,7 @@
 # treiber/connsys ist die Quelle des Advan X1 (GPL, MediaTek) mit den Patches aus treiber/patches, siehe holen.sh.
 set -eu
 hier=$(cd "$(dirname "$0")" && pwd); aus=$hier/${1:?Ziel, zum Beispiel out}
+export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 export KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=
 rm -rf "$aus"; mkdir -p "$aus/module"
 # Ohne pfad stuenden die Ordner dieses PCs in den Modulen
