@@ -1,2 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 get_prop(surfaceflinger, vendor_display_prop)
+
+# Mit eingeschaltetem Vulkan laedt der GPU-Dienst den Treiber und damit minigbm
+get_prop(gpuservice, vendor_minigbm_prop)

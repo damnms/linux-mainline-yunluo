@@ -1,0 +1,19 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// Einstellungen, Display, Vulkan: Schalter mit Neustart. Setzt persist.sys.yunluo.vulkan, siehe ../vulkan.rc
+android_app {
+    name: "YunluoVulkan",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    platform_apis: true,
+    system_ext_specific: true,
+    certificate: "platform",
+    static_libs: [
+        "SettingsLibCollapsingToolbarBaseActivity",
+        "SettingsLibFooterPreference",
+        "SettingsLibSettingsTheme",
+        "androidx.preference_preference",
+    ],
+}

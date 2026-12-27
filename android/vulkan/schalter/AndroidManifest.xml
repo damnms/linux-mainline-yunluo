@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The shared UID may set persist.sys.*, no SELinux rule of its own is needed -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.yunluo.vulkan"
+    android:sharedUserId="android.uid.system">
+
+    <uses-permission android:name="android.permission.REBOOT" />
+
+    <application
+        android:label="@string/title"
+        android:allowBackup="false"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.SubSettingsBase">
+
+        <!-- An entry in Settings, Display. Only Settings and the system may open it -->
+        <activity
+            android:name=".VulkanActivity"
+            android:exported="true"
+            android:label="@string/title"
+            android:permission="android.permission.WRITE_SECURE_SETTINGS">
+            <intent-filter>
+                <action android:name="com.android.settings.action.IA_SETTINGS" />
+            </intent-filter>
+            <meta-data
+                android:name="com.android.settings.category"
+                android:value="com.android.settings.category.ia.display" />
+            <meta-data
+                android:name="com.android.settings.summary"
+                android:resource="@string/summary" />
+        </activity>
+
+    </application>
+
+</manifest>

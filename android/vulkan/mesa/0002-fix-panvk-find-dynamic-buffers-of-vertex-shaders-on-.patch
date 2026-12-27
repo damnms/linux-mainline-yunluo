@@ -1,0 +1,36 @@
+From 5fcb5bcfc6382d390729502d36b41f715d10f4ae Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:15:24 +0100
+Subject: [PATCH 2/4] fix(panvk): find dynamic buffers of vertex shaders on v9
+
+The driver set of a vertex shader starts with MAX_VS_ATTRIBS attribute
+descriptors, then the dummy sampler and the dynamic buffers. The
+descriptor lowering still had the old limit of 16 in it, so vertex
+shaders looked for dynamic buffers in the unused attribute slots and
+read zeros.
+
+Found with dEQP-VK.binding_model.shader_access.*.uniform_buffer_dynamic
+.vertex.* and dEQP-VK.pipeline.monolithic.dynamic_offset.* on a
+Mali-G57 (MT6789): 0 of 60 and 192 of 408 passed, now all of them do.
+
+Fixes: 82cc4cd84427 ("panvk: raise the vertex input limits to 32 on v9")
+---
+ src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+index b5f86d456..eccb29342 100644
+--- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
++++ b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+@@ -1292,7 +1292,7 @@ create_copy_table(nir_shader *nir, struct lower_desc_ctx *ctx)
+    switch (nir->info.stage) {
+    case MESA_SHADER_VERTEX:
+       /* Dummy sampler comes after the vertex attributes. */
+-      dummy_sampler_idx = 16;
++      dummy_sampler_idx = MAX_VS_ATTRIBS;
+       break;
+    case MESA_SHADER_TESS_CTRL:
+    case MESA_SHADER_TESS_EVAL:
+-- 
+2.47.3
+

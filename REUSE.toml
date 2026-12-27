@@ -57,3 +57,8 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "android/quellen/mesa/**"
 SPDX-FileCopyrightText = ["lexia lim", "2026 damnms"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "android/vulkan/mesa/**"
+SPDX-FileCopyrightText = ["2026 damnms"]
+SPDX-License-Identifier = "MIT"

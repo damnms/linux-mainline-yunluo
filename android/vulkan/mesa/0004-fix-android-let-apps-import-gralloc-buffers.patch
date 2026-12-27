@@ -1,0 +1,106 @@
+From b91e0591c780e1ce2f7294663c8f0576c2034580 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:12:12 +0100
+Subject: [PATCH 4/4] fix(android): let apps import gralloc buffers
+
+An app that drew through Vulkan stayed black, every buffer of its window
+was refused:
+
+- SELinux does not let apps call fstatfs() on a DMA-BUF, so the check of
+  the descriptors failed with EACCES. Look at the name of the descriptor
+  instead.
+- minigbm can also keep its metadata in a DMA-BUF, behind the image
+  data. Skip it instead of rejecting the buffer.
+
+Found with HWUI on Vulkan (debug.hwui.renderer=skiavk) on a Mali-G57
+(MT6789).
+
+Fixes: 05ec48ba4b3e ("util/u_gralloc: use only verified DMA-BUFs for IMapper planes")
+---
+ src/util/u_gralloc/u_gralloc_mapper_layout.h | 38 ++++++++++++++------
+ 1 file changed, 28 insertions(+), 10 deletions(-)
+
+diff --git a/src/util/u_gralloc/u_gralloc_mapper_layout.h b/src/util/u_gralloc/u_gralloc_mapper_layout.h
+index 0751bb0c2..088ff454f 100644
+--- a/src/util/u_gralloc/u_gralloc_mapper_layout.h
++++ b/src/util/u_gralloc/u_gralloc_mapper_layout.h
+@@ -7,17 +7,35 @@
+ #include <cerrno>
+ #include <cinttypes>
+ #include <climits>
++#include <cstdio>
++#include <cstring>
+ #include <vector>
+ 
+ #include <aidl/android/hardware/graphics/common/PlaneLayout.h>
+-#include <linux/magic.h>
+ #include <sys/stat.h>
+-#include <sys/vfs.h>
++#include <unistd.h>
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ #include "u_gralloc.h"
+ #include "util/log.h"
+ 
++/* Android does not let apps call fstatfs() on a DMA-BUF. The name of the
++ * descriptor also tells what it is, and every process may read its own.
++ */
++inline int
++u_gralloc_fd_is_dma_buf(int fd)
++{
++   static const char prefix[] = "/dmabuf:";
++   char path[32], name[sizeof(prefix) - 1];
++
++   snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
++   const ssize_t len = readlink(path, name, sizeof(name));
++   if (len < 0)
++      return -errno;
++
++   return len == sizeof(name) && memcmp(name, prefix, sizeof(name)) == 0;
++}
++
+ inline int
+ u_gralloc_mapper_get_plane_info(
+    const struct u_gralloc_buffer_handle *hnd,
+@@ -60,13 +78,13 @@ u_gralloc_mapper_get_plane_info(
+    const native_handle_t *handle = hnd->handle;
+    for (int i = 0; i < handle->numFds; i++) {
+       const int fd = handle->data[i];
+-      struct statfs fs;
+-      if (fstatfs(fd, &fs) != 0) {
++      const int is_dma_buf = u_gralloc_fd_is_dma_buf(fd);
++      if (is_dma_buf < 0) {
+          mesa_logw("Gralloc descriptor %d could not be inspected (errno %d)",
+-                   i, errno);
++                   i, -is_dma_buf);
+          return -EINVAL;
+       }
+-      if (fs.f_type != DMA_BUF_MAGIC) {
++      if (!is_dma_buf) {
+          metadata_fds++;
+          continue;
+       }
+@@ -84,16 +102,16 @@ u_gralloc_mapper_get_plane_info(
+       if (std::any_of(data_fds, data_fds + count, same_buffer))
+          continue;
+ 
++      /* minigbm also keeps its metadata in a DMA-BUF, behind the image data. */
+       if (count == expected_fds) {
+-         mesa_logw("Gralloc layout for %zu planes has more than %u DMA-BUFs",
+-                   layouts.size(), expected_fds);
+-         return -EINVAL;
++         metadata_fds++;
++         continue;
+       }
+       data_fds[count++] = {fd, info};
+    }
+ 
+    if (metadata_fds)
+-      mesa_logd("Skipped %u non-DMA-BUF gralloc descriptors", metadata_fds);
++      mesa_logd("Skipped %u gralloc metadata descriptors", metadata_fds);
+    if (count != expected_fds) {
+       mesa_logw("Gralloc layout for %zu planes requires %u DMA-BUFs, found %u",
+                 layouts.size(), expected_fds, count);
+-- 
+2.47.3
+

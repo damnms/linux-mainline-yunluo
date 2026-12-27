@@ -1,0 +1,123 @@
+From 5058d8c83032066f97b238132d88b889ccf67ba6 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:15:25 +0100
+Subject: [PATCH 3/4] fix(panvk): reset the vertex array of draws that are
+ submitted again
+
+The GPU allocates the vertex packets of a MALLOC_VERTEX job and writes
+their address and strides to the draw descriptor. A job that comes with
+these filled faults with DATA_INVALID_FAULT, so a command buffer drew
+nothing from its second submission on.
+
+Remember the MALLOC_VERTEX jobs of a batch and restore the vertex array
+along with the job headers.
+
+Found with dEQP-VK.glsl.conversions.* on a Mali-G57 (MT6789): 16 of 48
+scalar_to_scalar cases passed, now all of them do.
+---
+ src/panfrost/vulkan/jm/panvk_cmd_buffer.h    |  5 +++++
+ src/panfrost/vulkan/jm/panvk_cmd_jobs.h      |  8 ++++++++
+ src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c |  3 +++
+ src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c  | 16 ++++++++++++++++
+ 4 files changed, 32 insertions(+)
+
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index 0dd363063..f01361161 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -57,6 +57,11 @@ struct panlib_jm_predicate_table;
+ struct panvk_batch {
+    struct list_head node;
+    struct util_dynarray jobs;
++
++   /* The MALLOC_VERTEX jobs among them (v9). The GPU writes the vertex array
++    * of their DCD, which must be reset too when the batch is submitted again. */
++   struct util_dynarray malloc_vertex_jobs;
++
+    struct util_dynarray event_ops;
+    struct pan_jc vtc_jc;
+    struct pan_jc frag_jc;
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_jobs.h b/src/panfrost/vulkan/jm/panvk_cmd_jobs.h
+index b307162c2..c272d70be 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_jobs.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_jobs.h
+@@ -33,6 +33,9 @@
+  *    word 0-3  exception status, first incomplete task, fault pointer.
+  *              Written by the GPU, zeroed by the queue when a batch is
+  *              submitted again (hence batch->jobs).
++ *              A MALLOC_VERTEX job also has the vertex array of its DCD
++ *              written by the GPU, and reset by the queue
++ *              (batch->malloc_vertex_jobs).
+  *    word 4    type (bits 1-7), barrier (bit 8), suppress prefetch (bit 11),
+  *              index (bits 16-31)
+  *    word 5    dependency 1 (bits 0-15), dependency 2 (bits 16-31): indices
+@@ -325,6 +328,11 @@ jm_queue_job(struct panvk_batch *batch, enum mali_job_type type,
+    /* Rule 2 */
+    util_dynarray_append(&batch->jobs, job->cpu);
+ 
++#if PAN_ARCH >= 9
++   if (type == MALI_JOB_TYPE_MALLOC_VERTEX)
++      util_dynarray_append(&batch->malloc_vertex_jobs, job->cpu);
++#endif
++
+    /* Rule 4b bookkeeping */
+    if (!suppress_prefetch)
+       batch->no_prefetch_from = 0;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 4d42c2ddf..68453adfe 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -447,6 +447,7 @@ panvk_per_arch(cmd_open_batch)(struct panvk_cmd_buffer *cmdbuf)
+       vk_zalloc(&cmdbuf->vk.pool->alloc, sizeof(*cmdbuf->cur_batch), 8,
+                 VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+    cmdbuf->cur_batch->jobs = UTIL_DYNARRAY_INIT;
++   cmdbuf->cur_batch->malloc_vertex_jobs = UTIL_DYNARRAY_INIT;
+    cmdbuf->cur_batch->event_ops = UTIL_DYNARRAY_INIT;
+    cmdbuf->cur_batch->deferred_writes = UTIL_DYNARRAY_INIT;
+    cmdbuf->cur_batch->cmdbuf = cmdbuf;
+@@ -665,6 +666,7 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
+    list_for_each_entry_safe(struct panvk_batch, batch, &cmdbuf->batches, node) {
+       list_del(&batch->node);
+       util_dynarray_fini(&batch->jobs);
++      util_dynarray_fini(&batch->malloc_vertex_jobs);
+       util_dynarray_fini(&batch->event_ops);
+ 
+       vk_free(&cmdbuf->vk.pool->alloc, batch);
+@@ -688,6 +690,7 @@ panvk_destroy_cmdbuf(struct vk_command_buffer *vk_cmdbuf)
+    list_for_each_entry_safe(struct panvk_batch, batch, &cmdbuf->batches, node) {
+       list_del(&batch->node);
+       util_dynarray_fini(&batch->jobs);
++      util_dynarray_fini(&batch->malloc_vertex_jobs);
+       util_dynarray_fini(&batch->event_ops);
+ 
+       vk_free(&cmdbuf->vk.pool->alloc, batch);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index f13b46adf..99bad903d 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -56,6 +56,22 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+       util_dynarray_foreach(&batch->jobs, void *, job)
+          memset((*job), 0, 4 * 4);
+ 
++#if PAN_ARCH >= 9
++      /* The GPU allocates the vertex packets of a MALLOC_VERTEX job and writes
++       * where they are and their strides in the DCD. It faults with
++       * DATA_INVALID_FAULT on a job that comes with this already filled:
++       * restore what pack_dcd() wrote. */
++      util_dynarray_foreach(&batch->malloc_vertex_jobs, void *, job) {
++         struct mali_draw_packed *dcd =
++            pan_section_ptr(*job, MALLOC_VERTEX_JOB, DRAW);
++
++         pan_pack((struct mali_vertex_array_packed *)&dcd->opaque[2],
++                  VERTEX_ARRAY, cfg) {
++            cfg.packet = true;
++         }
++      }
++#endif
++
+       /* Reset the tiler before re-issuing the batch */
+       if (batch->tiler.ctx_descs.cpu) {
+          memcpy(batch->tiler.heap_desc.cpu, &batch->tiler.heap_templ,
+-- 
+2.47.3
+

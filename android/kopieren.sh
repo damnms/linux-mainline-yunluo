@@ -60,7 +60,7 @@ if grep -qx 'YUNLUO_VULKAN := true' "$hier/geraet/schalter.mk"; then
 	v=${VULKAN:-$neben/yunluo-vulkan/ausgabe/vulkan.panfrost.so}
 	[ -f "$v" ] || { echo "Vulkan: Bibliothek fehlt: $v"; exit 1; }
 	# Nur Geaendertes ersetzen, eine neue Zeit an Android.bp loest eine Soong-Analyse aus
-	rsync -rp --checksum --delete --exclude=/vulkan.panfrost.so "$hier/vulkan/" "$ziel/vulkan/"
+	rsync -rp --checksum --delete --exclude=/vulkan.panfrost.so --exclude=/mesa "$hier/vulkan/" "$ziel/vulkan/"
 	rsync -Lp --checksum "$v" "$ziel/vulkan/vulkan.panfrost.so"
 else
 	rm -rf "$ziel/vulkan"

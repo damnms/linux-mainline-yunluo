@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="title">Vulkan</string>
+    <string name="summary">Graphics for games and emulators, experimental</string>
+    <string name="use_vulkan">Use Vulkan</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="after_restart">Changes after a restart</string>
+    <string name="footer">Some games and emulators need Vulkan or run faster with it. The driver is new and not certified: apps can show wrong pictures or crash. If something looks wrong, turn it off again.\n\nAndroid itself keeps using OpenGL.</string>
+    <string name="restart_title">Restart now?</string>
+    <string name="restart_text">The change needs a restart.</string>
+    <string name="restart_now">Restart</string>
+    <string name="restart_later">Later</string>
+</resources>
