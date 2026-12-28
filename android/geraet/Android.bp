@@ -30,20 +30,6 @@ prebuilt_etc {
     vendor: true,
 }
 
-// Dienste der Entwicklungsversion: adb root, Log auf der Karte, USB-Konsole der Vorstufe
-prebuilt_etc {
-    name: "init.yunluo.entwicklung.rc",
-    src: "init/init.yunluo.entwicklung.rc",
-    sub_dir: "init",
-    vendor: true,
-}
-
-sh_binary {
-    name: "yunluo-entwicklung.sh",
-    src: "init/yunluo-entwicklung.sh",
-    vendor: true,
-}
-
 // Quellen: android/vorstufe, kopieren.sh legt sie her
 cc_binary {
     name: "yunluo-slotgut",

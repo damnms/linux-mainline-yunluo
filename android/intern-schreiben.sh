@@ -1,9 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# intern-schreiben.sh [sichern|misc|super|metadata|daten|leeren]...: Android auf den internen Speicher legen. Auf dem Tablet laeuft das Mini-Linux,
-# interner Speicher an ("intern"), fuer "daten" auch die Karte ("karte 2"). Vorgabe: sichern super metadata daten.
+# intern-schreiben.sh [sichern|misc|super|metadata|leeren]...: Android auf den internen Speicher legen. Auf dem Tablet laeuft das Mini-Linux,
+# interner Speicher an ("intern"). Vorgabe: sichern super.
 # Slot A bleibt in super liegen: seine Tabelle und seine Partitionen aendern sich nicht (werkzeuge/super-slot-b.py).
-# "daten" kopiert userdata der microSD auf den internen Speicher, damit sind die Daten des bisherigen Systems auf Slot A weg.
 # "misc" sichert misc jedes Mal neu und prueft, dass der Zaehler der Fehlstarts dort nichts ueberdeckt. Vor der ersten Vorstufe, die dort zaehlt.
 # "leeren" loescht alle Daten von Android samt ihrem Schluessel in metadata: Es legt /data beim naechsten Start neu und verschluesselt an (metadata_encryption in fstab.yunluo). Am Tablet macht das "Alle Daten loeschen" in den Einstellungen (android/vorstufe/werksreset).
 # Noetig beim Wechsel von einem System ohne diese Verschluesselung, sonst schreibt Android das ganze /data beim ersten Start um. Ebenso bei jedem Wechsel
@@ -13,7 +12,7 @@ set -euo pipefail
 hier=$(cd "$(dirname "$0")" && pwd); w=$hier/../werkzeuge; neben=$(cd "$hier/../.." && pwd); ablage=${ABLAGE:-$neben/yunluo-intern-sicherung}
 bau=${LINEAGE:-$neben/lineage}/out-mainline; bild=${BILD:-$bau/target/product/yunluo_mainline}
 t=$(mktemp -d "$neben/intern-XXXX"); trap 'rm -rf "$t"' EXIT
-# Setzt P: Partition NAME am Laufwerk ART (sd: LUN 2 des UFS, mmcblk: microSD)
+# Setzt P: Partition NAME am Laufwerk ART (sd: LUN 2 des UFS)
 teil() { echo "U=\$(grep -lx PARTNAME=$2 /sys/block/$1*/$1*/uevent); [ -n \"\$U\" ] || { echo keine Partition $2; exit 1; }; U=\${U%/uevent}; P=/dev/\${U##*/}; "; }
 offen() { echo "[ \$(blockdev --getro \$P) = 0 ] || { echo \$P schreibgeschuetzt; exit 1; }; "; }
 hole() { # NAME ZIEL [BYTES]: Partition lesen, Pruefsumme am Tablet und hier
@@ -42,7 +41,7 @@ P
 	"$w/stroemen.py" "$t/$1.gz" "$(teil sd "$4")$(offen)gunzip | for x in $(tr "\n" " " <"$t/liste"); do dd of=\$P bs=1M seek=\$(($3 / 2048 + \${x%:*})) count=\${x#*:} conv=notrunc iflag=fullblock 2>/dev/null || echo FEHLER \$x; done; sync; echo 3 >/proc/sys/vm/drop_caches; dd if=\$P bs=4096 skip=$(($3 / 8)) count=$((n / 4096)) 2>/dev/null | sha256sum" | tee "$t/log"
 	grep -q "$soll" "$t/log" && echo "$1: Pruefsumme gleich" || { echo "$1: PRUEFSUMME FALSCH"; exit 1; }
 }
-for a in ${*:-sichern super metadata daten}; do
+for a in ${*:-sichern super}; do
 	case $a in
 	sichern) mkdir -p "$ablage"
 		[ ! -e "$ablage/super-kopf.img" ] || { echo "Sicherung liegt schon in $ablage"; continue; }
@@ -67,21 +66,5 @@ for a in ${*:-sichern super metadata daten}; do
 		# Android legt /data neu an, wenn im ersten Block nur Nullen stehen
 		"$w/stroemen.py" - "$(teil sd userdata)$(offen)dd if=/dev/zero of=\$P bs=1M count=16 conv=fsync 2>/dev/null; echo 3 >/proc/sys/vm/drop_caches; [ \$(head -c 16777216 \$P | tr -d \"\\000\" | wc -c) = 0 ] && echo USERDATA-LEER" | tee "$t/log"
 		grep -q "^USERDATA-LEER" "$t/log" || { echo "userdata nicht geleert"; exit 1; } ;;
-	daten) # Nur belegte Segmente kopieren, vergroessern (das Dateisystem ist so gross wie die Partition der Karte), Dateien vergleichen
-		"$hier/f2fs/bauen.sh" "$t/fsck"; gzip -c "$t/fsck" >"$t/fsck.gz"
-		"$w/stroemen.py" "$t/fsck.gz" "$(teil mmcblk userdata) K=\$P; $(teil sd userdata) I=\$P; $(offen) $(cat <<'T'
-rm -rf /run/f2fs; mkdir /run/f2fs; cd /run/f2fs; gunzip >fsck.f2fs; chmod 755 fsck.f2fs; ln -sf fsck.f2fs dump.f2fs; ln -sf fsck.f2fs resize.f2fs; export F2FS_PRUEFEN=1
-./dump.f2fs -f -d 1 -s 0~-1 $K >sit.log 2>&1; H=$(awk "/^main_blkaddr/{print \$(NF-0)+0; exit}" sit.log | tr -d "]")
-[ "$H" -gt 0 ] && [ $((H % 512)) = 0 ] || { echo main_blkaddr unklar: $H; exit 1; }
-awk -v h=$((H / 512)) "NR==1{a=0;l=h} /^segno:/{gsub(/segno:|vblocks:/,\" \"); if (\$2>0) { if (\$1+h==a+l) l++; else {print a,l; a=\$1+h; l=1} }} END{print a,l}" dump_sit >stuecke
-awk "{s+=\$2} END{print s*2, \"MiB in\", NR, \"Stuecken\"}" stuecke
-while read a l; do dd if=$K of=$I bs=2M skip=$a seek=$a count=$l conv=notrunc 2>/dev/null || { echo FEHLER bei Segment $a; exit 1; }; done <stuecke
-sync; echo 3 >/proc/sys/vm/drop_caches
-./dump.f2fs -f -r $K | grep "^I " >karte.liste & ./resize.f2fs -F $I >resize.log 2>&1 || { tail -5 resize.log; exit 1; }
-sync; echo 3 >/proc/sys/vm/drop_caches
-./dump.f2fs -f -r $I | grep "^I " >intern.liste & ./fsck.f2fs -f $I >fsck.log 2>&1 || { grep -e Fail -e ASSERT fsck.log; echo DATEISYSTEM FEHLERHAFT; exit 1; }; wait
-[ $(wc -l <karte.liste) -gt 100 ] && cmp karte.liste intern.liste && ! grep -v " 0$" intern.liste && echo Dateisystem in Ordnung, $(wc -l <intern.liste) Dateien gleich || { diff karte.liste intern.liste | head; echo DATEN VERSCHIEDEN; exit 1; }
-T
-)" ;;
 	esac
 done

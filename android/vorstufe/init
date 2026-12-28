@@ -9,6 +9,8 @@ $B mkdir -p /dev; [ -c /dev/null ] || $B mknod /dev/null c 1 3
 $B setsid $B unshare -m $B sh /rettung/start &
 # Warten, bis die Rettung ohne die Ramdisk auskommt, hoechstens 30 s (der interne Speicher meldet sich spaeter)
 read -t 30 x <&3
-# Vor einem Werksreset fragt sie mit "warte": Erst danach darf Android an /data. Haengt er, startet der Watchdog neu
-[ "$x" != warte ] || { echo los >/rettung/los; read x <&3; }
+# Vor einem Werksreset und vor dem Recovery fragt sie mit "warte": Erst danach darf Android an /data. Haengt es, startet der Watchdog neu
+while [ "$x" = warte ]; do echo los >/rettung/los; read x w <&3; done
+# "recovery GERAET GROESSE": Statt Android startet das Recovery aus der Partition boot
+[ "$x" != recovery ] || exec $B sh /rettung/umstieg $w 3>&-
 exec /init.android "$@" 3>&-

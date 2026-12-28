@@ -1,10 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# android-start.sh RAMDISK ZIEL [intern [SCHALTER...]]: Android-Kernel mit eingebetteter Ramdisk, Vorstufe und Bootconfig bauen (out-android-start),
-# daraus ZIEL/boot_b.img. Mit "intern" startet Android vom internen Speicher (android/bootconfig-intern) statt von der microSD.
+# android-start.sh RAMDISK ZIEL intern [SCHALTER...]: Android-Kernel mit eingebetteter Ramdisk, Vorstufe und Bootconfig bauen (out-android-start-intern-alltag),
+# daraus ZIEL/boot_b.img. Android startet vom internen Speicher (android/bootconfig-intern), mit gehaertetem Kernel (android-alltag.config),
+# ohne Kernelmeldungen auf dem Bildschirm, mit echter Seriennummer und ohne USB-Konsole.
 # Schalter, ohne neuen Android-Bau; das Startbild bleibt Partner des Systems aus demselben Bau:
-#   permissive     SELinux nur meldend, als Rueckweg: ohne adb laesst sich ein Verbot beim Start nicht beheben
-#   ruhig          beim Starten und Ausschalten keine Kernelmeldungen auf dem Bildschirm. Log und Text nach einem Absturz bleiben
 #   encoder        H.264 in Hardware aufnehmen
 #   funk-offen     WLAN und Bluetooth mit den offenen Treibern (mt7615e, btmtkuart) statt mit denen von MediaTek.
 #                  Das System enthaelt beide, yunluo-funk.sh richtet sich nach dem Geraetebaum im Startbild
@@ -15,9 +14,9 @@
 #   schlaf-a, -c, -d, -e       Stufen des tiefen Schlafs, einzeln: USB im Schlaf aus und Kabel weckt; MCUSYS aus; 26 MHz aus; tiefer Leerlauf.
 #                  Stehen als yunluo_sleep.stages in der Befehlszeile, im Betrieb umschaltbar in /sys/module/yunluo_sleep/parameters/stages
 #   schlaf-b1, -b2, -b3        unbenutzte Regler, Takte, Domaenen nach dem Start abschalten, schlaf-b ist alles drei. Nur im Startbild
-#   alltag         Startbild der Alltagsversion: gehaerteter Kernel (android-alltag.config), ruhig, echte Seriennummer, ohne USB-Konsole.
-#                  Nur mit dem System aus ART=user android/bauen.sh, dessen Module zu diesem Kernel gehoeren
-#   cfi-melden     mit alltag: der Kernel meldet einen Aufruf mit falschem Typ (CFI) und laeuft weiter, statt anzuhalten. Fuer den ersten Test
+#   cfi-melden     der Kernel meldet einen Aufruf mit falschem Typ (CFI) und laeuft weiter, statt anzuhalten. Fuer den ersten Test
+#   schlaf-melden  nur zum Messen: der Kernel nennt in /sys/power/pm_wakeup_irq, was zuletzt geweckt hat
+#   ufs-sparen-0, -2           Stromsparen des internen Speichers: 0 aus, Vorgabe 1 schaltet Takte ab, 2 soll auch den Speicher selbst schlafen legen. Das tat es am Tablet nicht
 #   ohne-vulkan    Vulkan aus, auch wenn es am Tablet eingeschaltet ist: Rueckweg, falls Android damit nicht startet
 # LINEAGE=ORDNER: LineageOS-Baum mit clang und mkbootimg, Vorgabe lineage neben dem Projektordner.
 # RAMDISK ist ramdisk.img aus dem Android-Bau oder ein Ordner (Test in QEMU).
@@ -25,8 +24,7 @@ set -eu
 hier=$(cd "$(dirname "$0")" && pwd); wurzel=$(cd "$hier/.." && pwd)
 baum=${LINEAGE:-$(cd "$wurzel/.." && pwd)/lineage}; werk=$baum/prebuilts; r=$hier/android-ramdisk
 # Dienste und Pakete der Bauart stecken im System, hier passt nur die Ramdisk dazu
-alltag=; case " $* " in *" alltag "*) alltag=ja ;; esac
-[ -z "$alltag" ] || [ "${3:-}" = intern ] || { echo "alltag gibt es nur mit intern"; exit 1; }
+[ "${3:-}" = intern ] || { sed -n 3,5p "$0"; exit 1; }
 rm -rf "$r"; mkdir -p "$r" "$2"
 if [ -d "$1" ]; then cp -a "$1/." "$r/"; else gzip -dc "$1" | (cd "$r" && cpio -idm --quiet --no-absolute-filenames -f 'dev/*'); fi
 [ -e "$r/init" ] || { echo "kein /init in der Ramdisk"; exit 1; }
@@ -43,23 +41,17 @@ nod /dev/urandom 0600 0 0 c 1 9
 nod /dev/kmsg 0600 0 0 c 1 11
 K
 cp "$wurzel/android/vorstufe/init" "$r/init"; chmod 755 "$r/init"
-cp "$wurzel/android/vorstufe/start" "$wurzel/android/vorstufe/vorlauf" "$wurzel/android/vorstufe/rettung" "$wurzel/android/vorstufe/intern" "$wurzel/android/vorstufe/werksreset" "$wurzel/mini-linux/busybox" "$wurzel/mini-linux/neustart" "$r/rettung/"
-for p in kmsglog wechsel rueckfall; do aarch64-linux-gnu-gcc -O2 -static -s -Wall -Wextra -o "$r/rettung/$p" "$wurzel/android/vorstufe/$p.c"; done
+cp "$wurzel/android/vorstufe/start" "$wurzel/android/vorstufe/vorlauf" "$wurzel/android/vorstufe/rettung" "$wurzel/android/vorstufe/intern" "$wurzel/android/vorstufe/werksreset" "$wurzel/android/vorstufe/nachricht" "$wurzel/android/vorstufe/recovery" "$wurzel/android/recovery/umstieg" "$wurzel/mini-linux/busybox" "$wurzel/mini-linux/neustart" "$r/rettung/"
+for p in wechsel rueckfall; do aarch64-linux-gnu-gcc -O2 -static -s -Wall -Wextra -o "$r/rettung/$p" "$wurzel/android/vorstufe/$p.c"; done
 chmod 755 "$r"/rettung/*
-[ -z "$alltag" ] || : >"$r/rettung/alltag"
-bc=$wurzel/android/bootconfig${3:+-$3}
-tausch=; tee=; rpmb=; stufen=; cfi=; dtb=mt8781-xiaomi-yunluo; n=0; for a; do
+bc=$hier/bootconfig-schalter
+# Die Seriennummer kommt vom Bootloader. Programme duerfen das Kernel-Log nicht fluten. Kein blinkender Strich auf dem leeren Bildschirm
+sed '/^androidboot.serialno = /d; /^kernel.printk.devkmsg = /d' "$wurzel/android/bootconfig-intern" >"$bc"; echo 'kernel.vt.global_cursor_default = 0' >>"$bc"
+tausch=loglevel=7:loglevel=1; tee=; rpmb=; stufen=; cfi=; wecken=; dtb=mt8781-xiaomi-yunluo; n=0; for a; do
 	n=$((n + 1)); [ $n -gt 3 ] || continue
-	[ "$bc" = "$hier/bootconfig-schalter" ] || { cp "$bc" "$hier/bootconfig-schalter"; bc=$hier/bootconfig-schalter; }
 	case $a in
-	# Ohne SELINUX_DEVELOP gibt es kein "nur melden"
-	permissive) [ -z "$alltag" ] || { echo "permissive geht im Alltag nicht"; exit 1; }
-		sed -i 's/^androidboot.selinux = .*/androidboot.selinux = "permissive"/' "$bc"; grep -q 'selinux = "permissive"' "$bc" ;;
-	# Dazu kein blinkender Strich auf dem leeren Bildschirm und keine Eingabezeile von Androids Shell auf /dev/console
-	ruhig) tausch="$tausch loglevel=7:loglevel=1"; printf '%s\n' 'kernel.vt.global_cursor_default = 0' 'androidboot.serialconsole = "0"' >>"$bc" ;;
-	# Die Seriennummer kommt vom Bootloader. Programme duerfen das Kernel-Log nicht mehr fluten
-	alltag) tausch="$tausch loglevel=7:loglevel=1"; sed -i '/^androidboot.serialno = /d; /^kernel.printk.devkmsg = /d' "$bc"; echo 'kernel.vt.global_cursor_default = 0' >>"$bc" ;;
-	cfi-melden) [ -n "$alltag" ] || { echo "cfi-melden gibt es nur mit alltag"; exit 1; }; cfi=ja ;;
+	cfi-melden) cfi=ja ;;
+	schlaf-melden) wecken=ja ;;
 	encoder) echo 'androidboot.yunluo.encoder = "1"' >>"$bc" ;;
 	ohne-widevine) sed -i '/^androidboot.product.hardware.sku = "widevine"$/d' "$bc" ;;
 	funk-offen) dtb=mt8781-xiaomi-yunluo-mt76 ;;
@@ -70,6 +62,7 @@ tausch=; tee=; rpmb=; stufen=; cfi=; dtb=mt8781-xiaomi-yunluo; n=0; for a; do
 	schlaf-b2) tausch="$tausch clk_ignore_unused:" ;;
 	schlaf-b3) tausch="$tausch pd_ignore_unused:" ;;
 	schlaf-b) tausch="$tausch regulator_ignore_unused: clk_ignore_unused: pd_ignore_unused:" ;;
+	ufs-sparen-[02]) sed -i "s/^kernel.ufs_mediatek.powersave = .*/kernel.ufs_mediatek.powersave = ${a#ufs-sparen-}/" "$bc" ;;
 	ohne-vulkan) echo 'androidboot.yunluo.vulkan = "0"' >>"$bc" ;;
 	*) echo "unbekannter Schalter: $a"; exit 1 ;;
 	esac
@@ -88,9 +81,10 @@ K
 	[ -z "$rpmb" ] || echo 'androidboot.yunluo.rpmb = "1"' >>"$bc"
 fi
 { cat "$hier/android.config"
-[ -z "${3:-}" ] || grep -hv '^#' "$hier/android-$3.config"
-[ -z "$alltag" ] || sed "s,@BAU@,$hier," "$hier/android-alltag.config"
+grep -hv '^#' "$hier/android-intern.config"
+sed "s,@BAU@,$hier," "$hier/android-alltag.config"
 [ -z "$cfi" ] || echo CONFIG_CFI_PERMISSIVE=y
+[ -z "$wecken" ] || printf 'CONFIG_PM_DEBUG=y\nCONFIG_PM_SLEEP_DEBUG=y\n'
 echo "CONFIG_ARM64_EMBEDDED_DTB_FILE=\"arch/arm64/boot/dts/mediatek/$dtb.dtb\""
 echo "CONFIG_INITRAMFS_SOURCE=\"$r $hier/android-knoten.txt\""
 echo "CONFIG_INITRAMFS_ROOT_UID=$(id -u)"
@@ -98,8 +92,8 @@ echo "CONFIG_INITRAMFS_ROOT_GID=$(id -g)"
 echo "CONFIG_BOOT_CONFIG_FORCE=y"
 echo "CONFIG_BOOT_CONFIG_EMBED=y"
 echo "CONFIG_BOOT_CONFIG_EMBED_FILE=\"$bc\""; } >"$hier/android-start.config"
-aus=out-android-start${3:+-$3}${alltag:+-alltag}
-[ -z "$alltag" ] || "$hier/modulschluessel.sh"
+aus=out-android-start-intern-alltag
+"$hier/modulschluessel.sh"
 clang=$werk/clang/host/linux-x86/clang-r547379
 export PATH="$clang/bin:$PATH" LIBCLANG_PATH="$clang/lib" KBUILD_BUILD_USER=bau KBUILD_BUILD_HOST=yunluo LOCALVERSION=
 export LLVM_BAU="LLVM=1 RUSTC=$HOME/.cargo/bin/rustc BINDGEN=$werk/clang-tools/linux-x86/bin/bindgen KRUSTFLAGS=--remap-path-prefix=$HOME/.rustup=/rustup"

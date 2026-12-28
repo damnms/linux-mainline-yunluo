@@ -24,7 +24,7 @@ done
 [ "$(seit)" -ge $(($(date +%s) - a - 5)) ] && soll "WLAN ohne Unterbrechung" ja ja || soll "WLAN ohne Unterbrechung" nein ja
 # Zuerst der Hotspot, dann das WLAN: Er zieht auf dessen Kanal um. Auf einem Radarkanal bleibt er, wo er ist
 svc wifi disable; sleep 3; an 2; soll "Hotspot ohne WLAN" "$(art wlan1)" AP; echo "       Hotspot auf Kanal $(kanal wlan1)"
-svc wifi enable; bis wlan verbunden 40; bis 'passt 2' ja 30; soll "Hotspot auf $(kanal wlan1) neben WLAN auf $(kanal wlan0)" "$(art wlan1) $(passt 2), WLAN $(wlan), Router $(gegen)" "AP ja, WLAN verbunden, Router erreichbar"
+svc wifi enable; bis wlan verbunden 40; bis 'passt 2' ja 30; bis gegen erreichbar 15; soll "Hotspot auf $(kanal wlan1) neben WLAN auf $(kanal wlan0)" "$(art wlan1) $(passt 2), WLAN $(wlan), Router $(gegen)" "AP ja, WLAN verbunden, Router erreichbar"
 aus; sleep 2; soll "WLAN bleibt nach dem Hotspot" "$(wlan)" verbunden
 soll "SELinux-Meldungen von yunluo-funk.sh und iw" "$(dmesg | grep -c 'avc: *denied.*yunluo_start')" 0
 soll "Kernelfehler" "$(dmesg | grep -cE 'BUG:|Oops|Call trace|cut here')" 0

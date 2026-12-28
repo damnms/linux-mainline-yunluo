@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# umstieg GERAET GROESSE: Prozess 1 macht aus der Ramdisk von Android die des Recovery und startet dessen init. Aufgerufen von android/vorstufe/init.
+# Das Archiv hat "recovery" in der Vorstufe schon geprueft. Geht hier etwas schief: Neustart, dann startet das System (Merker in misc).
+B=/rettung/busybox
+exec </dev/null
+$B mkdir -p /proc /sys; $B mount -t proc proc /proc; $B mount -t sysfs sysfs /sys
+[ -c /dev/kmsg ] || $B mknod -m 600 /dev/kmsg c 1 11
+exec >/dev/kmsg 2>&1
+sag() { echo "<3>rettung: Recovery: $*"; }
+ende() { sag "$*, Neustart"; $B sleep 1; /rettung/neustart; $B sleep 60; }
+$B mknod -m 600 /dev/start b $(echo $1 | $B tr : ' ') || ende "kein Geraet fuer das Startbild"
+# Androids Ramdisk weg, bis auf die Vorstufe
+for f in /* /.[!.]*; do case $f in /rettung | /dev | /proc | /sys) ;; *) $B rm -rf "$f" ;; esac; done
+$B dd if=/dev/start bs=4096 skip=8193 count=$((($2 + 4095) / 4096)) 2>/dev/null | $B head -c $2 | $B unxz | (cd / && $B cpio -idmu) 2>/dev/null
+$B rm /dev/start
+[ -x /system/bin/init ] && [ -s /yunluo/module.sh ] && [ -s /sepolicy ] || ende "nicht ausgepackt"
+$B sh /yunluo/module.sh || ende "Treiber fehlen"
+$B umount /sys; $B umount /proc
+$B rm -rf /rettung
+exec /init 0</dev/null >/dev/null 2>&1

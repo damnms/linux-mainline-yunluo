@@ -23,10 +23,20 @@ super_partition_groups=main
 super_main_group_size=4290772992
 super_main_partition_list=$teile
 D
+# Nach dem Schreiben bindet update_engine das neue System ein. Dabei kopiert backuptool_ab von LineageOS, was addon.d nennt (Google-Apps),
+# aber nur in userdebug und nur, wenn jemand system im Recovery beschrieben hat. Danach laeuft otapreopt_script wie im normalen ROM.
+# Nicht im Installations-ZIP: Im Recovery laeuft backuptool_ab nie
+cat >"$t/danach" <<D
+RUN_POSTINSTALL_system=true
+POSTINSTALL_PATH_system=system/bin/otapreopt_script
+FILESYSTEM_TYPE_system=ext4
+POSTINSTALL_OPTIONAL_system=true
+D
+danach=; [ -n "${DAZU:-}" ] || danach=--new_postinstall_config_file=$t/danach
 namen=boot; bilder=$b; for n in $teile; do namen=$namen:$n; bilder=$bilder:$p/$n.img; done
 [ -z "${DAZU:-}" ] || for f in "$DAZU"/*.img; do n=${f##*/}; namen=$namen:${n%.img}; bilder=$bilder:$f; done
 g() { "$h/bin/delta_generator" "$@" >>"$t/log" 2>&1 || { tail -20 "$t/log"; exit 1; }; }
-g --partition_names="$namen" --new_partitions="$bilder" --dynamic_partition_info_file="$t/dynamisch" --max_timestamp="$zeit" --out_file="$t/roh"
+g --partition_names="$namen" --new_partitions="$bilder" --dynamic_partition_info_file="$t/dynamisch" --max_timestamp="$zeit" ${danach:+"$danach"} --out_file="$t/roh"
 # Der Schluessel hat 2048 Bit, die Unterschrift 256 Bytes
 g --in_file="$t/roh" --signature_size=256 --out_hash_file="$t/h" --out_metadata_hash_file="$t/mh"
 openssl pkcs8 -in "$k.pk8" -inform DER -nocrypt -out "$t/pem"

@@ -2,6 +2,7 @@
 # standby.sh [-w] [KURZ LANG PAARE]: Standby-Strom am Tablet, mit dem Grund fuer einen hohen Wert. Vorgabe 15 60 1. Aufruf vom PC: ../standby.sh
 # -w: Der Watchdog laeuft im Schlaf weiter und startet ein haengendes Tablet nach 31 s neu, deshalb hoechstens 20 s Schlaf
 # Ein Paar sind zwei Schlafphasen verschiedener Laenge. Ihre Differenz enthaelt weder Einschlafen noch Aufwachen.
+# Das Kabel darf stecken: USB ist dafuer keine Weckquelle, der Lader ohne Eingang. Ob Android ohne Kabel von selbst schlafen bleibt, sagt das nicht, dafuer gibt es weckgrund.sh
 # Laeuft als root auf dem Tablet, Ergebnis: /data/local/tmp/schlafmess.txt
 w=; [ "$1" != -w ] || { w=1; shift; }
 k=${1:-15}; l=${2:-60}; n=${3:-1}; [ -z "$w" ] || [ $l -le 20 ] || { echo 'mit -w hoechstens 20 s'; exit 1; }

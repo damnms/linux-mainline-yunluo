@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-# Android auf der microSD. Partitionen: android/karte.sfdisk
 system      /system      ext4  ro,noatime  wait,slotselect,logical,first_stage_mount
 system_ext  /system_ext  ext4  ro,noatime  wait,slotselect,logical,first_stage_mount
 product     /product     ext4  ro,noatime  wait,slotselect,logical,first_stage_mount

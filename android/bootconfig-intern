@@ -19,3 +19,5 @@ yunluo.speicher = "intern"
 kernel.scsi_mod.scan = "manual"
 kernel.ufshcd_core.write_lun = 2
 kernel.ufs_mediatek.plain = 1
+# Takte des Speichers aus, wenn er nichts zu tun hat: wach mit dunklem Bildschirm 46 statt 58 mA
+kernel.ufs_mediatek.powersave = 1

@@ -44,14 +44,14 @@ def vor(stelle, was, text=RESET): assert text.count(stelle) == 1, stelle; return
 DD = 'dd if=/dev/zero of=/dev/userdata bs=1M count=16'; assert RESET.count(DD) == 1
 AUSFALL = {'vor dem Loeschen des Schluessels': vor('for f in /m/*', STROM), 'metadata noch eingebunden': vor('sync; fstrim /m', STROM), 'nur der Schluessel weg': vor('# Android legt /data neu', STROM),
     'mitten in userdata': vor(DD, DD.replace('16', '5') + ' conv=notrunc,fsync 2>/dev/null\n' + STROM), 'vor dem Entfernen der Nachricht': vor('leere || fehler', STROM)}
-# Fall: Alltagsversion, Nachricht, was danach gilt
-FAELLE = {'alltag': (True, ANDROID, 'geloescht'), 'entwicklung': (False, ANDROID, 'geloescht'), 'alle Zusaetze': (True, nachricht('--shutdown_after', '--wipe_data', '--reason=Gerät weg', '--locale=de', '--keep_memtag_mode'), 'geloescht'),
-    **{f'Strom weg {n}': (True, ANDROID, 'geloescht') for n in AUSFALL}, 'dauert 35 s': (False, ANDROID, 'geloescht'),
-    'leer': (True, b'', 'bleibt'), 'mit Rueckfrage': (False, nachricht('--prompt_and_wipe_data', '--reason=init_user0_failed'), 'bleibt'), 'Sideload': (True, nachricht('--sideload_auto_reboot'), 'bleibt'),
-    'nur recovery': (True, nachricht(text=b''), 'bleibt'), 'anderes Dateisystem': (True, nachricht('--wipe_data', '--reformat_data=ext4'), 'bleibt'), 'aehnlich': (True, nachricht('--wipe_data_with_tpm_check', '--wipe_data=1', ' --wipe_data', 'x--wipe_data'), 'bleibt'),
-    'anderer Befehl': (True, nachricht('--wipe_data', befehl=b'bootonce-bootloader'), 'bleibt'), 'Zufall': (True, os.urandom(2048), 'bleibt'), 'falscher Anfang': (True, nachricht(text=b'recover\n--wipe_data\n'), 'bleibt'),
-    'ohne Ende': (True, nachricht(text=b'recovery\n--wipe_data\n--reason='.ljust(768, b'x')), 'bleibt'), 'Rest dahinter': (True, nachricht('--wipe_data', rest=b'--wipe_data\n'), 'bleibt'), 'Steuerzeichen': (True, nachricht('--wipe_data', '--reason=\x07'), 'bleibt'),
-    'Android wartet nicht': (True, ANDROID, 'spaeter'), 'metadata kaputt': (True, ANDROID, 'Bootloader')}
+# Fall: Nachricht, was danach gilt
+FAELLE = {'normal': (ANDROID, 'geloescht'), 'alle Zusaetze': (nachricht('--shutdown_after', '--wipe_data', '--reason=Gerät weg', '--locale=de', '--keep_memtag_mode'), 'geloescht'),
+    **{f'Strom weg {n}': (ANDROID, 'geloescht') for n in AUSFALL}, 'dauert 35 s': (ANDROID, 'geloescht'),
+    'leer': (b'', 'bleibt'), 'mit Rueckfrage': (nachricht('--prompt_and_wipe_data', '--reason=init_user0_failed'), 'bleibt'), 'Sideload': (nachricht('--sideload_auto_reboot'), 'bleibt'),
+    'nur recovery': (nachricht(text=b''), 'bleibt'), 'anderes Dateisystem': (nachricht('--wipe_data', '--reformat_data=ext4'), 'bleibt'), 'aehnlich': (nachricht('--wipe_data_with_tpm_check', '--wipe_data=1', ' --wipe_data', 'x--wipe_data'), 'bleibt'),
+    'anderer Befehl': (nachricht('--wipe_data', befehl=b'bootonce-bootloader'), 'bleibt'), 'Zufall': (os.urandom(2048), 'bleibt'), 'falscher Anfang': (nachricht(text=b'recover\n--wipe_data\n'), 'bleibt'),
+    'ohne Ende': (nachricht(text=b'recovery\n--wipe_data\n--reason='.ljust(768, b'x')), 'bleibt'), 'Rest dahinter': (nachricht('--wipe_data', rest=b'--wipe_data\n'), 'bleibt'), 'Steuerzeichen': (nachricht('--wipe_data', '--reason=\x07'), 'bleibt'),
+    'Android wartet nicht': (ANDROID, 'spaeter'), 'metadata kaputt': (ANDROID, 'Bootloader')}
 GROESSE = {'misc': 4, 'metadata': 16, 'nvdata': 4, 'userdata': 24}; SCHLUESSEL = b'GEHEIM' + os.urandom(58); FUNK = os.urandom(2050), os.urandom(440)
 def ext4(mib, dateien, befehle=''):
     with tempfile.TemporaryDirectory() as t:
@@ -62,19 +62,19 @@ def ext4(mib, dateien, befehle=''):
 def stand(lu):
     r = open(lu[2], 'rb').read(); return {n: r[a:a + g] for n, (a, g) in v.teile(lu[2]).items()} | {f'LUN {i}': open(lu[i], 'rb').read() for i in (0, 1)}
 def fall(name):
-    alltag, n, soll = FAELLE[name]; dazu = {'yunluo-funk.sh': open(f'{W}/android/geraet/init/yunluo-funk.sh').read()}; r = f'{d}/r-{name}'
+    n, soll = FAELLE[name]; dazu = {'yunluo-funk.sh': open(f'{W}/android/geraet/init/yunluo-funk.sh').read()}; r = f'{d}/r-{name}'
     meta = os.urandom(16 * M) if name == 'metadata kaputt' else ext4(16, {'vold/metadata_encryption/key/keymaster_key_blob': SCHLUESSEL * 9, 'vold/metadata_encryption/key/encrypted_key': SCHLUESSEL,
         'ota/snapshots/state': b'Slot A', 'password_slots/slot_map': b'alt', '.versteckt': b'alt'})
     # Besitz und Rechte wie bei MediaTek, das Journal nicht sauber abgeschlossen
     nv = ext4(4, {'APCFG/APRDEB/WIFI': FUNK[0], 'APCFG/APRDEB/BT_Addr': FUNK[1]}, ''.join(f'sif {p} uid 0\nsif {p} gid 1000\nsif {p} mode {m}\n' for p, m in
         (('/', '040771'), ('/APCFG', '040771'), ('/APCFG/APRDEB', '040771'), ('/APCFG/APRDEB/WIFI', '0100660'), ('/APCFG/APRDEB/BT_Addr', '0100660'))) + 'feature needs_recovery\n')
     # Zwei Starts: Android gibt den Auftrag selbst
-    selbst = name in ('alltag', 'entwicklung')
+    selbst = name == 'normal'
     lu = v.ufs_bauen(name, b'yunluo 0\n', GROESSE, {'metadata': meta, 'nvdata': nv, 'userdata': os.urandom(24 * M)} | ({} if selbst else {'misc': n})); vorher = stand(lu); log0 = ''; dazwischen = None
-    start = lambda art, mehr, **k: v.starte(f'{name}{art}', lu, None, v.initrd(f'{name}{art}', alltag, False, dazu | mehr), **k)
+    start = lambda art, mehr, **k: v.starte(f'{name}{art}', lu, v.initrd(f'{name}{art}', dazu | mehr), **k)
     if selbst: log0 = start(' davor', {'nachricht': n}); dazwischen = stand(lu)
     if name.startswith('Strom weg'): log0 = start(' davor', {'rettung/werksreset': AUSFALL[name[10:]]}, ende='STROMWEG'); dazwischen = stand(lu)
-    if name == 'dauert 35 s': dazu['rettung/werksreset'] = vor('knoten() {', 'sleep 35\n')
+    if name == 'dauert 35 s': dazu['rettung/werksreset'] = vor('rm -r /dev/zero', 'echo RESETENDE >/dev/kmsg\n', vor('knoten() {', 'sleep 35\n'))
     if name == 'Android wartet nicht': dazu |= {'init.vorstufe': open(f'{W}/android/vorstufe/init').read().replace('read -t 30', 'read -t 1'), 'rettung/werksreset': vor('echo warte', 'sleep 4\n')}
     log = start('', {}, zeit=100); return log0, dazwischen, log, vorher, stand(lu)
 if __name__ == '__main__':
@@ -82,7 +82,7 @@ if __name__ == '__main__':
     # Der lange Fall zuerst
     with ThreadPoolExecutor(8) as p: laeufe = {n: p.submit(fall, n) for n in sorted(FAELLE, key=lambda n: n != 'dauert 35 s')}
     for n in FAELLE:
-        alltag, inhalt, art = FAELLE[n]; log0, dazwischen, log, vorher, nachher = laeufe[n].result(); soll = lambda was, gut, text='': v.soll(n, was, gut, text)
+        inhalt, art = FAELLE[n]; log0, dazwischen, log, vorher, nachher = laeufe[n].result(); soll = lambda was, gut, text='': v.soll(n, was, gut, text)
         leer = lambda b: not any(b); bcb = nachher['misc'][:2048]; ganz = art != 'geloescht'
         anders = {p for p in vorher if vorher[p] != nachher[p]} - {'misc'}; soll('sonst nichts veraendert', anders <= (set() if ganz else {'metadata', 'userdata'}), anders)
         soll('A/B-Zustand bleibt', nachher['misc'][2048:2062] == vorher['misc'][2048:2062] and leer(nachher['misc'][2080:M]))
@@ -110,7 +110,6 @@ if __name__ == '__main__':
         soll('Funkdaten aus nvdata da, nvdata nicht mehr eingebunden', 'MOUNT 0' in log and 'UMOUNT 0 0' in log and f'FUNK {hashlib.sha256(b"".join(FUNK)).hexdigest()}' in log, re.findall(r'.*(?:MOUNT|FUNK|nvdata).*', log))
         soll('yunluo-funk.sh geht mit ihnen weiter', re.search(r'yunluo-funk: ABBRUCH: Modul', log) and 'yunluo-funk: keine' not in log, re.findall(r'yunluo-funk.*', log))
         avc = [z for z in re.findall(r'avc: .*', log0 + log) if 'scontext=u:r:yunluo_test:' not in z and 'kdevtmpfs' not in z]; soll('keine Verbote', not avc, '\n'.join(sorted(set(avc))[:12]))
-        if alltag: soll('meldet nichts', not eigene, eigene)
-        else: soll('meldet den Ablauf', any(('fertig' if art == 'geloescht' else 'kein Auftrag') in z for z in eigene), eigene)
-        if n == 'dauert 35 s': soll('Android wartet das Ende ab', 0 < log.find('Werksreset: fertig') < log.find('== LAEUFT'))
+        soll('meldet nichts', not eigene, eigene)
+        if n == 'dauert 35 s': soll('Android wartet das Ende ab', 0 < log.find('RESETENDE') < log.find('== LAEUFT'))
     print('RESETTEST', 'FEHLGESCHLAGEN' if v.schlecht else 'BESTANDEN'); sys.exit(bool(v.schlecht))

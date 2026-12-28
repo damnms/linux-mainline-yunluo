@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // wechsel: warten, bis Androids init die SELinux-Regeln geladen hat, die Dateien der Vorstufe beschriften und
 // /bin/rettung starten. Damit wechselt sie aus der Domaene kernel nach yunluo_rettung (sepolicy/private/misctrl.te).
-// Ohne Regeln haengt Androids erste Stufe, dann kommen Konsole und Watchdog nach 60 s trotzdem.
+// Ohne Regeln haengt Androids erste Stufe, dann kommt der Watchdog nach 60 s trotzdem.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -9,16 +9,10 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
-// Programme zuletzt: kmsglog startet sich neu, sobald es darf, und oeffnet dann die Geraete
 static const char *const typ[][2] = {
 	{ "/dev/null", "null_device" }, { "/dev/kmsg", "kmsg_device" }, { "/dev/watchdog0", "watchdog_device" },
-	{ "/dev/ttyGS0", "yunluo_rettung_device" },
-	{ "/dev/kernellog", "yunluo_rettung_device" },
-	// Marke der Alltagsversion: unbeschriftet sieht die Rettung sie nicht
-	{ "/alltag", "yunluo_rettung_exec" },
 	{ "/bin/busybox", "yunluo_rettung_exec" },
 	{ "/bin/neustart", "yunluo_rettung_exec" }, { "/bin/rettung", "yunluo_rettung_exec" },
-	{ "/bin/kmsglog", "yunluo_rettung_exec" },
 };
 
 static int regeln(void)

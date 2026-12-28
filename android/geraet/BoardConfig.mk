@@ -25,7 +25,6 @@ BOARD_VENDOR_KERNEL_MODULES := $(wildcard $(DEVICE_PATH)/module/*.ko)
 BOARD_VENDOR_KERNEL_MODULES_LOAD := false
 BOARD_DO_NOT_STRIP_VENDOR_MODULES := true
 
-# Nur fuer die microSD, der interne Speicher bleibt unberuehrt
 BOARD_AVB_ENABLE := false
 BOARD_FLASH_BLOCK_SIZE := 262144
 BOARD_USES_METADATA_PARTITION := true
@@ -38,6 +37,12 @@ BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
 BOARD_SYSTEM_EXTIMAGE_FILE_SYSTEM_TYPE := ext4
 BOARD_PRODUCTIMAGE_FILE_SYSTEM_TYPE := ext4
 BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
+# Platz fuer Google-Apps, die man selbst im Recovery dazulegt (MindTheGapps braucht rund 690 MiB in product), dieselben Werte wie bei
+# allen Geraeten von LineageOS. MINIMAL, weil zwei ganze Systeme in super passen muessen. Ohne die Datei sind Platz und Inodes fast 0
+BOARD_PRODUCTIMAGE_MINIMAL_PARTITION_RESERVED_SIZE := true
+include vendor/lineage/config/BoardConfigReservedSize.mk
+# Mit reserviertem Platz packt der Bau die Abbilder sonst als "sparse", unsere Skripte und delta_generator brauchen sie roh
+TARGET_USERIMAGES_SPARSE_EXT_DISABLED := true
 TARGET_COPY_OUT_SYSTEM_EXT := system_ext
 TARGET_COPY_OUT_PRODUCT := product
 TARGET_COPY_OUT_VENDOR := vendor

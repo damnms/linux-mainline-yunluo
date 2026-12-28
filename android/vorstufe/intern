@@ -15,13 +15,12 @@ i=0; until [ -d $D ] && $B ls -d $D/sd*/sd*70 >/dev/null 2>&1; do
 	[ $i -lt 100 ] || { sag "LUN 2 hat keine Partitionen"; exit 1; }
 	$B sleep 0.1; i=$((i + 1))
 done
-d=$($B ls $D); frei=; zu=0
+d=$($B ls $D)
 for p in $D/$d/$d*; do
 	n=$($B sed -n 's/^PARTNAME=//p' $p/uevent); g=${p##*/}
 	case $n in
-	misc | metadata | super | userdata) frei="$frei $n" ;;
-	*) $B mknod -m 600 $R/dev/$g b $($B tr : ' ' <$p/dev); $B blockdev --setro $R/dev/$g && zu=$((zu + 1)) || sag "$n ist nicht gesperrt"
+	misc | metadata | super | userdata) ;;
+	*) $B mknod -m 600 $R/dev/$g b $($B tr : ' ' <$p/dev); $B blockdev --setro $R/dev/$g || sag "$n ist nicht gesperrt"
 		$B rm -f $R/dev/$g ;;
 	esac
 done
-[ -e /rettung/alltag ] || echo "<6>rettung: interner Speicher $d, beschreibbar:$frei, gesperrt: $zu"

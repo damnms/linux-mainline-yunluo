@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Wie android/geraet/init/fstab.yunluo. Die Partitionen des Geraets fehlen, das Recovery braucht sie nicht
+system      /system      ext4  ro  wait,slotselect,logical,first_stage_mount
+system_ext  /system_ext  ext4  ro  wait,slotselect,logical,first_stage_mount
+product     /product     ext4  ro  wait,slotselect,logical,first_stage_mount
+vendor      /vendor      ext4  ro  wait,slotselect,logical,first_stage_mount
+/dev/block/by-name/metadata  /metadata  ext4  noatime,nosuid,nodev  wait,check,formattable,first_stage_mount
+/dev/block/by-name/userdata  /data  f2fs  noatime,nosuid,nodev,discard,inlinecrypt,reserve_root=32768,resgid=1065  wait,check,formattable,latemount,quota,checkpoint=fs,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,metadata_encryption=aes-256-xts,keydirectory=/metadata/vold/metadata_encryption
+/dev/block/by-name/misc  /misc  emmc  defaults  defaults
+/dev/block/by-name/boot  /boot  emmc  defaults  slotselect
+/devices/platform/soc/11200000.usb*  auto  auto  defaults  voldmanaged=usbotg:auto
+/devices/platform/soc/11240000.mmc*  auto  auto  defaults  voldmanaged=sdcard1:auto

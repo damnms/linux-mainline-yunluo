@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Recovery von LineageOS auf dem Mainline-Kernel, eingepackt von bauen.sh. Den Controller fuer USB traegt module.sh ein.
+on init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.ffs.aio_compat 1
+    setprop sys.usb.ffs.ready 1
+    start yunluo-watchdog
+
+on boot
+    # Kein Zugriff auf den Preloader: Das Installations-ZIP prueft Kopien in /tmp, siehe android/installation/update-binary
+    symlink /tmp/preloader_raw_a /dev/block/by-name/preloader_raw_a
+    symlink /tmp/preloader_raw_b /dev/block/by-name/preloader_raw_b
+
+# Beim Beenden den Merker in misc zuruecknehmen (android/vorstufe/recovery). Bleibt er stehen, startet das naechste Mal das System
+on shutdown
+    exec u:r:recovery:s0 root root -- /system/bin/toybox dd if=/dev/zero of=/dev/block/by-name/misc bs=512 seek=2049 count=1 conv=notrunc,fsync
+
+# Der Kernel bedient den Watchdog des Bootloaders, bis dieser Dienst ihn uebernimmt. Als watchdogd duerfte er im Recovery nicht starten (SELinux)
+service yunluo-watchdog /system/bin/watchdogd 10 20
+    seclabel u:r:recovery:s0
+    user root

@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """modul-reihenfolge.py BAU...: laedt yunluo-module.sh jedes Modul erst nach denen, die es braucht? BAU ist ein Bauordner, zum Beispiel
-bau/out-android. insmod loest keine Abhaengigkeiten auf, ein Modul an der falschen Stelle fehlt nach dem Start."""
+bau/out-android-alltag, davor auf Wunsch das Skript, zum Beispiel android/recovery/module.sh. "liste SKRIPT" nennt nur die Module. insmod loest keine Abhaengigkeiten auf, ein Modul an der falschen Stelle fehlt nach dem Start."""
 import os, re, subprocess, sys
 W = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FUNK = {'isee', 'isee-rpmb'}    # aus treiber/, nicht aus dem Kernel
-skript = re.sub(r'^\s*#.*', '', open(f'{W}/android/geraet/init/yunluo-module.sh').read(), flags=re.M)
+liste = sys.argv[1:2] == ['liste']; args = sys.argv[1 + liste:]; name = args.pop(0) if args and args[0].endswith('.sh') else 'android/geraet/init/yunluo-module.sh'
+skript = re.sub(r'^\s*#.*', '', open(f'{W}/{name}').read(), flags=re.M)
 folge = []
 for z in skript.splitlines():
     if m := re.search(r'for m in ([^;]+); do lade \$m', z): folge += m[1].split()
     else: folge += re.findall(r'(?<![\w-])lade (?!\(\))([a-z0-9][\w-]*)', z)
-assert len(folge) > 40, folge
+assert len(folge) > (20 if 'recovery' in name else 40), folge
+if liste: print('\n'.join(folge)); sys.exit()
 schlecht = 0
-for bau in sys.argv[1:]:
+for bau in args:
     ko = {os.path.basename(f)[:-3].replace('-', '_'): os.path.join(d, f) for d, _, fs in os.walk(bau) for f in fs if f.endswith('.ko') and 'module' not in d.split(os.sep)}
     geladen = set(); n = 0
     for m in folge:

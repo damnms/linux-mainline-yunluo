@@ -1,10 +1,11 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# update-binary FASSUNG FD ZIP: installs the mainline system by sideload in the recovery of LineageOS 24, whatever system was there before.
+# update-binary FASSUNG FD ZIP: installs the mainline system by sideload, whatever system was there before. It runs in the recovery of
+# LineageOS 24 and in the one of the mainline system (android/recovery), which has no access to the preloader.
 # It checks the tablet, then lets update_engine_sideload of the recovery write everything, firmware included, to the slot that is not running.
 # The slot is chosen last: after an error or a power failure the tablet starts what it had.
 OUT=/proc/self/fd/$2; ZIP=$3; T=${YUNLUO_TMP:-/tmp/yunluo}; B=${YUNLUO_BLOCK:-/dev/block/by-name}; S=${YUNLUO_SYS:-/sys}; P=${YUNLUO_PROC:-/proc}
-ENGINE=${YUNLUO_ENGINE:-/system/bin/update_engine_sideload}
+ENGINE=${YUNLUO_ENGINE:-/system/bin/update_engine_sideload}; R=${YUNLUO_RECOVERY:-/yunluo}
 sag() { echo "ui_print $*" >"$OUT"; echo ui_print >"$OUT"; }
 ende() { sag " "; sag "STOPPED: $1"; shift; for z; do sag "$z"; done; sag "$stand"; cd /; rm -rf $T; exit 1; }
 stand="Nothing was changed."
@@ -13,17 +14,28 @@ unzip -o -q "$ZIP" 'yunluo/*' payload_properties.txt -d $T || ende "the ZIP cann
 cd yunluo; chmod 755 helfer; . ./stand
 
 sag "Redmi Pad, mainline Linux: $STAND"; sag "TEST VERSION"; sag " "; sag "Checking the tablet ..."
-[ "$(getprop ro.product.device)" = yunluo ] || ende "this is not a Redmi Pad (yunluo)"
+case $(getprop ro.product.device) in yunluo | yunluo_mainline) ;; *) false ;; esac || ende "this is not a Redmi Pad (yunluo)"
 [ -x "$ENGINE" ] || ende "this recovery cannot install the ZIP" "Use the recovery of LineageOS 24 from the release page."
 slot=$(getprop ro.boot.slot_suffix)
 case $slot in _a) ziel=_b ;; _b) ziel=_a ;; *) ende "the running slot is unknown" ;; esac
 # The tablet comes with one of three panels. The bootloader names it in the way the mainline kernel looks for
 panel=; tr ' \0' '\n\n' <$P/device-tree/chosen/bootargs >args; for x in $PANELS; do
-	n=${x%:*}; k=panel-$(echo $n | tr _ -)-cphy-vdo.
+	n=${x%:*}
+	# The mainline kernel has looked already
+	if [ -d $R ]; then case $n in l83_36_*) k=36 ;; l83_44_02_0b) k=44b ;; *) k=44c ;; esac
+		! tr '\0' '\n' <$P/device-tree/soc/dsi@14013000/panel@0/compatible | grep -qx xiaomi,yunluo-nt36523-$k || panel=$n; continue
+	fi
+	k=panel-$(echo $n | tr _ -)-cphy-vdo.
 	grep -qF "$k" args && grep -q "^mediatek_drm.panel_opt=0xc0,${x#*:}," args && panel=$n
 done
 [ -n "$panel" ] || ende "this tablet has a display panel that is not known" "The screen would stay black. Please report it in the thread, with the output of:" "ls /sys/bus/mipi-dsi/drivers/*/*.dsi.*"
-[ "$(cat $S/class/power_supply/battery/capacity)" -ge 30 ] || ende "the battery is below 30 %" "Charge the tablet first."
+a=battery; [ ! -d $R ] || a=yunluo-battery; [ "$(cat $S/class/power_supply/$a/capacity)" -ge 30 ] || ende "the battery is below 30 %" "Charge the tablet first."
+# The kernel of the mainline recovery refuses writes to the preloader. It is the same in every build, so the recovery offers copies in
+# memory (android/recovery/module.sh). The engine writes to them, after this check it makes no difference
+if [ -d $R ]; then for n in _a _b; do
+	[ "$(head -c ${PRELOADER%:*} $R/preloader_raw$n 2>/dev/null | sha256sum)" = "${PRELOADER#*:}  -" ] || ende "the tablet has another preloader, this recovery cannot write it" "Use the recovery of LineageOS 24 from the release page."
+	cat $R/preloader_raw$n >${YUNLUO_KOPIE:-/tmp}/preloader_raw$n || ende "there is not enough memory"
+done; fi
 for n in super misc metadata boot$ziel vendor_boot$ziel vbmeta_system$slot metadata userdata; do [ -e $B/$n ] || ende "partition $n is missing"; done
 # Data of an older build of this ROM stay. Data of another system would keep this one from starting. metadata holds the key of the
 # data. After "Format data" there is none, and /data is erased or an empty f2fs without encryption
@@ -48,6 +60,20 @@ gb=$(($(sed -n 's/^MemTotal: *\([0-9]*\) .*/\1/p' $P/meminfo) / 1048576 + 1)); s
 sag "Writing the system to slot ${ziel#_}, this takes a few minutes ..."
 stand="The slot was not changed. If the old system does not start, install the ZIP again."
 o=$(./helfer stelle "$ZIP" payload.bin 2>fehler) || ende "$(cat fehler)"
+# Both systems share super. A large one of another ROM leaves too little room, and the engine would only stop. Its data is gone anyway.
+# Without its system the running slot still has its recovery
+if [ $daten = nein ]; then
+	frei=$(./helfer platz $B/super $ziel 2>fehler) || ende "$(cat fehler)"
+	if [ $frei -lt $PLATZ ]; then
+		sag "There is no room for two systems. Removing the old one in slot ${slot#_} ..."
+		stand="The old system may be gone. Do not restart, or start the recovery again, and install the ZIP again."
+		# The first stage would start the system after a recovery that was cut off (android/vorstufe/recovery). There is none to go back to
+		[ ! -d $R ] || dd if=/dev/zero of=$B/misc bs=512 seek=2049 count=1 conv=notrunc,fsync 2>/dev/null || ende "misc cannot be written"
+		./helfer leeren $B/super $slot 2>fehler || ende "$(cat fehler)"
+		stand="The old system is gone. Do not restart, or start the recovery again, and install the ZIP again."
+		frei=$(./helfer platz $B/super $ziel 2>fehler) || ende "$(cat fehler)"; [ $frei -ge $PLATZ ] || ende "the system does not fit"
+	fi
+fi
 "$ENGINE" "--payload=file://$ZIP" "--offset=$o" "--headers=$(cat ../payload_properties.txt)" --status_fd=3 3>"$OUT"; r=$?
 [ $r = 0 ] || ende "the system could not be written (error $r)" "Please report it with the log of the recovery: adb pull /tmp/recovery.log"
 [ "_$(./helfer startet $B/misc | cut -d' ' -f1)" = $ziel ] || ende "the new slot was not selected"
@@ -59,7 +85,9 @@ if [ $daten = nein ]; then
 		q=$B/$n$ziel; z=$B/$n$slot; g=$(blockdev --getsize64 $q); h=$(blockdev --getsize64 $z); [ $g -le $h ] || g=$h	# tee_a is smaller than tee_b
 		gleich() { echo 3 >/proc/sys/vm/drop_caches; [ "$(head -c $g $q | sha256sum)" = "$(head -c $g $z | sha256sum)" ]; }
 		gleich && continue
+		[ ! -d $R ] || blockdev --setrw $z
 		head -c $g $q >$z && sync && gleich || sag "WARNING: $n was not copied. Please report it, and do not install updates in the Updater app."
+		[ ! -d $R ] || blockdev --setro $z
 	done
 fi
 sync

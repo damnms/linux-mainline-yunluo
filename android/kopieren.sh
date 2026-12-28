@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# kopieren.sh [alltag]: Geraetebaum, Module, Firmware fuer Touch und Funk in den LineageOS-Baum legen (device/xiaomi/yunluo_mainline).
+# kopieren.sh: Geraetebaum, Module, Firmware fuer Touch und Funk in den LineageOS-Baum legen (device/xiaomi/yunluo_mainline).
 # Dazu Widevine, wenn geraet/schalter.mk es einschaltet: geschlossene Dateien und eine Aenderung in hardware/interfaces.
 # Dazu Vulkan, wenn es dort eingeschaltet ist. VULKAN=DATEI: andere Bibliothek
-# "alltag" nimmt die Module des Alltagskernels (out-android-alltag) und signiert sie. LINEAGE=ORDNER: anderer Baum, zum Probieren
+# Nimmt die Module aus bau/out-android-alltag und signiert sie. LINEAGE=ORDNER: anderer Baum, zum Probieren
 set -eu
-hier=$(cd "$(dirname "$0")" && pwd); aus=out-android${1:+-$1}; kern=$hier/../bau/$aus
+hier=$(cd "$(dirname "$0")" && pwd); aus=out-android-alltag; kern=$hier/../bau/$aus
 neben=$(cd "$hier/../.." && pwd); baum=${LINEAGE:-$neben/lineage}; ziel=$baum/device/xiaomi/yunluo_mainline
 # Ohne Zeitstempel der Quelle: ninja vergleicht Zeiten und uebersaehe sonst Aenderungen, die aelter als der letzte Bau sind
 rsync -rlp --checksum --delete --exclude=/module --exclude=/firmware --exclude=/connsys --exclude=/vorstufe --exclude=/vulkan "$hier/geraet/" "$ziel/"
@@ -13,9 +13,9 @@ mkdir -p "$ziel/module" "$ziel/firmware" "$ziel/connsys" "$ziel/vorstufe"; rm -f
 sed "s,^,$kern/," "$kern/modules.order" | sed 's/\.o$/.ko/' | while read -r f; do
 	aarch64-linux-gnu-strip --strip-debug -o "$ziel/module/${f##*/}" "$f"
 done
-# Funktreiber: vorher treiber/bauen.sh out-android LLVM=1 (oder out-android-alltag)
+# Funktreiber: vorher treiber/bauen.sh out-android-alltag LLVM=1
 cp "$hier/../treiber/$aus/module/"*.ko "$ziel/module/"
-# Zuletzt signieren: strip entfernt die Signatur. Ohne sie laedt der Alltagskernel nichts
+# Zuletzt signieren: strip entfernt die Signatur. Ohne sie laedt der Kernel nichts
 if grep -qx CONFIG_MODULE_SIG=y "$kern/.config"; then
 	k=$(sed -n 's/^CONFIG_MODULE_SIG_KEY="\(.*\)"$/\1/p' "$kern/.config")
 	for f in "$ziel"/module/*.ko; do "$kern/scripts/sign-file" sha256 "$k" "$k" "$f"; done

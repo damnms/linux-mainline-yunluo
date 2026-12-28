@@ -74,7 +74,7 @@ service yunluo-slotgut /vendor/bin/yunluo-slotgut /dev/block/by-name/misc
     oneshot
     disabled
 
-# Kernel-Log fuer die Zeit vor einem Absturz, wenn keine Karte mit der Partition kernellog steckt: sonst schreibt es die Vorstufe dorthin
+# Kernel-Log fuer die Zeit vor einem Absturz
 service yunluo-kernellog /vendor/bin/yunluo-module.sh kernellog
     user root
     group root system

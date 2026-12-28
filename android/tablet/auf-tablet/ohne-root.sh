@@ -7,7 +7,7 @@ nein() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "FEHLER $n"; s=1; else 
 D=$(mktemp -d /data/local/tmp/p.XXXXXX); trap 'rm -rf $D' EXIT; logcat -d >$D/log 2>/dev/null
 echo "Kernel $(uname -r), Android $(getprop ro.build.version.release), laeuft seit $(cut -d. -f1 /proc/uptime) s"
 echo "== Zugaenge"
-soll "Bauart" "$(getprop ro.build.type)" user
+soll "Bauart" "$(getprop ro.build.type)" userdebug
 soll "ro.debuggable, ro.secure, ro.adb.secure" "$(getprop ro.debuggable)$(getprop ro.secure)$(getprop ro.adb.secure)" 011
 soll "Benutzer der Shell" "$(id -u)" 2000
 soll "SELinux" "$(getenforce)" Enforcing
@@ -16,7 +16,7 @@ nein "kein Wechsel zu root" su 0 id
 nein "Kernel-Log fuer die Shell zu" dmesg
 nein "kein debugfs" grep -qw debugfs /proc/filesystems
 nein "kein /dev/mem" ls /dev/mem
-soll "Dienste der Entwicklungsversion" "$(getprop | grep -cE 'init.svc.yunluo-(logcat|usb|adbroot)')" 0
+soll "Dienste mit offenen Zugaengen" "$(getprop | grep -cE 'init.svc.yunluo-(logcat|usb|adbroot)')" 0
 nein "Kernel laedt keine Testhilfen" grep -qE '^yunluo_wecker ' /proc/modules
 for p in v4l2-ctl media-ctl h264_request_test; do nein "kein $p" which $p; done
 echo "== Eigenschaften"

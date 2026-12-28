@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# nachricht: Androids Nachricht an das Recovery (bootloader_message.h) aus /dev/misc lesen, eingebunden von recovery und werksreset. Danach:
+# befehl   Befehl an den Bootloader, "boot-recovery" oder etwas anderes. leer=ja, wenn gar keine Nachricht da ist
+# auftrag  Zeilen fuer das Recovery. sauber=nein: beschaedigt
+# will=ja  "Alle Daten loeschen": boot-recovery und --wipe_data, nur mit bekannten Zusaetzen. Alles andere loescht nichts
+lies() { dd if=/dev/misc bs=32 skip=$1 count=$2 2>/dev/null; }	# in Stuecken zu 32 Bytes
+text() { tr '\n\0' '\001\n' | head -n1 | tr '\001' '\n'; }	# bis zum ersten Nullbyte
+leere() {
+	dd if=/dev/zero of=/dev/misc bs=2048 count=1 conv=notrunc,fsync 2>/dev/null; echo 1 >/proc/sys/vm/drop_caches
+	[ "$(lies 0 64 | tr -d '\0' | wc -c)" = 0 ]
+}
+[ -e /dev/zero ] || mknod -m 600 /dev/zero c 1 5
+leer=; will=nein; sauber=ja; befehl=; auftrag=
+# Befehl 32 Bytes, Status 32, Auftrag 768
+if [ "$(lies 0 26 | tr -d '\0' | wc -c)" = 0 ]; then leer=ja; else
+	befehl=$(lies 0 1 | text); auftrag=$(lies 2 24 | text); will=; n=0
+	while IFS= read -r z; do
+		n=$((n + 1))
+		case $n:$z in
+		1:recovery) ;;
+		1:*) will=nein ;;
+		*:--wipe_data) [ "$will" = nein ] || will=ja ;;
+		*:--reason=* | *:--locale=* | *:--shutdown_after | *:--keep_memtag_mode | *:) ;;
+		*) will=nein ;;
+		esac
+	done <<-A
+	$auftrag
+	A
+	# Beschaedigt: Steuerzeichen, kein Nullbyte am Ende, oder nach dem Text geht es weiter
+	[ "$(lies 0 26 | tr -d '\0\n\040-\176\200-\377' | wc -c)" = 0 ] && [ "$(lies 25 1 | tail -c 1 | tr -d '\0' | wc -c)" = 0 ] &&
+		[ "$(lies 0 1 | tr -d '\0')" = "$befehl" ] && [ "$(lies 2 24 | tr -d '\0')" = "$auftrag" ] || sauber=nein
+	[ "$befehl" = boot-recovery ] && [ "$will" = ja ] && [ $sauber = ja ] || will=nein
+fi

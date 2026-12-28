@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""selinux-pruefen.py [user] [userdebug]: Regeln und Dateilabels dieses Projekts pruefen, ohne Soong und ohne den Bau zu veraendern.
-Nimmt die Befehle aus dem letzten Android-Bau, setzt Bauart und Geraetebaum (android/geraet) ein und schreibt nach logs/selinux-BAUART.
+"""selinux-pruefen.py: Regeln und Dateilabels dieses Projekts pruefen, ohne Soong und ohne den Bau zu veraendern.
+Nimmt die Befehle aus dem letzten Android-Bau, setzt Bauart und Geraetebaum (android/geraet) ein und schreibt nach logs/selinux-userdebug.
 LINEAGE=ORDNER: LineageOS-Baum, Vorgabe lineage neben dem Projektordner.
 Geprueft: alle neverallow-Regeln, der Vendor-Teil fuer sich (er darf nur oeffentliche Typen benutzen), permissive Domaenen, Labels."""
 import glob, os, re, subprocess, sys
@@ -39,7 +39,7 @@ def pruefe(art):
     r = lauf(f'cat {" ".join(fc)} > {w}/fc && {B}checkfc {w}/policy {w}/fc')
     if r.returncode: fehler.append(f'Labels: {r.stderr[-600:]}')
     return art, fehler, ' '.join(lauf(f'{B}sepolicy-analyze {w}/policy permissive').stdout.split()) or 'keine'
-arten = sys.argv[1:] or ['user', 'userdebug']
+arten = ['userdebug']
 assert set(TEILE.values()) <= set(befehl), f'Befehle fehlen im Bau: {set(TEILE.values()) - set(befehl)}'
 with ThreadPoolExecutor(2) as p: erg = list(p.map(pruefe, arten))
 for art, f, perm in erg:

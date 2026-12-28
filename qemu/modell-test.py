@@ -14,7 +14,7 @@ GB = 1 << 30
 P36, PB, PC = (f'panel-l83-{x}-cphy-vdo.' for x in ('36-02-0a', '44-02-0b', '44-02-0c'))
 # Bootconfig hinter der Ramdisk des Bootloaders: daraus nimmt der Kernel den gestarteten Slot
 def konfig(text, summe=0, rest=b''): return text + struct.pack('<II', len(text), sum(text) + summe) + b'#BOOTCONFIG\n' + rest
-VOR = b'androidboot.hardware=mt6789\nandroidboot.boot_devices=soc/11270000.ufshci\n'; NACH = b'androidboot.verifiedbootstate=orange\n'
+VOR = b'androidboot.hardware=mt6789\nandroidboot.boot_devices=soc/11270000.ufshci\n'; NACH = b'androidboot.verifiedbootstate=orange\n'; NORMAL = b'androidboot.force_normal_boot=1\n'
 #        RAM, Umbau {Bereich: neue Lage}, Panel im Startbefehl
 FAELLE = {
     'echt': (4, {}, P36),
@@ -23,8 +23,8 @@ FAELLE = {
     '44c': (4, {}, PC),
     'unbekannt': (4, {}, 'panel-anderer-hersteller.'),
 }
-# Ende der Ramdisk, Slot, der im Baum stehen muss
-SLOTS = {'echt': (konfig(VOR + b'androidboot.slot_suffix=_b\n' + NACH), '_b'), '6gb-44b': (konfig(VOR + b'androidboot.slot_suffix = "_a"\n' + NACH + b'\0' * 7, rest=b'\0' * 3), '_a'),
+# Ende der Ramdisk, Slot, der im Baum stehen muss. Ohne NORMAL will der Bootloader das Recovery: 6gb-44b
+SLOTS = {'echt': (konfig(VOR + b'androidboot.slot_suffix=_b\n' + NORMAL + NACH), '_b'), '6gb-44b': (konfig(VOR + b'androidboot.slot_suffix = "_a"\n' + NACH + b'\0' * 7, rest=b'\0' * 3), '_a'),
     '44c': (konfig(VOR + b'androidboot.slot_suffix=_a\n', summe=1), None), 'unbekannt': (konfig(VOR + b'androidboot.slot_suffix=_c\n'), None)}
 def sh(*a): return subprocess.run(a, capture_output=True, text=True, check=True).stdout
 def zahl(z): return [int(x, 0) for x in z]
@@ -90,6 +90,7 @@ for n, (soll, ist, log) in erg.items():
     # In QEMU endet der Start immer an der gleichen Stelle: die Hardware des Tablets fehlt
     pruef(f'{n}: Kernel startet wie bisher', any('Undefined instruction' in x for x in log) and not any('Unable to handle' in x for x in log), log)
     s = SLOTS[n][1]; x = re.findall(r'slot_suffix = "([^"]*)"', ist); pruef(f'{n}: Slot {s or "fehlt und wird gemeldet"}', x == ([s] if s else []) and any(('slot not taken over' in z) == (not s) for z in log if 'slot' in z), (x, log))
+    x = re.findall(r'\n\t\t\trecovery = "1";', ist); pruef(f'{n}: ' + ('Recovery verlangt' if n == '6gb-44b' else 'kein Recovery'), len(x) == (n == '6gb-44b'), x)
     if n == 'unbekannt': pruef('unbekannt: meldet es', any('panel not taken over' in x for x in log), log)
     if n in ('echt', '6gb-44b'): print('      ', '\n       '.join(x for x in log if 'embedded' in x))
 print('MODELLTEST', 'BESTANDEN' if gut else 'FEHLGESCHLAGEN'); sys.exit(not gut)

@@ -3,7 +3,7 @@
 # WLAN und Bluetooth einschalten: Treiber laden, Firmware in die Funkeinheit, wlan0 und hci0 anlegen.
 # yunluo-funk.sh kopieren: vorher WLAN-Kalibrierung und Bluetooth-Adresse dieses Geraets nach /dev/yunluo-funk legen, darauf zeigt
 # /vendor/firmware. Der Kernel darf sie sonst nirgends lesen. Sie stehen in nvdata, das init dafuer kurz nur lesend einbindet:
-# So ueberstehen sie einen Werksreset. Ohne internen Speicher liegen sie in /data/vendor/firmware (android/funkdaten.sh).
+# So ueberstehen sie einen Werksreset.
 M=/vendor/lib/modules
 sag() { echo "<${stufe:-6}>yunluo-funk: $*" >/dev/kmsg; }
 ende() { stufe=3; sag "ABBRUCH: $*"; exit 1; }
@@ -29,7 +29,7 @@ Z=/dev/yunluo-funk
 da() { [ "$(stat -c %s "$1/WIFI" 2>/dev/null) $(stat -c %s "$1/BT_Addr" 2>/dev/null)" = "2050 440" ]; }
 hole() { da "$1" && cp "$1/WIFI" "$1/BT_Addr" $Z/ && da $Z; }
 if [ "$1" = kopieren ]; then hole /mnt/vendor/nvdata/APCFG/APRDEB || sag "keine Funkdaten in nvdata"; exit 0; fi
-da $Z || hole /data/vendor/firmware || ende "Kalibrierung und Bluetooth-Adresse fehlen"
+da $Z || ende "Kalibrierung und Bluetooth-Adresse fehlen"
 [ ! -d /sys/bus/platform/devices/18002000.connectivity ] || { offen; fertig; }
 lade btif_drv connadp wmt_drv
 schritt chip

@@ -35,9 +35,6 @@ r_dir_file(yunluo_start, vendor_sysfs_backlight)
 allow yunluo_start vendor_sysfs_backlight:file { w_file_perms setattr };
 r_dir_file(yunluo_start, sysfs_udc)
 r_dir_file(hal_usb_gadget_default, sysfs_udc)
-# USB-Anschluss zwischen der Konsole der Vorstufe und adb umschalten, nur in der Entwicklungsversion
-r_dir_file(yunluo_start, configfs)
-allow yunluo_start configfs:file w_file_perms;
 allow yunluo_start gpu_device:dir r_dir_perms;
 allow yunluo_start gpu_device:chr_file getattr;
 
@@ -80,13 +77,13 @@ r_dir_file(yunluo_start, sysfs_thermal)
 allow yunluo_start yunluo_thermal_dev_file:dir rw_dir_perms;
 allow yunluo_start yunluo_thermal_dev_file:file create_file_perms;
 
-# Kernel-Log nach /data schreiben (yunluo-kmsglog), wenn keine Karte dafuer steckt. Eigene Domaene: sie darf sonst nichts
-r_dir_file(yunluo_start, sysfs_block)
-r_dir_file(yunluo_start, sysfs_devices_block)
+# Kernel-Log nach /data schreiben (yunluo-kmsglog). Eigene Domaene: sie darf sonst nichts
 type yunluo_kernellog, domain;
 type yunluo_kernellog_exec, exec_type, vendor_file_type, file_type;
 type yunluo_kernellog_data_file, file_type, data_file_type;
 domain_auto_trans(yunluo_start, yunluo_kernellog_exec, yunluo_kernellog)
+# Das Programm selbst hat noch yunluo_start geoeffnet, ohne die Regel stuerzt es beim Laden ab
+allow yunluo_kernellog yunluo_start:fd use;
 allow yunluo_kernellog kmsg_device:chr_file r_file_perms;
 allow yunluo_kernellog self:capability2 syslog;
 allow yunluo_kernellog kernel:system syslog_read;

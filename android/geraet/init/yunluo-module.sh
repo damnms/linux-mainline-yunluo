@@ -3,15 +3,13 @@
 # Treiber in fester Reihenfolge laden, wie licht, laden, bild 4, grafik und touch-start im Mini-Linux.
 M=/vendor/lib/modules
 sag() { echo "<${stufe:-6}>yunluo-module: $*" >/dev/kmsg; }
-# In der Alltagsversion nur Fehler melden
-if [ "$(getprop ro.build.type)" = user ]; then info() { :; }; else info() { sag "$@"; }; fi
+# Nur Fehler melden
 lade() { m=$1; shift; insmod $M/$m.ko "$@" 2>/dev/kmsg || stufe=3 sag "FEHLT $m"; }
 warte() { i=0; while [ ! -e "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; [ -e "$1" ] || stufe=3 sag "FEHLT $1"; }
 
-# "kernellog": Kernel-Log nach /data, wenn die Vorstufe keine Karte mit der Partition kernellog gefunden hat
+# "kernellog": Kernel-Log nach /data
 if [ "$1" = kernellog ]; then
-	! grep -qsx PARTNAME=kernellog /sys/class/block/mmcblk*/uevent || exit 0
-	exec /vendor/bin/yunluo-kmsglog /data/vendor/kernellog/log datei
+	exec /vendor/bin/yunluo-kmsglog /data/vendor/kernellog/log
 fi
 
 # "akku": gelernte Kapazitaet und geladene Menge nach dem Start zurueckgeben und bei Aenderung sichern
@@ -37,7 +35,6 @@ lade xiaomi-yunluo-battery charge_9v=1
 A=/sys/class/power_supply/yunluo-battery
 warte $A
 echo auto >$A/charge_behaviour
-info "Laden bis $(cat $A/charge_control_end_threshold) %, $(cat $A/charge_behaviour)"
 
 # Temperatursensoren: ohne sie bremst nichts CPU und GPU
 lade lvts_thermal
@@ -112,4 +109,3 @@ waerme() {
 waerme
 # Ton: fest im Kernel, die Karte entsteht nach I2C und Festregler. Der Audio-HAL sucht sie nur beim Start
 warte /dev/snd/controlC0
-info "fertig, dri: $(ls /dev/dri | tr '\n' ' '), Ton: $(cat /proc/asound/cards | head -1)"

@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # pruefen.sh einbau | gesamt | sensoren | kamera | video | aufnahme back|front [SEK] | schlaf [SEK] | anzeige [ANZAHL] | spiel MEDIA-ID [SEK] | bildrate [REGLER...] | alltag | hotspot | ohne-root: Tests auf dem laufenden Android, Skripte in auf-tablet/.
 # kamera und video legen Dateien in DCIM/Camera ab. aufnahme misst Bildrate und Luecken am PC und loescht ihr Video. Am Ende ist der Bildschirm dunkel.
-# Alle brauchen die Entwicklungsversion, nur ohne-root laeuft auf der Alltagsversion: dort einmal am Bildschirm adb erlauben.
+# Einmal am Bildschirm adb erlauben. Alle ausser ohne-root brauchen "Root-Debugging" in den Entwickleroptionen, bei ohne-root muss es aus sein.
 set -e; h=$(cd "$(dirname "$0")" && pwd)/auf-tablet; export TMPDIR="$h/../../../tmp"; mkdir -p "$TMPDIR"; a=$1; shift; [ -e "$h/$a.sh" ] || { sed -n 3,5p "$0"; exit 1; }
 if [ $a = ohne-root ]; then
 	case $(adb get-state 2>&1) in *unauthorized*) echo "adb am Bildschirm des Tablets erlauben"; exit 1 ;; device) ;; *) echo "kein adb: Entwickleroptionen, USB-Debugging"; exit 1 ;; esac
-	# Ist in den Daten "Root-Debugging" an, sagt adbd "restarting adbd as root" und bleibt doch die normale Shell: das Ergebnis zaehlt
-	timeout 5 adb root >/dev/null 2>&1 || true; timeout 20 adb wait-for-device; u=$(timeout 10 adb shell id -u | tr -d '\r')
+	# Ohne "Root-Debugging", so wie ab Werk, bleibt es die normale Shell. adbd startet nach der Absage neu
+	timeout 5 adb root >/dev/null 2>&1 || true; sleep 6; timeout 20 adb wait-for-device; u=$(timeout 10 adb shell id -u | tr -d '\r')
 	[ "$u" = 2000 ] && echo "gut    adb root gibt kein root" || echo "FEHLER adb root: Benutzer ${u:-unbekannt}"
 	lsusb -d 1d6b:0104 >/dev/null && echo "FEHLER USB-Konsole der Vorstufe ist da" || echo "gut    keine USB-Konsole"
 	adb shell sh <"$h/$a.sh"; exit

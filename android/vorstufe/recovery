@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# recovery MISC: Soll statt Android das Recovery starten? Endet mit 0 und nennt "GERAET GROESSE" des Archivs, sonst startet Android.
+# Laeuft in vorlauf vor dem Zaehler der Fehlstarts. MISC ist der Ordner der Partition in sysfs, slot und NEU kommen von dort.
+# Verlangt wird es vom Bootloader (Taste Lauter; der Kernel reicht es im Geraetebaum weiter) oder von Android mit einer Nachricht in misc.
+# Hier wird nie etwas geloescht: --wipe_data macht danach "werksreset", und das Recovery bekommt nur Auftraege, die nichts loeschen.
+# Ein Fehlversuch zaehlt: Vor dem Start steht "recovery 1" in misc, das Recovery nimmt es beim Beenden zurueck. Steht es beim naechsten
+# Start noch da, startet Android, auch wenn Taste oder Nachricht es anders wollen.
+# Das Archiv steht in der Partition boot hinter dem Startbild, ab 32 MiB: 4096 Bytes Kopf "yunluo-recovery 1 GROESSE SHA256", dann xz.
+# Der Bootloader laedt nur, was der Kopf des Startbilds nennt, und sieht es nicht. Gebaut wird es von android/recovery/bauen.sh.
+sag() { echo "<6>rettung: Recovery: $*" >/dev/kmsg; }
+nein() { rm -f /dev/zero /dev/start; exit 1; }
+marke() { dd if=/dev/misc bs=512 skip=2049 count=1 2>/dev/null | tr -d '\0' | head -n1; }
+merke() { echo "$1" | dd of=/dev/misc bs=512 seek=2049 conv=sync,notrunc,fsync 2>/dev/null; echo 1 >/proc/sys/vm/drop_caches; [ "$(marke)" = "$1" ]; }
+. /bin/nachricht
+vorher=
+case $(marke) in
+'' | 'recovery 0') ;;
+'recovery 1') vorher=ja; merke 'recovery 0' || sag "Merker in misc nicht geschrieben" ;;
+*) sag "Platz des Merkers in misc ist belegt"; nein ;;
+esac
+[ $will != ja ] || nein
+case $befehl in
+boot-recovery | boot-fastboot) ;;
+*) [ "$(tr -d '\0' </proc/device-tree/firmware/android/recovery 2>/dev/null)" = 1 ] || nein ;;
+esac
+[ -z "$vorher" ] || { sag "beim letzten Mal nicht beendet, jetzt startet das System"; nein; }
+# Nach einem Update, das /data nicht lesen kann, geht es ohne Rueckfrage auf den anderen Slot zurueck (vorlauf)
+case $NEU$auftrag in 1*--prompt_and_wipe_data*) nein ;; esac
+
+p=$(grep -lx "PARTNAME=boot$slot" ${1%/*}/*/uevent) && [ -n "$slot" ] && mknod -m 600 /dev/start b $(tr : ' ' <${p%/uevent}/dev) || { sag "Startbild nicht gefunden"; nein; }
+read -r a b gross summe x <<-A
+	$(dd if=/dev/start bs=4096 skip=8192 count=1 2>/dev/null | tr -d '\0' | head -n1)
+A
+[ "$a $b" = "yunluo-recovery 1" ] || nein
+case $gross in '' | *[!0-9]* | ?????????*) gross=0 ;; esac
+[ $gross -gt 0 ] && [ $gross -le 32440320 ] && [ "$(dd if=/dev/start bs=4096 skip=8193 count=$(((gross + 4095) / 4096)) 2>/dev/null | head -c $gross | sha256sum)" = "$summe  -" ] ||
+	{ sag "Archiv beschaedigt"; nein; }
+
+# init wartet sonst hoechstens 30 s. Ohne Antwort laeuft Android schon an
+echo warte >&3; read -t 10 x <&4; [ "$x" = los ] || { sag "Android laeuft schon an"; nein; }
+# Nur bekannte Auftraege weitergeben, die nichts loeschen oder vorher fragen. Sonst zeigt das Recovery sein Menue
+case $befehl in
+boot-recovery | boot-fastboot)
+	n=0; while IFS= read -r z; do
+		n=$((n + 1))
+		case $n:$z in
+		1:recovery | 1:) ;;
+		1:*) sauber=nein ;;
+		*:--sideload | *:--sideload_auto_reboot | *:--fastboot | *:--prompt_and_wipe_data | *:--show_text | *:--shutdown_after | *:--reason=* | *:--locale=* | *:) ;;
+		*) sauber=nein ;;
+		esac
+	done <<-A
+	$auftrag
+	A
+	if [ $sauber = nein ]; then
+		leere && printf 'boot-recovery' | dd of=/dev/misc conv=notrunc,fsync 2>/dev/null && [ "$(lies 0 26 | tr -d '\0')" = boot-recovery ] || { sag "Nachricht in misc nicht geschrieben"; nein; }
+	fi ;;
+*) [ -n "$leer" ] || leere || { sag "Nachricht in misc nicht entfernt"; nein; } ;;
+esac
+merke 'recovery 1' || { sag "Merker in misc nicht geschrieben"; nein; }
+echo "$(cat ${p%/uevent}/dev) $gross"

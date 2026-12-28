@@ -1,22 +1,17 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# vendor-module.sh QUELLE ZIEL [alltag]: vendor.img mit den Modulen des neuen Kernels, ohne Android-Bau und ohne root.
-# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android (oder out-android-alltag) und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, fstab.yunluo, tee.rc, sensors.conf, ucm/, die Firmware des Touchscreens und das Overlay fuers Framework.
+# vendor-module.sh QUELLE ZIEL: vendor.img mit den Modulen des neuen Kernels, ohne Android-Bau und ohne root.
+# Tauscht in einer Kopie von QUELLE die Module aus bau/out-android-alltag und treiber/, dazu yunluo-module.sh, yunluo-funk.sh, fstab.yunluo, tee.rc, sensors.conf, ucm/, die Firmware des Touchscreens und das Overlay fuers Framework.
 # Ergaenzt die Teile fuer Hotspot und Wi-Fi Direct. Braucht LINEAGE fuer aapt2, apksigner und die Datei der Faehigkeit; gebaut wird dort nichts.
 # APK_SCHLUESSEL=PFAD ohne Endung (.pk8, .x509.pem): Schluessel fuer die Overlays, ohne ihn der oeffentliche Testschluessel.
 # Legt den Ordner an, in dem die offenen Funktreiber ihre Firmware suchen, wenn er fehlt.
-# Alles andere bleibt. QUELLE und Kernel gehoeren zur selben Bauart. Danach das Startbild aus bau/android-start.sh nehmen, es gehoert dazu.
+# Alles andere bleibt. Danach das Startbild aus bau/android-start.sh nehmen, es gehoert dazu.
 # Aufspielen: BILD=ORDNER android/intern-schreiben.sh super, mit system.img, system_ext.img, product.img und dem neuen vendor.img im ORDNER.
 set -euo pipefail
 export PATH=$PATH:/usr/sbin LC_ALL=C
-hier=$(cd "$(dirname "$0")" && pwd); aus=out-android${3:+-$3}; kern=$hier/../bau/$aus
-[ $# -ge 2 ] && [ "$1" != "$2" ] || { sed -n 3,9p "$0"; exit 1; }
+hier=$(cd "$(dirname "$0")" && pwd); aus=out-android-alltag; kern=$hier/../bau/$aus
+[ $# = 2 ] && [ "$1" != "$2" ] || { sed -n 3,9p "$0"; exit 1; }
 export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; mkdir "$t/ko" "$t/zurueck"
-case $(debugfs -R 'cat /build.prop' "$1" 2>/dev/null | sed -n 's/^ro.vendor.build.type=//p') in
-user) [ "${3:-}" = alltag ] || { echo "QUELLE ist die Alltagsversion, alltag fehlt"; exit 1; } ;;
-userdebug) [ "${3:-}" != alltag ] || { echo "QUELLE ist die Entwicklungsversion"; exit 1; } ;;
-*) echo "keine Bauart in QUELLE"; exit 1 ;;
-esac
 # Wie kopieren.sh: ohne Debug-Angaben, danach signiert
 sed "s,^,$kern/," "$kern/modules.order" | sed 's/\.o$/.ko/' | while read -r f; do aarch64-linux-gnu-strip --strip-debug -o "$t/ko/${f##*/}" "$f"; done
 cp "$hier/../treiber/$aus/module/"*.ko "$t/ko/"

@@ -4,14 +4,6 @@
 
 DEVICE_PATH := device/xiaomi/yunluo_mainline
 
-# Zwei Versionen: "user" ist die Alltagsversion, "userdebug" die Entwicklungsversion mit Testprogrammen und offenen Zugaengen.
-# Zur Alltagsversion gehoeren die Module aus kopieren.sh alltag und das Startbild aus bau/android-start.sh ... alltag
-ifneq ($(TARGET_BUILD_VARIANT),user)
-# Root-Konsole. Ob SELinux durchgesetzt wird, entscheidet androidboot.selinux im Startbild
-TARGET_INITIAL_BRINGUP := true
-# adb von Anfang an und ohne Abfrage am Bildschirm, ro.debuggable=1
-WITH_ADB_INSECURE := true
-endif
 TARGET_SUPPORTS_SUSPEND := true
 TARGET_ENABLE_FBKEYBOARD := false
 
@@ -101,22 +93,11 @@ PRODUCT_PACKAGES += \
     android.hardware.power-service.yunluo \
     android.hardware.power.stats-service.example
 
-# Nur in der Entwicklungsversion
-PRODUCT_PACKAGES_DEBUG += \
-    init.yunluo.entwicklung.rc \
-    yunluo-entwicklung.sh \
-    h264_request_test \
-    v4l2-ctl \
-    media-ctl
-
 # Videoencoder: Codec2-Dienst fuer zustandsbehaftete V4L2-Treiber, Instanz "default" neben "ffmpeg"
 PRODUCT_PACKAGES += \
     android.hardware.media.c2-service-v4l2 \
     android.hardware.media.c2-extended-seccomp_policy \
     libc2plugin_store.vendor
-
-# Fuer "cam", das ausserhalb des APEX laeuft
-PRODUCT_PACKAGES_DEBUG += ipa_soft_simple libcamera_ipa_soft_simple_data
 
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
