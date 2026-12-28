@@ -19,10 +19,10 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 | Part | Today | Way into Linux | Effort | What it would bring |
 |---|---|---|---|---|
-| WiFi | `mt76/mt7615` works and is the default, `mainline/0174` to `0182` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
-| Bluetooth | `btmtkuart` finds devices, `mainline/0172` and `0173` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
-| Power and start of the radio | `mtk-connsys`, `mainline/0166` to `0171` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 230 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
+| WiFi | `mt76/mt7615` works and is the default, `mainline/0176` to `0184` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
+| Bluetooth | `btmtkuart` finds devices, `mainline/0174` and `0175` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
+| Power and start of the radio | `mtk-connsys`, `mainline/0168` to `0173` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 232 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | one kernel image for several devices instead of one for this tablet only |
 | Memory and panel of the tablet, `local/0003` | taken over from the bootloader's devicetree. 6 GB and the two panels `0x44` ran only in QEMU | **a tester** with such a tablet; goes away together with `local/0001` | small | certainty that 6 GB and the other panels work |
 | Panel power, `local/0014` and `0015` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | cleaner code, no change in use |
@@ -33,8 +33,8 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | nothing alone, only the scaler needs it |
 | Scaler (MDP) | missing. The CPU turns the tiled pictures of the video decoder into lines, 4 % of a big core or 7 to 10 % of a small one at 1080p60 | `mtk-mdp3` needs the GCE and gets its settings for each picture from a firmware in the SCP that exists for Chromebooks only; for this tablet the driver has to compute them itself | large | a little less CPU load when playing video |
 | JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | less CPU time, only while a photo is stored |
-| Analog headphones at USB-C, `mainline/0187` to `0195` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | certainty that such headphones work |
-| Proximity sensor at the antennas, `mainline/0196` and `0197` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | less transmit power near a body |
+| Analog headphones at USB-C, `mainline/0189` to `0197` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | certainty that such headphones work |
+| Proximity sensor at the antennas, `mainline/0198` and `0199` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | less transmit power near a body |
 | Step counter | missing | a program that counts from the acceleration, or a file of Bosch with a license if the sensor can count at all, see [below](#step-counter) | small to medium | counts steps |
 | Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | certainty that 18 W charging works as in the original system |
 
@@ -44,7 +44,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 The radio is a block in the SoC, `soc2_2` in MediaTek's names, with an MT6631 as the analog part: 802.11ac with one antenna, and Bluetooth. It belongs to the first CONNAC generation.
 
-Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0166` to `0182`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
+Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0168` to `0184`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
 
 | Part | What is known |
 |---|---|
@@ -64,7 +64,7 @@ What is missing:
 | Power limits | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
 | `mt7615e` could not be removed cleanly after a long sleep | cause unknown. The radio then starts only after a reboot. Not tested again since the radio's processor sleeps |
-| Standby over hours | measured for one hour: 9.9 mA, the 26 MHz oscillator is off 91 % of the time with both radios on. With WiFi alone it was 97 % over three minutes. A whole night was not measured |
+| Standby over hours | without a cable 9.3 mA over 10 minutes. With the cable, and USB switched off as a wakeup source, 9.9 mA over one hour: the 26 MHz oscillator is off 91 % of the time with both radios on. With WiFi alone it was 97 % over three minutes. A whole night was not measured |
 | Factory data | the drivers read `WIFI` and `BT_Addr` as firmware files. Upstream will probably ask for NVMEM |
 | Firmware | not in linux-firmware, only MediaTek can change that |
 
@@ -83,7 +83,7 @@ Shortly after boot, in 4 of 10 starts of one test and in none of 25 starts of a 
 | Unknown | whether the processor falls asleep before its answer has left the FIFO, whether the BTIF loses the rest, and why it happens only shortly after boot |
 | First step | trace `serdev_device_write_buf`, `ttyport_receive_buf` and the interrupts of the BTIF during a start, and compare the order of the steps with `wmt` in MediaTek's driver. **Such a trace contains the Bluetooth address, remove it before you post one** |
 
-First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0167` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
+First step for the radio as a whole: test with a second device and report the kernel log. After that, `mainline/0169` is useful alone and small. **Do not transmit with other limits, another country table or other calibration data than those of the vendor driver.**
 
 ### Analog headphones at USB-C
 
@@ -100,7 +100,7 @@ A switch chip connects the data lines of the port to the headphone output, only 
 
 #### How to test
 
-Needed: an adapter from USB-C to 3.5 mm *without* a sound chip of its own (often called passive), headphones without a microphone, a headset with buttons, the normal USB cable, the development version of the system.
+Needed: an adapter from USB-C to 3.5 mm *without* a sound chip of its own (often called passive), headphones without a microphone, a headset with buttons, the normal USB cable, and "Rooted debugging" switched on in the developer options.
 
 1. **Do not wear the headphones yet**, nobody has tried the volume. Android keeps a volume of its own for headphones, so the one set for the speakers does not count.
 2. Run `android/tablet/kopfhoerer.sh start 300`, then unplug the cable. adb does not work while the adapter is plugged in.
@@ -125,7 +125,7 @@ If USB does not come back: unplug everything and hold the power key until the ta
 
 | | |
 |---|---|
-| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0196` and `0197` |
+| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0198` and `0199` |
 | Purpose | sensors of this kind (SAR) tell the radio to send with less power near a body. That Xiaomi's system does this here was not observed; its firmware for the SCP reads the chip |
 | Works | the three electrodes measure, each with values of its own in the registers. The settings of the electrodes are those of the vendor firmware |
 | How to read it | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. A single read gives 0, because the driver lets the chip sleep between two reads and the average starts anew. Write 1 to `events/in_proximity0_thresh_either_en` and the same for `1` and `2`, as root in the folder of the device under `/sys/bus/iio/devices/`: the chip then stays awake and the values move, between -5 and 27 on a tablet that nobody touched. Channel 3 has no electrode |
@@ -141,7 +141,7 @@ Nothing counts steps here yet. There are two ways: a program that computes them 
 
 | | |
 |---|---|
-| Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0159` |
+| Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0161` |
 | Bosch's own code | on 25 December 2026 [Bosch's GitHub](https://github.com/boschsensortec) has, of the BMA4 series, only the BMA400 and the [BMA456](https://github.com/boschsensortec/BMA456_SensorAPI). The files of the BMA456 are under BSD-3-Clause and two of its variants count steps, but its ID is `0x16`. Whether such a file runs on this chip is unknown and was not tried |
 | linux-firmware | has nothing for the BMA4 series. It does have the file for another Bosch sensor, the BMI260, under BSD-3-Clause, taken from ChromiumOS. So the way is open once a license is clear |
 | Xiaomi's system | a program on the SCP counts the steps (`step_recognition_algo`), from the acceleration and the motion detection of the sensor. Its driver (`bma4xy`) loads a file of Bosch, too, the same one for the IDs `0x10` and `0x12`. **That file does not count steps:** it is 1254 bytes long and offers only "any motion" and "no motion", like the variant `BMA456_AN` of Bosch's public code. This was found by disassembling the driver and by comparing the settings in the file with Bosch's code; the program inside the file was not disassembled. It has no license, do not add it here |
@@ -168,7 +168,6 @@ Worth a change:
 | `connsys/.../common/wlan_lib.c:13411` and `13430` | the result of the conversion is ignored, and the index into the structure has no limit | none, nobody calls `wlanGetTRXInfo` | remove the function |
 | `connsys/.../gl_wext_priv.c`, 28 places | functions are cast to another type. The hardened kernel stops at a call through the wrong type (CFI) | the code casts them back before the call, so none is expected | medium: one type for the whole table |
 | `connsys/.../common_main/linux/stp_sdio.c:3582` | flushes the work queue of the whole system | none, the radio is not connected with SDIO | leave out the file |
-| `device.mk`, `TARGET_INITIAL_BRINGUP` | the build asks to remove it | set on purpose, only in the development version | none |
 
 The missing `break` in other places of the radio driver is intended: the cases add up, for example when a failed start is undone step by step.
 
@@ -235,10 +234,10 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | File | `novatek_nt36523_L83_fw01.bin` for the panel `0x36`, `novatek_nt36523_L83_fw02.bin` for the panels `0x44`, 192 KB, in `/vendor/firmware`. It is loaded into the RAM of the controller after every reset of the panel |
 | Processor | unknown |
 | Signed | unknown. The driver writes checksums for two parts, code and data; no signature is known |
-| Known | download, checksums, event buffer and the commands for sleep: `mainline/0130`; the double tap: `mainline/0132`. The vendor driver is GPL |
+| Known | download, checksums, event buffer and the commands for sleep: `mainline/0132`; the double tap: `mainline/0134`. The vendor driver is GPL |
 | Gestures | the GPL driver knows 14 numbers: 12 to 14 and 16 to 20 for the letters C, W, V, Z, M, O, e and S, 15 for the double tap, 21 to 24 for swipes up, down, left and right, 25 for a tap with the pen |
 | Open | which of these gestures the firmware of this tablet reports; raw data of the sensor (32 × 48); all other commands |
-| First step | log the gesture number in the driver of `mainline/0132` and try the gestures. This needs no change of the firmware |
+| First step | log the gesture number in the driver of `mainline/0134` and try the gestures. This needs no change of the firmware |
 | Estimate | gestures small, open firmware large. Each file only works with its panels and Xiaomi has to provide it |
 
 ### SSPM
@@ -288,10 +287,10 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `spmfw`, 10 KB; registers at `0x10006000` |
 | Processor | a small sequencer inside the power manager; its registers are called `MD32PCM` |
 | Signed | yes |
-| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0165`. **The SPM is nearly the one of the MT8186:** all 443 register names of the vendor kernel (`lpm/modules/include/mt6789/spm_reg.h`) exist in [TF-A's open driver for the MT8186](https://github.com/ARM-software/arm-trusted-firmware/tree/master/plat/mediatek/mt8186/drivers/spm), 417 of them at the same address. Coreboot ships the program for the sequencer of the MT8186 as a binary |
+| Known | the calls into BL31 for sleep and for the wakeup sources: `mainline/0167`. **The SPM is nearly the one of the MT8186:** all 443 register names of the vendor kernel (`lpm/modules/include/mt6789/spm_reg.h`) exist in [TF-A's open driver for the MT8186](https://github.com/ARM-software/arm-trusted-firmware/tree/master/plat/mediatek/mt8186/drivers/spm), 417 of them at the same address. Coreboot ships the program for the sequencer of the MT8186 as a binary |
 | What keeps it awake | readable, `SRC_REQ_STA_0` to `_4` (from `0x114`) show which part requests power: modem, radio, display, SCP, audio, storage, GCE. `SPM_BK_VTCXO_DUR` (`0x638`) holds how long the oscillator was off. The vendor kernel decodes them in `lpm/modules/debug/mt6789/lpm_logger.c` |
 | Open | the instruction set, the voltage of the core in sleep |
-| First step | show these registers after a sleep in debugfs, as an addition to `mainline/0165` |
+| First step | show these registers after a sleep in debugfs, as an addition to `mainline/0167` |
 | Estimate | large. About 10 mA in standby are left |
 
 ### DPM
@@ -328,7 +327,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Files | `lib3a.ccu` in `/vendor/firmware`, 2.6 MB, and many libraries in `/vendor/lib64` (`libcamalgo.*`, `libmtkisp_metadata.so`, tuning per sensor) |
 | Processor | the file is an ELF for ARCv2; the libraries are arm64 |
 | Signed | the vendor driver copies the parts of the ELF file into the memory of the CCU by itself, without a check and without a call into the secure firmware |
-| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0157`, and the scaler of the first ISP stage, `mainline/0228` |
+| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0159`, and the scaler of the first ISP stage, `mainline/0230` |
 | Open | the statistics of the first stage, and the second stage (DIP) with colours and noise reduction |
 | First step | the statistics for exposure and white balance (AAO) of the first stage: its control registers and the format in memory |
 | Today | libcamera's software ISP on the CPU takes about a quarter of all cores while recording 1080p30. In low light it merges 8 raw pictures to one photo and smooths videos over time |
@@ -369,7 +368,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `tee`, image `atf`, 192 KB |
 | Processor | the arm64 CPU, EL3 |
 | Signed | yes |
-| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0165`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found; the closest is the MT8186, see [SPM](#spm) |
+| Known | PSCI and the calls mainline uses: `mtk_sip_svc.h`, `mainline/0167`. [TF-A](https://www.trustedfirmware.org/projects/tf-a/) is open and has ports for the MT8186 and MT8188. A port for the MT6789 was not found; the closest is the MT8186, see [SPM](#spm) |
 | Open | the other calls of the vendor kernel and the setup of the memory protection |
 | First step | a list of all calls (`MTK_SIP_*`) in the vendor kernel with arguments and effect, compared with TF-A's MT8186 port |
 | Estimate | the list small, a port very large. The signature keeps a port off this tablet, but it would serve boards with the same SoC |

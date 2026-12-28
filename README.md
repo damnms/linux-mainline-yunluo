@@ -68,7 +68,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Volume keys, cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
-| USB sticks, mice, sound cards | tested in QEMU only |
+| USB sticks, mice | tested in QEMU only; a USB sound card worked for a tester with TEST6 |
 | Analog headphones and headsets at USB-C | built in; needs somebody with an adapter, see [the instructions](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Playback with Widevine L3 | the service starts |
 | Charging with the full 2.05 A at 9 V | tested with a simulated charger; on the tablet 1.5 A with one charger |
@@ -79,7 +79,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 |---|---|
 | Display | 90 and 60 Hz, brightness as with Xiaomi's kernel, dimming when the case is warm, touch, power key, tap to wake (off by default), rotation and light sensor |
 | Speed | GPU with panfrost, 390 to 1003 MHz; the clocks of CPU, GPU and memory follow the load, throttling |
-| Power saving | the core voltage follows the load, too: 49 instead of 67 mA with the screen off and the system awake, 158 instead of 179 mA on the home screen |
+| Power saving | about 46 mA with the screen off and the system awake. The core voltage follows the load, and the clocks of the internal storage stop when it has nothing to do |
 | Vulkan | PanVK, off by default, the switch is in Settings → Display. 1650 of the 1654 tests that apply passed; it is not certified |
 | 3D in the browser | WebGL 1 and 2 in the built-in browser and in apps that use WebView; after a GPU hang only the page loses its picture |
 | Storage | internal storage (UFS), microSD, `/data` and its metadata encrypted by the UFS controller: 1 GB is read at 940 MB/s and written at 280 MB/s |
@@ -91,38 +91,48 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound; in low light 8 pictures are merged to one photo |
 | Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service; CPU and GPU slow down when the battery is weak |
 | USB | adb, MTP; standby with USB |
-| Settings | "Erase all data", without a recovery: the first stage of the boot image does it |
+| Recovery | the one of LineageOS 24 with this kernel, in the `boot` partition: sideload of the install ZIP and of updates |
+| Settings | "Erase all data": the first stage of the boot image does it |
 | Key store in the TEE | off by default, on in the install ZIP. A PIN works, also after a restart; needs writes to the RPMB |
-| Daily version | hardened kernel, no debug access. Its results are [below](#tests); the long test ran on the development version only |
+| Protection | hardened kernel. Root only after "Rooted debugging" is switched on in the developer options |
 
 ### Tests
 
-**Which state was tested:** the current state is `yunluo-7.4-v29` with the daily version of Android. It passed this run on 27 December 2026, in about one hour:
+**Which state was tested:** the current state is `yunluo-7.4-v33`. The run on 28 December 2026 began with v31. Since then the kernel changed in two places, USB without a cable and the idle timer of the network. Both were tested again, and installation, WiFi, hotspot and cameras with v33:
 
 | Test | Result |
 |---|---|
-| Update from TEST5 with the Updater app | 80 s, Android is ready 33 s after the restart, all files unchanged |
-| Video 1080p for 20 minutes, two CPU cores at full load | 34,885 pictures, 30.00 per second, no gap over 33 ms; CPU at most 82 °C, case 33 °C, battery 28 °C |
-| Both cameras, photo and video | all files right, no lost picture |
+| Install ZIP over TEST6 and over itself, by sideload in the recovery of this system | 4 minutes, the recovery is ready 14 s after the restart, Android 21 s after the next one. Apps, files and PIN stayed |
+| Update package, by sideload in the recovery | 4 minutes, Android 22 s after the restart, apps stayed |
+| Standby without a cable | 10 minutes at 9.3 mA, asleep 98 % of the time (`yunluo-7.4-v31`) |
+| Internal storage with its clocks stopping, four writers and many pauses for 2 minutes | 48 files read back right, 274 MB/s written, 969 MB/s read |
+| New installation after "Format data": setup, WiFi, both cameras | 4 minutes, all right |
+| Both cameras: 6 photos, two videos with 1080p30 | all files right, no lost picture |
+| microSD card | formatted by Android, 256 MB written and read back right |
 | Display off and on, 40 times | all right |
-| 512 MB to the internal storage, 128 MB to the microSD card | checksums right |
-| HEVC video, WiFi scan, Bluetooth off and on, Vulkan on and off | all right |
-| Kernel log of three starts | no crash, no CFI failure, no fault of the IOMMU, no error of the camera |
-| Install ZIP over LineageOS 24 `20261220-3`, from slot B to A | 2 min 40 s, data and PIN stayed, both cameras work |
-| Install ZIP on erased data, from slot A to B | the first start takes about 45 s, a new PIN works. With the data of another system still there, the ZIP stopped before it wrote |
-| Normal LineageOS 24 `20261220-3` over TEST6, by sideload in its recovery | the way back works, data and PIN stayed |
+| WiFi and Bluetooth off and on, file transfer over USB, installing an app | all right |
+| Hotspot at 5 and 2.4 GHz next to a connected WiFi | the connection stays. Once the router did not answer right after the connection came up, not in the second run |
+| Kernel log | no crash, no CFI failure, no fault of the IOMMU |
+
+With `yunluo-7.4-v29` on 27 December 2026, not repeated since:
+
+| Test | Result |
+|---|---|
+| Video 1080p for 20 minutes, two CPU cores at full load | 34,885 pictures, 30.00 per second, no gap over 33 ms; CPU at most 82 °C, case 33 °C, battery 28 °C |
+| Install ZIP over LineageOS 24 `20261220-3`, from slot B to A | data and PIN stayed |
+| Install ZIP on erased data | the first start takes about 45 s, a new PIN works. With the data of another system still there, the ZIP stopped before it wrote |
+| Normal LineageOS 24 `20261220-3` over the test system, by sideload in its recovery | the way back works, data and PIN stayed |
 | "Erase all data" at a restart | the setup starts again, the old files are gone |
+| HEVC video, Vulkan on and off | all right |
 
-The released build has one more SELinux rule, for the GPU service, and notifies about the first update that the Updater app finds. With it the installation, the update, photo, video and microSD were tested again.
+Not tested on the tablet: sound you can hear with this version, a package with Google apps, and the notification of the Updater app.
 
-Two minutes of standby with the same drivers of display, radio and storage (`yunluo-7.4-v28`) drew 9.4 mA. Not repeated with this version: the long test below, the sound (the volume was at zero) and a connection to a WiFi network. The new notification of the Updater app has not been seen on the tablet yet.
-
-The long test ran on 25 December 2026 with the development version and `yunluo-7.4-v18`, with the open radio drivers, the key store in the TEE and tap to wake switched on. It took under three hours and had no crash. The tests of brightness and dimming ran with `yunluo-7.4-v19`:
+The long test ran on 25 December 2026 with an earlier build and `yunluo-7.4-v18`, with the open radio drivers, the key store in the TEE and tap to wake switched on. It took under three hours and had no crash. The tests of brightness and dimming ran with `yunluo-7.4-v19`:
 
 | Test | Result |
 |---|---|
 | 20 restarts in a row | all came up, with picture, WiFi, Bluetooth and all temperature sensors, 24 s until Android is ready |
-| Standby for one hour | 12.3 mA with tap to wake, 26 MHz oscillator off 91 % of the time, WiFi stayed connected. Tap to wake is off by default; `yunluo-7.4-v13`, which did not have it, needed 9.9 mA |
+| Standby for one hour, with USB switched off as a wakeup source | 12.3 mA with tap to wake, 26 MHz oscillator off 91 % of the time, WiFi stayed connected. Tap to wake is off by default; `yunluo-7.4-v13`, which did not have it, needed 9.9 mA |
 | Video decoding and recording in turns, 20 minutes | no crash, no restart of a service, at most 52 °C |
 | WiFi throughput, 10 minutes in each direction | 114 Mbit/s to the tablet, 164 from it, no pause, at -66 dBm. `yunluo-7.4-v13` with the same drivers at -59 dBm: 322 and 220 |
 | Camera recordings of both cameras | 30 pictures per second, none missing in the file, at most 52 °C |
@@ -157,33 +167,33 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-258 patches on v7.4 (`87b69755cfd3`): 230 in `mainline/`, 22 in `local/` with workarounds that stay out, 6 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+263 patches on v7.4 (`87b69755cfd3`): 232 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
 | Fixes and small changes, useful without the MT6789 | `0001`–`0050` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
 | Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0051`–`0096` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
-| USB: PHY, host mode, sleep | `0097`–`0108` | host mode ran only with simulated chips |
-| Display and touch | `0109`–`0132` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0133`–`0138` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0139`–`0163` | one driver or property each |
-| Deep sleep of the SoC | `0164`, `0165` | needs the idle states `0185` |
-| WiFi and Bluetooth | `0166`–`0182` | start of the radio `0166`–`0171`, Bluetooth `0172`, `0173`, WiFi `0174`–`0182`. Each works only with those before it |
-| Devicetree | `0183`–`0186` | needs all bindings before it |
-| Headphones at USB-C | `0187`–`0195` | not tested with an adapter; `0187` to `0189`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0196`, `0197` | one ID for an existing driver, and its node |
-| Core voltage and memory rate follow the load | `0198`–`0213` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0198` and `0199` are fixes that help other SoCs, too |
-| Weak battery | `0214`–`0218` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
-| GPU up to 1003 MHz | `0219`–`0223` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
-| Encryption in the UFS controller | `0224` | a fix for every host driver that can lose its crypto engine |
-| Image signal processor | `0225`–`0230` | the scaler of the first stage; no driver for the rest of the ISP |
+| USB: PHY, host mode, sleep | `0097`–`0110` | host mode works with a USB sound card of a tester; the way back to the device role ran only with simulated chips |
+| Display and touch | `0111`–`0134` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0135`–`0140` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0141`–`0165` | one driver or property each |
+| Deep sleep of the SoC | `0166`, `0167` | needs the idle states `0187` |
+| WiFi and Bluetooth | `0168`–`0184` | start of the radio `0168`–`0173`, Bluetooth `0174`, `0175`, WiFi `0176`–`0184`. Each works only with those before it |
+| Devicetree | `0185`–`0188` | needs all bindings before it |
+| Headphones at USB-C | `0189`–`0197` | not tested with an adapter; `0189` to `0191`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0198`, `0199` | one ID for an existing driver, and its node |
+| Core voltage and memory rate follow the load | `0200`–`0215` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0200` and `0201` are fixes that help other SoCs, too |
+| Weak battery | `0216`–`0220` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
+| GPU up to 1003 MHz | `0221`–`0225` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
+| Encryption in the UFS controller | `0226` | a fix for every host driver that can lose its crypto engine |
+| Image signal processor | `0227`–`0232` | the scaler of the first stage; no driver for the rest of the ISP |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 169, 21 and one in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 171, 23 and one in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
-- **Checked on the PC:** each of the 258 states builds alone with `W=1`; `dt_binding_check` reports nothing.
+- **Checked on the PC:** each state builds alone with `W=1`, the [patch list](patches-yunluo/README.md) says how; `dt_binding_check` reports nothing.
 - **Open questions:** in the status line of each group in the patch list, and for the radio in [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth).
 
 ## Layout
@@ -193,7 +203,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | `patches-yunluo/` | kernel patches in three series: `mainline`, `local`, `android` |
 | `bau/` | kernel configurations and build scripts; `bau/pruefung/` holds simulated hardware and KUnit tests |
 | `treiber/` | patches for MediaTek's WiFi and Bluetooth driver, driver of the secure world (TEE). The open radio drivers are part of `patches-yunluo/` |
-| `android/` | LineageOS device tree `yunluo_mainline`, patches for Android projects, first boot stage, scripts for the tablet |
+| `android/` | LineageOS device tree `yunluo_mainline`, patches for Android projects, first boot stage, recovery, install ZIP and updates, scripts for the tablet |
 | `mini-linux/` | small rescue and test system that runs from memory |
 | `qemu/` | tests of drivers, boot stage and kernel configuration in QEMU |
 | `werkzeuge/` | tools: serial console, transfer over USB, check of the patch series and of the SELinux rules |

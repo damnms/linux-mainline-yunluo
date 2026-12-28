@@ -8,7 +8,7 @@ Only the maintainer has built this so far, on one PC and for one tablet. On 25 D
 
 - A Redmi Pad with an unlocked bootloader, with 4 or 6 GB of memory. The kernel takes the size of the memory and the panel from the bootloader. Only 4 GB and the panel of the vendor `0x36` were tested on a tablet.
 - Root on the running Android, to save the partitions and to read files.
-- A microSD card is optional. It stores the kernel log and can hold a second system.
+- A microSD card is optional.
 - Debian 13 or a similar system with `gcc-aarch64-linux-gnu`, `make`, `flex`, `bison`, `bc`, `libssl-dev`, `libelf-dev`, `python3`, `cpio`, `rsync`, `openssl`, `adb`, `fastboot`, NetworkManager for the USB network. For the tests: `qemu-system-arm`, `device-tree-compiler`, `python3-cryptography`, `curl`, `gpgv`.
 - For the rescue system: a static BusyBox for arm64 as `mini-linux/busybox`, for example `bin/busybox` from Debian's package [busybox-static](https://packages.debian.org/trixie/arm64/busybox-static/download) (`dpkg-deb -x FILE.deb FOLDER`; tested with 1.37.0).
 - For Android: `java`, the LineageOS 24 source tree, about 100 GB for its output, at least 30 GB of swap, and Rust from `rustup` with `rust-src` in `~/.cargo`.
@@ -59,7 +59,7 @@ None of these files is in this repository. Do not add them: they are closed sour
 | `novatek_nt36523_L83_fw01.bin` | closed source | `touch/firmware/` | `/vendor/firmware` | touchscreen, panel `0x36` |
 | `novatek_nt36523_L83_fw02.bin` | closed source | `touch/firmware/` | `/vendor/firmware` | touchscreen, panels `0x44` |
 | `WIFI_RAM_CODE_soc2_2_1d_1.bin`, `soc2_2_ram_wifi_1d_1_hdr.bin`, `soc2_2_ram_mcu_1d_1_hdr.bin`, `soc2_2_ram_bt_1d_1_hdr.bin`, `WMT_SOC.cfg`, `txpowerctrl.cfg`, `wifi.cfg` | closed source | `wlan/firmware/` | `/vendor/firmware` | WiFi, Bluetooth, with both sets of drivers; the build scripts need them |
-| `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | **unique to each tablet** | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, only for a system on the microSD card. On the internal storage Android reads them from `nvdata` at every start |
+| `WIFI` (2050 bytes), `BT_Addr` (440 bytes) | **unique to each tablet** | `privat/` | `APCFG/APRDEB/` in the partition `nvdata` | calibration and Bluetooth address, only for the rescue system. Android reads them from `nvdata` at every start |
 | Widevine and TEE | closed source | `../yunluo-tee/geschlossen/` | `android/geschlossen-holen.sh` with `QUELLE=` the unpacked `vendor` partition | only with `YUNLUO_WIDEVINE` and `YUNLUO_TEE` |
 | `fdt.dtb`, and `fdt.dts` made from it with `dtc` | **unique to each tablet**, contains the serial number | `tablet/` | `/sys/firmware/fdt` under the original kernel | only `qemu/echte-dtb.py` and `qemu/stand-test.py` |
 | devicetree of `vendor_boot` | the same on every tablet, taken from an image of Xiaomi | `original/vendor_boot-dtb.img` | `unpack_bootimg.py` on the saved `vendor_boot_b` | only a test image, not flashed |
@@ -183,10 +183,10 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
 
    ```
    bau/android.sh
-   PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android LLVM=1
+   PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android-alltag LLVM=1
    ```
 
-4. Build Android and the boot images. The result is in `images/android-6-intern*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too) and, for Widevine, `hardware/interfaces`:
+4. Build Android and the boot images. The result is in `images/android-6-alltag*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too) and, for Widevine, `hardware/interfaces`:
 
    ```
    android/tablet/bauen-alles.sh
@@ -198,16 +198,17 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
 
 | Image | Use |
 |---|---|
-| `android-6-intern` | normal |
-| `android-6-intern-ruhig` | no text and no shell on the screen while booting |
-| `android-6-intern-mediatek` | MediaTek's radio drivers instead of the open ones |
-| `android-6-intern-permissiv` | SELinux only reports; if a rule keeps Android from starting |
+| `android-6-alltag` | normal |
+| `android-6-alltag-cfi-melden` | for the first start of a new kernel: a call through the wrong type is reported and does not stop the kernel |
+| `android-6-alltag-mediatek` | MediaTek's radio drivers instead of the open ones |
 
-`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `ruhig`, `permissive`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D, except in the permissive image. D needs `mainline/0089`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. The head of the script explains all of them.
+There is one version. It is a `userdebug` build like the normal LineageOS, with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs. adb needs the approval on the screen. `adb root` works only with "Rooted debugging" in the developer options, which is off by default; most test scripts need it. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file.
+
+`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `cfi-melden`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D. D needs `mainline/0089`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. `ufs-sparen-0` keeps the clocks of the internal storage on. To find out what wakes the tablet, build with `schlaf-melden` and run `android/tablet/auf-tablet/weckgrund.sh` on it without the cable; `standby.sh` measures the current with the cable, but USB cannot wake the system meanwhile. The head of the script explains all of them.
 
 ### Open drivers for WiFi and Bluetooth
 
-The system contains the open drivers and MediaTek's. The devicetree in the boot image picks the set; system and vendor stay the same. The images of `bauen-alles.sh` use the open drivers, only `android-6-intern-mediatek` uses MediaTek's. In a single build with `bau/android-start.sh` the switch `funk-offen` picks the open ones, without it MediaTek's run. To change, flash the other `boot_b.img`.
+The system contains the open drivers and MediaTek's. The devicetree in the boot image picks the set; system and vendor stay the same. The images of `bauen-alles.sh` use the open drivers, only `android-6-alltag-mediatek` uses MediaTek's. In a single build with `bau/android-start.sh` the switch `funk-offen` picks the open ones, without it MediaTek's run. To change, flash the other `boot_b.img`.
 
 - **Country:** Android sets it: from the last known one or from the networks around, the one that most of them name. The driver has the channels and power limits of 232 countries from MediaTek's driver, and the rules of Linux (`regulatory.db`) apply on top. As long as the country is not known, and in the 56 countries that `regulatory.db` does not have, the rules for the whole world and the lowest limits of all countries apply.
 - **Files:** the same firmware, `WIFI` and `BT_Addr` as for MediaTek's driver.
@@ -221,14 +222,14 @@ The system contains the open drivers and MediaTek's. The devicetree in the boot 
 By default Android keeps its keys in software. The switches `tee` and `tee-schreiben` use the secure world of the tablet instead. They need the closed files from your own tablet, and no image of `bauen-alles.sh` turns them on:
 
 ```
-bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdisk.img images/android-6-intern-tee \
+bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdisk.img images/android-6-tee \
     intern encoder schlaf-a schlaf-b schlaf-c schlaf-d funk-offen tee
 ```
 
 | Switch | Effect |
 |---|---|
 | `tee` | Android starts with KeyMint and Gatekeeper of the TEE. The gate in `treiber/isee-rpmb` refuses every write to the RPMB, so a PIN cannot be set |
-| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet, with the development and the daily version |
+| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet |
 
 **Read this before you use `tee-schreiben`:**
 
@@ -251,22 +252,18 @@ The kernel sets both by the load. A configuration of your own needs `CONFIG_MTK_
 
 The UFS controller encrypts `/data`: `CONFIG_SCSI_UFS_CRYPTO=y` in the kernel, `inlinecrypt` in `fstab.yunluo`. The format is the one the CPU writes, so data of an earlier build stays readable, and a kernel without the engine reads the new data. If the engine is missing at the start, the CPU takes over. `kernel.ufs_mediatek.nocrypto = 1` in the bootconfig forces that.
 
-### Daily version
-
-`android/tablet/bauen-alles.sh alltag` builds the variant `user` with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs, no root over adb. The results are `images/android-6-alltag`, `-cfi-melden` for the first start (it reports a wrong call instead of stopping) and `-mediatek`. It overwrites the images of the development version in the LineageOS tree. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file. On the tablet its check (`android/tablet/pruefen.sh ohne-root`), a photo, a video, a sleep without a cable and tap to wake passed, and the kernel log has no CFI failure.
-
 ## Install on the internal storage
 
 Both slots share `/data`. There are two ways:
 
 | Way | Data | Needs |
 |---|---|---|
-| [Install ZIP](#install-zip-for-the-recovery) | stays if an older LineageOS 24 of ours was installed | the recovery of LineageOS 24; writes to the RPMB |
+| [Install ZIP](#install-zip-for-the-recovery) | stays if an older LineageOS 24 of ours was installed | a recovery of LineageOS 24, the normal or [this one](#recovery); writes to the RPMB |
 | [Scripts](#scripts) | **is deleted**, also that of the system on slot A | the rescue system |
 
 ### Install ZIP for the recovery
 
-One ZIP for everybody, by sideload in the recovery of LineageOS 24, whatever system was on the tablet before:
+One ZIP for everybody, by sideload in the recovery of LineageOS 24 or in the one of this system, whatever system was on the tablet before:
 
 - **An older LineageOS 24 of ours is installed:** the data stay, with the same PIN.
 - **Any other system:** the data have to be deleted first, with "Format data" in the recovery. The ZIP stops and says so if they are still there.
@@ -275,6 +272,7 @@ It needs a boot image with `tee-schreiben`: read [Key store in the TEE](#key-sto
 
 ```
 bau/android-start.sh RAMDISK IMAGES intern encoder schlaf-a schlaf-b schlaf-c schlaf-d funk-offen tee-schreiben
+LINEAGE=SOURCE_TREE android/recovery/bauen.sh RELEASE/vendor_boot.img PACKAGE/vendor.img IMAGES/boot_b.img
 LINEAGE=SOURCE_TREE SCHLUESSEL=KEY STAND="my build" \
     android/installation/bauen.sh PACKAGE IMAGES/boot_b.img RELEASE mainline.zip
 ```
@@ -290,6 +288,8 @@ adb sideload mainline.zip
 
 Before the first write the ZIP checks the panel, the battery (30 %), whose data are on the tablet, and that no update is waiting. Then `update_engine_sideload` of the recovery writes everything to the slot that does not run, compares it and selects the slot last, the same way as for the normal build. If it stops, the old system starts again. The preloader is part of it, as in the normal build. On a new installation the ZIP then copies the firmware to the other slot as well, because the [updates](#updates) bring none.
 
+If a new installation finds too little room in `super` for two systems, for example beside a large original system, the ZIP removes the old one first and says so. Then there is no old system to go back to: do not restart before the ZIP is done. After a power cut the recovery of this system starts again, with another recovery hold volume up while switching on.
+
 Back to an older LineageOS 24, with the data: `fastboot set_active` with the letter of the old slot, then `fastboot reboot`. This works until the first update.
 
 ### Updates
@@ -304,15 +304,27 @@ LINEAGE=SOURCE_TREE SCHLUESSEL=KEY android/ota/bauen.sh PACKAGE IMAGES/boot_b.im
 - `KEY` has to be the key of the running system, and the build has to be newer.
 - With an address the script also writes `update.zip.json`, the entry for the update list. The app reads the list from `lineage.updater.uri` in `android/geraet/system_ext.prop`: put your own address there, or pick the file in the app. It checks once a week in the background and notifies about new builds; the interval is in its settings. TEST5 does not notify about the first update, there the app has to be opened.
 
-**The first update after the install ZIP overwrites the system in the other slot, and with it the only recovery.** The app says so before it starts. From then on the previous build of this system is in the other slot.
+**The first update after the install ZIP overwrites the system in the other slot.** The app says so before it starts. From then on the previous build of this system is in the other slot.
 
 If the new system does not start, the tablet goes back by itself: after three failed starts, or three times 10 minutes without a finished start, the first stage selects the previous slot. `/data` then has the state from before the update.
+
+### Recovery
+
+The recovery is the one of LineageOS 24, with this kernel. `android/recovery/bauen.sh` puts it into the partition `boot`, behind the boot image, so every installation and every update brings the matching one. Do this with every boot image before you pack the ZIP or the update.
+
+- **Start:** `adb reboot recovery`, "Restart, Recovery" in the power menu if advanced restart is on, or volume up while switching on. **Do not use `fastboot reboot recovery`:** according to the code of the bootloader it also overwrites the state of both slots in `misc`.
+- **If it fails or is switched off by force,** the next start is the system. If there is no recovery in `boot`, or a damaged one, the system starts, too.
+- **"Format data"** and the install ZIP work as in the normal recovery. "Erase all data" in the settings needs no recovery, the first stage does it.
+
+### Google apps
+
+There is room for a package such as MindTheGapps for Android 17, arm64. Install it before the first start of the system: after the install ZIP choose "Reboot to recovery", so that the recovery of the new system runs, sideload the package and confirm the question about its signature. If the system has started before, erase all data afterwards. Updates with the Updater app keep the package; after an update by sideload install it again before the restart. None of this was tried on the tablet yet.
 
 ### Scripts
 
 **This deletes the data of the system on slot A.** Its system partitions stay. The installation writes `boot_b`, `misc`, `metadata`, `userdata` and slot B in `super`.
 
-1. Start the rescue system. The script reboots a running Android into the bootloader, flashes `images/boot_b-test.img` to `boot_b`, starts it and turns on card and internal storage:
+1. Start the rescue system. The script reboots a running Android into the bootloader, flashes `images/boot_b-test.img` to `boot_b`, starts it and turns on the internal storage:
 
    ```
    android/tablet/mini.sh
@@ -333,10 +345,10 @@ If the new system does not start, the tablet goes back by itself: after three fa
 4. Start Android:
 
    ```
-   android/tablet/start.sh images/android-6-intern/boot_b.img
+   android/tablet/start.sh images/android-6-alltag/boot_b.img
    ```
 
-Android reads the calibration of the WiFi from `nvdata` by itself. A system on the microSD card needs it in `/data`, once after every `leeren`: `android/funkdaten.sh`.
+Android reads the calibration of the WiFi from `nvdata` by itself. 
 
 For an update build again and repeat steps 1, 3 and 4 with `super` alone. Only changed blocks are transferred. Data written with a kernel before `yunluo-7.4-v20` has another format and needs `leeren` once.
 
@@ -354,15 +366,9 @@ Use the same switches as the boot image that runs now. Without `tee-schreiben` t
 
 `FOLDER` holds `system.img`, `system_ext.img`, `product.img` and the new file as `vendor.img`.
 
-The first installation on the maintainer's tablet copied `/data` from a microSD card, so these steps have not been tested in one go on a tablet with the original system.
+These steps have not been tested in one go on a tablet with the original system.
 
 **Do not start slot A afterwards if the boot image has no `tee`.** Its Android cannot open the data of slot B and asks for a factory reset; after that `leeren` is needed again. The bootloader also changes the slot by itself, see [below](#start-of-a-kernel-from-slot-b).
-
-### On a microSD card
-
-`android/karte.sfdisk` is the partition table for `sfdisk`. With the rescue system running and `karte 2`, `android/karte-schreiben.sh` writes the system to the card. The matching boot image comes from `bau/android-start.sh RAMDISK TARGET` without `intern`; this kernel has no driver for the internal storage. This way was tested with an older build.
-
-Android lists the partitions of this card as storage in the settings, also when it runs from the card. Do not format it there.
 
 ## Start of a kernel from slot B
 
@@ -392,7 +398,7 @@ Hold volume down and power until fastboot appears.
 | An update was installed | `fastboot set_active` with the other slot starts the previous build |
 | Back to the normal LineageOS 24 at any time | flash its `boot` and `vendor_boot`, start with volume up held, sideload its ZIP. Do not format data. Tested with `20261220-3` over TEST6: data and PIN stayed |
 | Android was installed with the scripts | as in the first row. The original system then finds data it cannot read and has to be reset to factory settings |
-| Android does not start | flash the rescue system, or `android-6-intern-permissiv`, to `boot_b` |
+| Android does not start | start the [recovery](#recovery) and install the ZIP again, or flash the rescue system to `boot_b` |
 | The slot changed by itself | `fastboot set_active b` |
 
 The way back with a reset of the original system was not tested.
@@ -405,7 +411,8 @@ The internal storage (UFS) also holds the preloader and the calibration data. A 
 - `ufshcd_core.bringup_ro=1` refuses all commands that change data.
 - `ufshcd_core.write_lun=2` allows them for LUN 2 only, which holds the Android partitions. The LUNs with the preloader stay closed.
 - `android/vorstufe/intern` locks the partitions of the device. Only `misc`, `metadata`, `super` and `userdata` stay writable. For an update Android's `update_engine` opens the boot image of the slot it writes; SELinux allows that to nobody else.
-- The install ZIP runs in the recovery of LineageOS, without these locks.
+- The recovery of this system locks the same partitions, and its kernel refuses writes to the preloader. The install ZIP unlocks the firmware of the slot it writes. If the ZIP brings another preloader than the one on the tablet, it stops before the first write.
+- In the normal recovery of LineageOS the install ZIP runs without these locks.
 
 **The two parameters are off by default.** If you load the driver without the scripts, set one of them and check it in `/sys/module/ufshcd_core/parameters/` before any disk is added.
 
@@ -419,28 +426,28 @@ The RPMB of the storage is a special case: writes to it cannot be undone. `treib
 | `qemu/dts-bauen.py bau/out/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dtb` | devicetrees for QEMU, once, after `bau/bauen.sh out`. The kernel of the next line contains one of them |
 | `bau/bauen.sh out-qemu qemu-test.config` | kernel with simulated hardware for the tests below |
 | `qemu/*-test.py` | one driver or script each, in QEMU; the head says what. `lpm-test.py` takes the same devicetree as `dts-bauen.py`. `funk-test.py` needs `grafik/hole-pakete.py iw wpasupplicant iperf3 bluez` and `funk/paket.py` first |
-| `qemu/android-kernel-test.py [alltag]` | whether the Android kernel offers what Android needs |
-| `werkzeuge/modul-reihenfolge.py bau/out-android` | `yunluo-module.sh` loads every module after those it needs |
-| `werkzeuge/selinux-pruefen.py userdebug user` | SELinux rules, after an Android build |
-| `android/tablet/kopfhoerer.sh ohne` | on the running tablet, one minute, development version: the switch for headphones at USB-C and the change of the output, without an adapter. With one see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
+| `qemu/android-kernel-test.py` | whether the Android kernel offers what Android needs |
+| `werkzeuge/modul-reihenfolge.py bau/out-android-alltag` | `yunluo-module.sh` loads every module after those it needs |
+| `werkzeuge/selinux-pruefen.py` | SELinux rules, after an Android build |
+| `android/tablet/kopfhoerer.sh ohne` | on the running tablet, one minute: the switch for headphones at USB-C and the change of the output, without an adapter. With one see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | `android/tablet/pruefen.sh einbau` | on the running tablet: modules, codecs, cameras, idle states |
 
-The scripts write their logs to `logs/` and temporary files to `tmp/` in the project folder. Git ignores both. Most messages of the drivers are debug messages. The development kernel turns them on with `echo 'module NAME +p' > /sys/kernel/debug/dynamic_debug/control`.
+The scripts write their logs to `logs/` and temporary files to `tmp/` in the project folder. Git ignores both. Most messages of the drivers are debug messages, and the hardened kernel leaves them out. To see them, set `CONFIG_DYNAMIC_DEBUG=y` in `bau/android-alltag.config`, build the kernel again and, as root, `echo 'module NAME +p' > /proc/dynamic_debug/control`.
 
 ## Known problems
 
-- With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key and a double tap wake it up. The volume keys, the cover, a cable, a charger and a USB stick were not tested during this sleep.
+- With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key, a double tap and the USB cable of a computer wake it up. The volume keys, the cover, a charger and a USB stick were not tested during this sleep.
 - WiFi on 2.4 GHz is slow while a USB cable is connected.
 - After an app was killed while it drew a heavy WebGL picture, the GPU driver once reported a page fault and a timeout. Only that app was affected.
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
-- This system has no recovery. After the install ZIP the other slot still has one until the first [update](#updates). "Erase all data" in the settings works, the first stage of the boot image does it (`android/vorstufe/werksreset`). The PC can do it with `android/intern-schreiben.sh leeren`.
+- Magisk 31.1 was reported to keep the system from starting. It probably replaces `/init` of the ramdisk, where the first stage of this system is. Not investigated.
 - When the display turned on, the IOMMU sometimes reported one read fault with earlier kernels, the picture was right. It did not appear in the last 120 times.
 - If the crypto engine of the UFS controller fails while the system runs, the kernel refuses writes to `/data` until the next restart, instead of writing plain text. This was tested in QEMU only and never seen on the tablet.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.
 - In very low light a photo has the detail of 2 MP. Videos stay darker there than photos and can have a color cast.
-- The kernel log of a crash is only on the microSD card. A restart is a full reset by the PMIC, so ramoops loses its contents.
+- The kernel log of a crash is in `/data/vendor/kernellog/log`, `android/log-holen.py` fetches it as root. A start that ends before `/data` is there leaves no log: a restart is a full reset by the PMIC, so ramoops loses its contents.
 
 [HARDWARE.md](HARDWARE.md) lists every part, `patches-yunluo/README.md` every patch.
 

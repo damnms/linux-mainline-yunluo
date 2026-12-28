@@ -33,7 +33,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
 | Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | works | follows the requests of display, GPU, decoder, encoder, camera and microSD. Current of the whole tablet before and after: awake with the display off 66.7 and 48.7 mA, home screen 178.7 and 158.0 mA, video 1080p60 383 and 371 mA, 1440p60 364 and 359 mA |
 | Bandwidth control | `interconnect`, `/mmdvfs` | works | part of the scaling above, the display had no underrun |
-| Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key and a double tap wake the tablet up, cover and charger not tested |
+| Deep sleep of the SoC (SPM) | `sleep@10006000` | partly | standby is `s2idle` with WiFi: 39 mA with steps A and B, 36 mA with C, 10 mA over one hour with D: memory in self-refresh, the 26 MHz oscillator off 94 % of the time, measured with MediaTek's radio drivers. With the open ones 9.9 mA and 91 % over one hour. USB was switched off as a wakeup source for these measurements. The tablet woke up from 50 such sleeps with working USB. A to D are on by default; the power key, a double tap and the USB cable wake the tablet up, the cover was not tested |
 | Clock gating by hardware (DCM) | `/dcm@10001000` | works | the bootloader sets all switches, Linux leaves them alone |
 | Spread spectrum | `/fhctl@1000ce00` | missing | |
 | DMA (CQDMA, UART) | `cq_dma@10212000` | missing | |
@@ -44,7 +44,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Video processor (VCP) | `vcp@1ec00000` | not needed | decoder and encoder do not need it |
 | Real-time clock | in the MT6366 | works | Xiaomi counts the years from 1968 |
 | Random generator | `/hwrng` | works | through the firmware |
-| Crash log (ramoops) | `/reserved-memory` | not needed | set up, but every restart is a full reset by the PMIC and the memory loses its contents. The log of a crash is on the microSD card |
+| Crash log (ramoops) | `/reserved-memory` | not needed | set up, but every restart is a full reset by the PMIC and the memory loses its contents. The log of a crash is in `/data/vendor/kernellog` |
 
 ## Battery and charging
 
@@ -109,7 +109,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 
 ## Radio
 
-There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0166` to `0182`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0168` to `0184`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
 
 The column "State" holds for both sets unless the notes say something else.
 
@@ -127,9 +127,9 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | USB device | `usb0@11200000` | works | adb, MTP; without DMA |
-| USB host, 5 V output | same | untested | tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
-| USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role not |
-| Internal storage UFS 2.2 | `ufshci@11270000` | works | |
+| USB host, 5 V output | same | works | a USB sound card played for a tester with TEST6, sticks and mice were not tried. After that the tablet was not seen by a PC until a restart; `mainline/0104` and `0107` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
+| USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role with a USB sound card |
+| Internal storage UFS 2.2 | `ufshci@11270000` | works | the clocks stop when it has nothing to do: awake with the display off the tablet draws 46 instead of 58 mA, measured three times in turns. The storage itself does not sleep while the system is awake |
 | Encryption in the UFS controller | same | works | 280 MB/s when writing, 940 MB/s when reading. The CPU gives 280 and 271 MB/s and takes over when the engine is missing at the start; the format is the same |
 | microSD | `mmc@11240000` | works | up to SDR104, 84 MiB/s; a file through the file system is written at 48 MB/s and read at 76 MB/s. Asks for 650 mV core voltage while the card is accessed, like the vendor kernel. Android shows a card once the tablet is unlocked |
 
