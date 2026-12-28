@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:38:12 +0100
+Subject: [PATCH 100/232] phy: mediatek: tphy: Report the end of a session on
+ MT6789
+
+The controller of MT6789 does not see VBUS, it takes what the PHY is
+forced to say. That has been a valid session in every mode so far. So
+after the host role the controller never learns that VBUS is gone.
+
+Support PHY_MODE_INVALID: no VBUS, end of session. The vendor kernel sets
+the same bits between the host and the device role.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
+registers in memory, not yet on the tablet.
+---
+ drivers/phy/mediatek/phy-mtk-tphy.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index 3255c5e62..e48628cc2 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -1018,6 +1018,14 @@ static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
+ 	case PHY_MODE_USB_OTG:
+ 		tmp &= ~(P2C_FORCE_IDDIG | P2C_RG_IDDIG);
+ 		break;
++	case PHY_MODE_INVALID:
++		if (!tphy->pdata->force_otg_vbus)
++			return;
++		/* No VBUS: the only way to tell the controller */
++		tmp &= ~(P2C_RG_VBUSVALID | P2C_RG_BVALID |
++			 P2C_RG_AVALID | P2C_RG_IDDIG);
++		tmp |= P2C_RG_SESSEND | P2C_RG_IDPULLUP | P2C_FORCE_OTG_MSK;
++		break;
+ 	default:
+ 		return;
+ 	}

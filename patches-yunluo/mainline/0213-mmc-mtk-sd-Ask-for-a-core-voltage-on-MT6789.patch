@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 02:21:30 +0100
+Subject: [PATCH 213/232] mmc: mtk-sd: Ask for a core voltage on MT6789
+
+On MT6789 the DVFSRC lowers the voltage of the SoC core when nobody asks
+for it: to 600 mV with the display on, to 550 mV without. The controller
+needs 650 mV while its clocks run. With less, transfers of an SDR104 card
+at 200 MHz may fail, and the tuning is done at another voltage than the
+transfers.
+
+Ask for 650 mV before the clocks start and take the request back after
+they are off, so that an idle card does not cost power. Both follow the
+runtime PM, which also covers system sleep. The vendor kernel does the same
+with the same value (GPL, drivers/mmc/host/mtk-mmc.c and
+cust_mt6789_msdc.dtsi, "req-vcore").
+
+The value is only set for MT6789, which needs its own entry for that. The
+rest of it equals MT8183, its fallback until now. Without a "vcore" supply
+in the devicetree nothing changes.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/mmc/host/mtk-sd.c | 64 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 64 insertions(+)
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index c9c636755..ee647d50c 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -450,6 +450,7 @@ struct mtk_mmc_compatible {
+ 	bool support_new_tx;
+ 	bool support_new_rx;
+ 	bool support_spm_res_release;
++	u32 vcore_min_uv;	/* core voltage needed while the clocks run */
+ };
+ 
+ struct msdc_tune_para {
+@@ -502,6 +503,7 @@ struct msdc_host {
+ 	struct clk *sys_clk_cg;	/* msdc subsys clock control gate */
+ 	struct clk *crypto_clk; /* msdc crypto clock control gate */
+ 	struct clk_bulk_data bulk_clks[MSDC_NR_CLOCKS];
++	struct regulator *vcore; /* supply of the SoC core, optional */
+ 	u32 mclk;		/* mmc subsystem clock frequency */
+ 	u32 src_clk_freq;	/* source clock frequency */
+ 	unsigned char timing;
+@@ -567,6 +569,22 @@ static const struct mtk_mmc_compatible mt6779_compat = {
+ 	.support_64g = true,
+ };
+ 
++static const struct mtk_mmc_compatible mt6789_compat = {
++	.clk_div_bits = 12,
++	.recheck_sdio_irq = false,
++	.hs400_tune = false,
++	.needs_top_base = true,
++	.pad_tune_reg = MSDC_PAD_TUNE0,
++	.async_fifo = true,
++	.data_tune = true,
++	.busy_check = true,
++	.stop_clk_fix = true,
++	.stop_dly_sel = 3,
++	.enhance_rx = true,
++	.support_64g = true,
++	.vcore_min_uv = 650000,
++};
++
+ static const struct mtk_mmc_compatible mt6795_compat = {
+ 	.clk_div_bits = 8,
+ 	.recheck_sdio_irq = false,
+@@ -716,6 +734,7 @@ static const struct of_device_id msdc_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2701-mmc", .data = &mt2701_compat},
+ 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
+ 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
++	{ .compatible = "mediatek,mt6789-mmc", .data = &mt6789_compat},
+ 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
+ 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
+ 	{ .compatible = "mediatek,mt7622-mmc", .data = &mt7622_compat},
+@@ -942,6 +961,30 @@ static void msdc_set_busy_timeout(struct msdc_host *host, u64 ns, u64 clks)
+ 		      min_t(u32, timeout, 8191));
+ }
+ 
++/*
++ * Some SoCs lower the core voltage when nobody asks for it. The controller
++ * needs a minimum there from before its clocks start until they are off. The
++ * core is always on, so there is nothing to enable.
++ */
++static int msdc_vcore_request(struct msdc_host *host)
++{
++	int ret;
++
++	if (!host->vcore)
++		return 0;
++
++	ret = regulator_set_voltage(host->vcore, host->dev_comp->vcore_min_uv, INT_MAX);
++	if (ret)
++		dev_err(host->dev, "Cannot raise the core voltage: %d\n", ret);
++	return ret;
++}
++
++static void msdc_vcore_release(struct msdc_host *host)
++{
++	if (host->vcore)
++		regulator_set_voltage(host->vcore, 0, INT_MAX);
++}
++
+ static void msdc_gate_clock(struct msdc_host *host)
+ {
+ 	clk_bulk_disable_unprepare(MSDC_NR_CLOCKS, host->bulk_clks);
+@@ -3020,6 +3063,15 @@ static int msdc_drv_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	if (host->dev_comp->vcore_min_uv) {
++		host->vcore = devm_regulator_get_optional(&pdev->dev, "vcore");
++		if (PTR_ERR(host->vcore) == -ENODEV)
++			host->vcore = NULL;
++		if (IS_ERR(host->vcore))
++			return dev_err_probe(&pdev->dev, PTR_ERR(host->vcore),
++					     "Cannot get the core supply\n");
++	}
++
+ 	host->reset = devm_reset_control_get_optional_exclusive(&pdev->dev,
+ 								"hrst");
+ 	if (IS_ERR(host->reset))
+@@ -3127,6 +3179,9 @@ static int msdc_drv_probe(struct platform_device *pdev)
+ 	spin_lock_init(&host->lock);
+ 
+ 	platform_set_drvdata(pdev, mmc);
++	ret = msdc_vcore_request(host);
++	if (ret)
++		goto release_drvdata;
+ 	ret = msdc_ungate_clock(host);
+ 	if (ret) {
+ 		dev_err(&pdev->dev, "Cannot ungate clocks!\n");
+@@ -3188,6 +3243,8 @@ static int msdc_drv_probe(struct platform_device *pdev)
+ 	msdc_deinit_hw(host);
+ release_clk:
+ 	msdc_gate_clock(host);
++	msdc_vcore_release(host);
++release_drvdata:
+ 	platform_set_drvdata(pdev, NULL);
+ release_mem:
+ 	device_init_wakeup(&pdev->dev, false);
+@@ -3217,6 +3274,7 @@ static void msdc_drv_remove(struct platform_device *pdev)
+ 	cancel_delayed_work_sync(&host->req_timeout);
+ 	msdc_deinit_hw(host);
+ 	msdc_gate_clock(host);
++	msdc_vcore_release(host);
+ 
+ 	pm_runtime_disable(host->dev);
+ 	pm_runtime_put_noidle(host->dev);
+@@ -3322,6 +3380,7 @@ static int msdc_runtime_suspend(struct device *dev)
+ 		sdr_set_bits(host->base + SDC_STS, SDC_STS_SPM_RESOURCE_RELEASE);
+ 
+ 	msdc_gate_clock(host);
++	msdc_vcore_release(host);
+ 	return 0;
+ }
+ 
+@@ -3331,6 +3390,11 @@ static int msdc_runtime_resume(struct device *dev)
+ 	struct msdc_host *host = mmc_priv(mmc);
+ 	int ret;
+ 
++	ret = msdc_vcore_request(host);
++	if (ret)
++		return ret;
++
++	/* When this fails, some clocks still run, so keep the voltage */
+ 	ret = msdc_ungate_clock(host);
+ 	if (ret)
+ 		return ret;

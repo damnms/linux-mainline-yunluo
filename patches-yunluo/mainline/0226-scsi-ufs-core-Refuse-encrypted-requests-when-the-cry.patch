@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:48:41 +0100
+Subject: [PATCH 226/232] scsi: ufs: core: Refuse encrypted requests when the
+ crypto engine is off
+
+The host drivers of MediaTek and Spreadtrum clear UFSHCD_CAP_CRYPTO when
+the firmware refuses to turn on the crypto engine. They ask for it before
+every start of the controller. When it fails at the first start, no queue
+gets the crypto profile and blk-crypto-fallback encrypts on the CPU.
+
+When it fails later, after a reset or a suspend, the queues still have the
+profile. ufshcd_hba_start() then starts the controller without
+CRYPTO_GENERAL_ENABLE and without the keys, but requests with the number
+of a key slot still arrive. What the controller does with them is not up
+to the driver any more. If it ignores the slot, it stores the data
+unencrypted.
+
+Fail such requests in ufshcd_queuecommand(). DID_BAD_TARGET ends them
+without a retry. After the next boot the CPU does the encryption, as the
+engine is missing from the start.
+
+Tested in QEMU with a host driver that emulates the crypto engine and
+ignores the slot when the engine is off: without this patch data that
+dm-inlinecrypt should encrypt were in the disk image in plain text, with
+it the writes fail and the image has none of them.
+
+Tested on the Xiaomi Redmi Pad (MT8781) that no request is refused in
+normal use, over restarts and a suspend. The failure of the engine was not
+seen on hardware.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/ufs/core/ufshcd-crypto.h | 18 ++++++++++++++++++
+ drivers/ufs/core/ufshcd.c        |  8 ++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/drivers/ufs/core/ufshcd-crypto.h b/drivers/ufs/core/ufshcd-crypto.h
+index 8f66db94e..bf260a171 100644
+--- a/drivers/ufs/core/ufshcd-crypto.h
++++ b/drivers/ufs/core/ufshcd-crypto.h
+@@ -12,6 +12,18 @@
+ 
+ #ifdef CONFIG_SCSI_UFS_CRYPTO
+ 
++/*
++ * A host driver clears UFSHCD_CAP_CRYPTO when it cannot turn the crypto engine
++ * on again after a reset of the controller.  By then the block layer already
++ * relies on the engine, and the controller would transfer the data of such a
++ * request as they are.
++ */
++static inline bool ufshcd_crypto_is_lost(struct ufs_hba *hba,
++					 struct request *rq)
++{
++	return rq->crypt_ctx && !(hba->caps & UFSHCD_CAP_CRYPTO);
++}
++
+ static inline void ufshcd_prepare_lrbp_crypto(struct request *rq,
+ 					      struct ufshcd_lrb *lrbp)
+ {
+@@ -75,6 +87,12 @@ void ufshcd_crypto_register(struct ufs_hba *hba, struct request_queue *q);
+ 
+ #else /* CONFIG_SCSI_UFS_CRYPTO */
+ 
++static inline bool ufshcd_crypto_is_lost(struct ufs_hba *hba,
++					 struct request *rq)
++{
++	return false;
++}
++
+ static inline void ufshcd_prepare_lrbp_crypto(struct request *rq,
+ 					      struct ufshcd_lrb *lrbp) { }
+ 
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 602d01434..6dffb3dba 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -3166,6 +3166,14 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
+ 		goto out;
+ 	}
+ 
++	if (unlikely(ufshcd_crypto_is_lost(hba, scsi_cmd_to_rq(cmd)))) {
++		dev_err_ratelimited(hba->dev,
++				    "crypto engine is off, refusing encrypted request\n");
++		set_host_byte(cmd, DID_BAD_TARGET);
++		scsi_done(cmd);
++		goto out;
++	}
++
+ 	hba->req_abort_count = 0;
+ 
+ 	ufshcd_hold(hba);

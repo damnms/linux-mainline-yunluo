@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:31:22 +0100
+Subject: [PATCH 23/24] scsi: ufs: mediatek: Add a switch for power saving with
+ "plain"
+
+Not for mainline: ufs_mediatek.plain=1 leaves out all power saving of the
+host driver, so the clocks and the storage stay on while the system runs.
+Only the link sleeps by itself. The driver of the vendor uses clock gating
+and runtime PM on this SoC.
+
+ufs_mediatek.powersave=1 turns on clock gating in spite of "plain", 2 also
+turns on runtime PM. The default stays 0. Suspend of the system takes the
+same way already.
+
+Only compiled, not tested on the tablet yet.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/ufs/host/ufs-mediatek.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index 8478259fe..d2c3d5b05 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -64,6 +64,10 @@ static bool writebooster;
+ module_param(writebooster, bool, 0444);
+ MODULE_PARM_DESC(writebooster, "Use WriteBooster in spite of plain");
+ 
++static unsigned int powersave;
++module_param(powersave, uint, 0444);
++MODULE_PARM_DESC(powersave, "In spite of plain: 1 = clock gating, 2 = also runtime PM");
++
+ static const struct of_device_id ufs_mtk_of_match[] = {
+ 	{ .compatible = "mediatek,mt8183-ufshci" },
+ 	{ .compatible = "mediatek,mt8195-ufshci" },
+@@ -1322,11 +1326,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 	 * the plain link and device init, and keep the device powered.
+ 	 */
+ 	if (bringup_ro || plain) {
+-		hba->caps &= ~(UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_CLK_GATING |
+-			       UFSHCD_CAP_RPM_AUTOSUSPEND);
++		hba->caps &= ~UFSHCD_CAP_CLK_SCALING;
++		if (bringup_ro || powersave < 1)
++			hba->caps &= ~UFSHCD_CAP_CLK_GATING;
++		if (bringup_ro || powersave < 2)
++			hba->caps &= ~UFSHCD_CAP_RPM_AUTOSUSPEND;
+ 		if (bringup_ro || !writebooster)
+ 			hba->caps &= ~UFSHCD_CAP_WB_EN;
+-		dev_info(hba->dev, "bring-up: no clock scaling or gating%s\n",
++		dev_info(hba->dev, "bring-up: no clock scaling%s%s%s\n",
++			 hba->caps & UFSHCD_CAP_CLK_GATING ? "" : ", no clock gating",
++			 hba->caps & UFSHCD_CAP_RPM_AUTOSUSPEND ? "" : ", no runtime PM",
+ 			 hba->caps & UFSHCD_CAP_WB_EN ? "" : ", no WriteBooster");
+ 	}
+ 	if (bringup_ro || nocrypto) {

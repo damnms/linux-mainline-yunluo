@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 17:54:59 +0100
+Subject: [PATCH 7/7] netfilter: xt_IDLETIMER: Send a uevent when the state
+ changes
+
+Revision 1 of the target has a field send_nl_msg for Android, but refuses
+rules that set it. Android's netd sets it for every network, so the rules
+fail and Android takes the network as active all the time. It then cannot
+hold back background jobs until the network is in use anyway.
+
+Accept the field and send a uevent when the timer expires and with the
+first packet after that. netd reads INTERFACE, the label of the rule,
+STATE, "active" or "inactive", and TIME_NS from it. UID is optional and
+left out.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ include/uapi/linux/netfilter/xt_IDLETIMER.h |  2 +-
+ net/netfilter/xt_IDLETIMER.c                | 34 +++++++++++++++++++--
+ 2 files changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/include/uapi/linux/netfilter/xt_IDLETIMER.h b/include/uapi/linux/netfilter/xt_IDLETIMER.h
+index 7bfb31a66..054e3fc86 100644
+--- a/include/uapi/linux/netfilter/xt_IDLETIMER.h
++++ b/include/uapi/linux/netfilter/xt_IDLETIMER.h
+@@ -33,7 +33,7 @@ struct idletimer_tg_info_v1 {
+ 
+ 	char label[MAX_IDLETIMER_LABEL_SIZE];
+ 
+-	__u8 send_nl_msg;   /* unused: for compatibility with Android */
++	__u8 send_nl_msg;   /* send a uevent when the state changes */
+ 	__u8 timer_type;
+ 
+ 	/* for kernel module internal use only */
+diff --git a/net/netfilter/xt_IDLETIMER.c b/net/netfilter/xt_IDLETIMER.c
+index 2449c091c..d9859dcc7 100644
+--- a/net/netfilter/xt_IDLETIMER.c
++++ b/net/netfilter/xt_IDLETIMER.c
+@@ -41,6 +41,8 @@ struct idletimer_tg {
+ 
+ 	unsigned int refcnt;
+ 	u8 timer_type;
++	bool send_nl_msg;
++	bool active;
+ };
+ 
+ static LIST_HEAD(idletimer_tg_list);
+@@ -91,18 +93,37 @@ static ssize_t idletimer_tg_show(struct device *dev,
+ 	return sysfs_emit(buf, "0\n");
+ }
+ 
++/* What Android's netd expects, INTERFACE is the label of the rule */
++static void idletimer_tg_uevent(struct idletimer_tg *timer)
++{
++	char iface[sizeof("INTERFACE=") + MAX_IDLETIMER_LABEL_SIZE];
++	char state[sizeof("STATE=inactive")];
++	char time[sizeof("TIME_NS=") + 20];
++	char *envp[] = { iface, state, time, NULL };
++
++	snprintf(iface, sizeof(iface), "INTERFACE=%s", timer->attr.attr.name);
++	snprintf(state, sizeof(state), "STATE=%s",
++		 READ_ONCE(timer->active) ? "active" : "inactive");
++	snprintf(time, sizeof(time), "TIME_NS=%llu", ktime_get_boottime_ns());
++	kobject_uevent_env(idletimer_tg_kobj, KOBJ_CHANGE, envp);
++}
++
+ static void idletimer_tg_work(struct work_struct *work)
+ {
+ 	struct idletimer_tg *timer = container_of(work, struct idletimer_tg,
+ 						  work);
+ 
+ 	sysfs_notify(idletimer_tg_kobj, NULL, timer->attr.attr.name);
++
++	if (READ_ONCE(timer->send_nl_msg))
++		idletimer_tg_uevent(timer);
+ }
+ 
+ static void idletimer_tg_expired(struct timer_list *t)
+ {
+ 	struct idletimer_tg *timer = timer_container_of(timer, t, timer);
+ 
++	WRITE_ONCE(timer->active, false);
+ 	schedule_work(&timer->work);
+ }
+ 
+@@ -110,6 +131,7 @@ static void idletimer_tg_alarmproc(struct alarm *alarm, ktime_t now)
+ {
+ 	struct idletimer_tg *timer = alarm->data;
+ 
++	WRITE_ONCE(timer->active, false);
+ 	schedule_work(&timer->work);
+ }
+ 
+@@ -227,6 +249,8 @@ static int idletimer_tg_create_v1(struct idletimer_tg_info_v1 *info)
+ 
+ 	list_add(&info->timer->entry, &idletimer_tg_list);
+ 	info->timer->timer_type = info->timer_type;
++	info->timer->send_nl_msg = info->send_nl_msg;
++	info->timer->active = true;
+ 	info->timer->refcnt = 1;
+ 
+ 	INIT_WORK(&info->timer->work, idletimer_tg_work);
+@@ -281,6 +305,11 @@ static unsigned int idletimer_tg_target_v1(struct sk_buff *skb,
+ 				secs_to_jiffies(info->timeout) + jiffies);
+ 	}
+ 
++	/* The first packet after an idle time */
++	if (info->send_nl_msg && !READ_ONCE(info->timer->active) &&
++	    !xchg(&info->timer->active, true))
++		schedule_work(&info->timer->work);
++
+ 	return XT_CONTINUE;
+ }
+ 
+@@ -348,9 +377,6 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
+ 	if (!net_eq(par->net, &init_net))
+ 		return -EOPNOTSUPP;
+ 
+-	if (info->send_nl_msg)
+-		return -EOPNOTSUPP;
+-
+ 	ret = idletimer_tg_helper((struct idletimer_tg_info *)info);
+ 	if(ret < 0)
+ 		return -EINVAL;
+@@ -369,6 +395,8 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
+ 		}
+ 
+ 		info->timer->refcnt++;
++		if (info->send_nl_msg)
++			WRITE_ONCE(info->timer->send_nl_msg, true);
+ 		if (info->timer_type & XT_IDLETIMER_ALARM) {
+ 			/* calculate remaining expiry time */
+ 			ktime_t tout = alarm_expires_remaining(&info->timer->alarm);

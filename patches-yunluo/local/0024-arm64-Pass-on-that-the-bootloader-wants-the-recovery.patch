@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:04:52 +0100
+Subject: [PATCH 24/24] arm64: Pass on that the bootloader wants the recovery
+
+Not for mainline: the bootloader of the Xiaomi Redmi Pad starts the same
+kernel for the system and for the recovery. It decides for the recovery
+when the volume key is held, when the partition misc has a message for it
+or when a flag in the RTC is set. It tells so only by leaving
+androidboot.force_normal_boot out of the bootconfig behind its ramdisk.
+
+Put the wish next to the slot in the device tree, as the property
+"recovery" of /firmware/android. The first stage reads it from there. A
+bootconfig that cannot be read is no wish.
+
+Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
+the tree of a tablet, with and without the parameter and with a broken
+bootconfig. Not tested on the tablet yet.
+---
+ arch/arm64/kernel/embedded_dtb.c | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/kernel/embedded_dtb.c b/arch/arm64/kernel/embedded_dtb.c
+index 664e48765..76ffb99e8 100644
+--- a/arch/arm64/kernel/embedded_dtb.c
++++ b/arch/arm64/kernel/embedded_dtb.c
+@@ -417,11 +417,15 @@ static u64 __init read_address(const void *fdt, int node, const char *name)
+ 
+ /*
+  * The bootloader appends its bootconfig to the ramdisk, which this kernel does
+- * not use: data, size, checksum, magic. The slot it has started is only there.
++ * not use: data, size, checksum, magic. Only there it tells the slot it has
++ * started, and whether it was asked for the recovery: by the volume key, a
++ * message in the partition misc or a flag in the RTC. For every other start it
++ * adds force_normal_boot.
+  */
+-static bool __init read_slot(const void *boot, char *slot)
++static bool __init read_slot(const void *boot, char *slot, bool *recovery)
+ {
+ 	static const char key[] __initconst = "androidboot.slot_suffix";
++	static const char normal[] __initconst = "androidboot.force_normal_boot";
+ 	int node = fdt_path_offset(boot, "/chosen");
+ 	u64 start, end, size;
+ 	const char *data, *p;
+@@ -452,6 +456,7 @@ static bool __init read_slot(const void *boot, char *slot)
+ 	    xbc_calc_checksum(p - len, len) != get_unaligned_le32(p + 4))
+ 		goto out;
+ 
++	*recovery = !strnstr(p - len, normal, len);
+ 	p = strnstr(p - len, key, len);
+ 	if (!p)
+ 		goto out;
+@@ -471,10 +476,11 @@ static bool __init read_slot(const void *boot, char *slot)
+ 
+ static int __init copy_slot(void *fdt, const void *boot)
+ {
++	bool recovery;
+ 	char slot[3];
+ 	int node, ret;
+ 
+-	if (!read_slot(boot, slot))
++	if (!read_slot(boot, slot, &recovery))
+ 		return -FDT_ERR_NOTFOUND;
+ 
+ 	/* Android's init reads the properties of this node. */
+@@ -486,8 +492,10 @@ static int __init copy_slot(void *fdt, const void *boot)
+ 	ret = fdt_setprop_string(fdt, node, "compatible", "android,firmware");
+ 	if (!ret)
+ 		ret = fdt_setprop_string(fdt, node, "slot_suffix", slot);
++	if (!ret && recovery)
++		ret = fdt_setprop_string(fdt, node, "recovery", "1");
+ 	if (!ret)
+-		pr_info("slot %s\n", slot);
++		pr_info("slot %s%s\n", slot, recovery ? ", recovery" : "");
+ 	return ret;
+ }
+ 

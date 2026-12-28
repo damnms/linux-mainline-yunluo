@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:46:20 +0100
+Subject: [PATCH 207/232] pmdomain: mediatek: Ask for a core voltage for the
+ MT6789 display domain
+
+The clocks of the multimedia blocks need more core voltage the faster
+they run. On MT6789 the DVFSRC lowers that voltage when nobody asks for
+it. The display, the cameras and the codecs all lie in one power domain,
+and their clocks have fixed rates in the devicetree. So let the domain
+ask for the voltage while it is on.
+
+600 mV is what the operating points of the vendor kernel (GPL,
+mt6789.dts) want for 312 MHz.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/pmdomain/mediatek/mt6789-pm-domains.h |  6 ++++
+ drivers/pmdomain/mediatek/mtk-pm-domains.c    | 34 +++++++++++++++++--
+ drivers/pmdomain/mediatek/mtk-pm-domains.h    |  2 ++
+ 3 files changed, 39 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/pmdomain/mediatek/mt6789-pm-domains.h b/drivers/pmdomain/mediatek/mt6789-pm-domains.h
+index a64246249..3963e73b7 100644
+--- a/drivers/pmdomain/mediatek/mt6789-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mt6789-pm-domains.h
+@@ -282,6 +282,12 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6789[] = {
+ 					MT6789_TOP_AXI_PROT_EN_CLR,
+ 					MT6789_TOP_AXI_PROT_EN_STA1),
+ 		},
++		/*
++		 * For the clocks in the devicetree, 312 MHz for the display.
++		 * The cameras and the video codecs lie within this domain.
++		 */
++		.supply_min_uv = 600000,
++		.caps = MTK_SCPD_DOMAIN_SUPPLY,
+ 	},
+ 	[MT6789_POWER_DOMAIN_AUDIO] = {
+ 		.name = "audio",
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index 1fc9859b4..b1d6d744b 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -315,6 +315,31 @@ static int scpsys_regulator_disable(struct regulator *supply)
+ 	return supply ? regulator_disable(supply) : 0;
+ }
+ 
++/*
++ * Some domains hang on a supply that is shared and always on. They need a
++ * minimum voltage while they run, for the clocks in them.
++ */
++static int scpsys_supply_on(struct scpsys_domain *pd)
++{
++	int ret;
++
++	if (pd->supply && pd->data->supply_min_uv) {
++		ret = regulator_set_voltage(pd->supply, pd->data->supply_min_uv, INT_MAX);
++		if (ret)
++			return ret;
++	}
++
++	return scpsys_regulator_enable(pd->supply);
++}
++
++static void scpsys_supply_off(struct scpsys_domain *pd)
++{
++	scpsys_regulator_disable(pd->supply);
++
++	if (pd->supply && pd->data->supply_min_uv)
++		regulator_set_voltage(pd->supply, 0, INT_MAX);
++}
++
+ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
+ {
+ 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
+@@ -700,7 +725,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
+ 	struct scpsys *scpsys = pd->scpsys;
+ 	int ret;
+ 
+-	ret = scpsys_regulator_enable(pd->supply);
++	ret = scpsys_supply_on(pd);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -778,7 +803,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
+ err_pwr_ack:
+ 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+ err_reg:
+-	scpsys_regulator_disable(pd->supply);
++	scpsys_supply_off(pd);
+ 	return ret;
+ }
+ 
+@@ -830,7 +855,7 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
+ 
+ 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+ 
+-	scpsys_regulator_disable(pd->supply);
++	scpsys_supply_off(pd);
+ 
+ 	return 0;
+ }
+@@ -903,6 +928,9 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
+ 
+ 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_DOMAIN_SUPPLY)) {
+ 		pd->supply = devm_of_regulator_get_optional(scpsys->dev, node, "domain");
++		/* Without the DVFSRC the core voltage stays at the maximum */
++		if (pd->data && pd->data->supply_min_uv && pd->supply == ERR_PTR(-ENODEV))
++			pd->supply = NULL;
+ 		if (IS_ERR(pd->supply))
+ 			return dev_err_cast_probe(scpsys->dev, pd->supply,
+ 				      "%pOF: failed to get power supply.\n",
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.h b/drivers/pmdomain/mediatek/mtk-pm-domains.h
+index c2d3f96ba..72c819332 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.h
+@@ -166,6 +166,7 @@ enum scpsys_mtcmos_type {
+  * @caps: The flag for active wake-up action.
+  * @rtff_type: The power domain RTFF HW type
+  * @bp_cfg: bus protection configuration for any subsystem
++ * @supply_min_uv: Lowest voltage of the supply while the domain is on, in uV, or 0
+  */
+ struct scpsys_domain_data {
+ 	const char *name;
+@@ -181,6 +182,7 @@ struct scpsys_domain_data {
+ 	const struct scpsys_bus_prot_data bp_cfg[SPM_MAX_BUS_PROT_DATA];
+ 	int pwr_sta_offs;
+ 	int pwr_sta2nd_offs;
++	int supply_min_uv;
+ };
+ 
+ /**
