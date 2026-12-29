@@ -13,7 +13,8 @@ Turn VBUS on after the change to host and off before the change back. If
 VBUS cannot be turned on, go back to device.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
-with simulated chips and registers in memory, not yet on the tablet.
+with simulated chips and registers in memory. A USB sound
+card played on the Redmi Pad of a tester with this patch.
 ---
  drivers/usb/typec/Kconfig    |  1 +
  drivers/usb/typec/wusb3801.c | 45 ++++++++++++++++++++++++++++++++----

@@ -19,8 +19,9 @@ This changes the driver for MT2701, MT7623 and MT8516, too, which were not
 tested.
 
 Claude Code (Anthropic) wrote the code and this text. The device role was
-tested on the Xiaomi Redmi Pad (MT8781), the host role only in QEMU with
-simulated chips.
+tested on the Xiaomi Redmi Pad (MT8781), the host role in QEMU with
+simulated chips and by a tester with a USB sound card on the same tablet
+model.
 ---
  drivers/usb/musb/mediatek.c | 104 ++++++++++++++++++++----------------
  1 file changed, 59 insertions(+), 45 deletions(-)

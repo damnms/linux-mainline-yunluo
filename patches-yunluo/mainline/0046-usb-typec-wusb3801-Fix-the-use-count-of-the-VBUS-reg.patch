@@ -14,7 +14,8 @@ the regulator core searches the child nodes, too. Without a supply do
 nothing instead of switching a dummy regulator.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
-with simulated chips and registers in memory, not yet on the tablet.
+with simulated chips and registers in memory. A USB sound
+card played on the Redmi Pad of a tester with this patch.
 
 Fixes: d016cbe4d7ac ("usb: typec: Support the WUSB3801 port controller")
 ---

@@ -15,7 +15,7 @@ bootconfig that cannot be read is no wish.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
 the tree of a tablet, with and without the parameter and with a broken
-bootconfig. Not tested on the tablet yet.
+bootconfig, and on the tablet: the recovery starts and the system, too.
 ---
  arch/arm64/kernel/embedded_dtb.c | 16 ++++++++++++----
  1 file changed, 12 insertions(+), 4 deletions(-)

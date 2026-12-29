@@ -13,7 +13,8 @@ ufs_mediatek.powersave=1 turns on clock gating in spite of "plain", 2 also
 turns on runtime PM. The default stays 0. Suspend of the system takes the
 same way already.
 
-Only compiled, not tested on the tablet yet.
+Tested on the Xiaomi Redmi Pad (MT8781) with 1: four writers with pauses
+for two minutes, all files read back right.
 
 Claude Code (Anthropic) wrote the code and this text.
 ---

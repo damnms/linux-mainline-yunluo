@@ -15,7 +15,8 @@ as long as it is on, because nobody would check the voltage during a
 suspend. Refuse a suspend that does not look at wakeup sources.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
-with simulated chips and registers in memory, not yet on the tablet.
+with simulated chips and registers in memory. A USB sound
+card played on the Redmi Pad of a tester with this patch.
 ---
  drivers/power/supply/bq25890_charger.c | 144 ++++++++++++++++++++++++-
  1 file changed, 140 insertions(+), 4 deletions(-)
