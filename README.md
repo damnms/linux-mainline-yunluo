@@ -227,7 +227,7 @@ The project was written in German: names of scripts and options, their messages 
 - **MediaTek, Xiaomi, MICROTRUST and Linaro** wrote the GPL drivers that parts are based on. The patches and files name their sources.
 - **LineageOS** and **raspberry-vanilla** maintain the mainline device tree, ffmpeg, libcamera and Codec2 projects the Android part uses. The H.264, HEVC and VP9 support in ffmpeg follows the V4L2 request work of **Kwiboo**.
 - **Google:** five patches of the Android common kernel.
-- **damnms** did the rest, on the own tablet, **mostly with Claude Code** (Anthropic): it wrote most of the code, the patch descriptions and this documentation. The patches say so. No kernel developer has reviewed this code. Treat it accordingly.
+- **damnms** runs this project: the LineageOS 24 port for this tablet, the decisions on what goes in and how it should behave, the tests on a real tablet, the releases and the support on XDA. Most of the code, the patch descriptions and this documentation were written with the help of **Claude Code** (Anthropic), and the patches say so. No kernel developer has reviewed them yet; reviews are welcome.
 
 Not affiliated with Xiaomi, MediaTek, Google or LineageOS.
 
