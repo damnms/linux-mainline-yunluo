@@ -99,7 +99,17 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current state is TEST10 with the kernel `yunluo-7.4-v37`, the one of the patches here. Tests of older builds were repeated only where something had changed. Tested on 29 December 2026 with TEST10:
+**Which state was tested:** the current state is TEST11 with the kernel `yunluo-7.4-v38`, the one of the patches here. Tests of older builds were repeated only where something had changed. Tested on 29 December 2026 with TEST11:
+
+| Test | Result |
+|---|---|
+| Update package from TEST10 | written in 98 s, Android starts, data stayed |
+| Missing packets of a simulated USB sound card, high speed, 8000 per second, while the tablet reads from its storage and all work of the kernel runs on the CPU of the USB interrupt | 1 and 3 of 47360; 363 and 1372 without the correction |
+| The same in normal use, 18 s | 1 of 143360 |
+| 40 files of 1 MB written with pauses, the correction switched on and off meanwhile | all read back right |
+| Deep sleep three times for 6 s | wakes up on time by itself, a computer sees it again after 2 s |
+
+With TEST10:
 
 | Test | Result |
 |---|---|
@@ -201,7 +211,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-265 patches on v7.4 (`87b69755cfd3`): 234 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+268 patches on v7.4 (`87b69755cfd3`): 237 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
@@ -221,6 +231,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | GPU up to 1003 MHz | `0223`–`0227` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
 | Encryption in the UFS controller | `0228` | a fix for every host driver that can lose its crypto engine |
 | Image signal processor | `0229`–`0234` | the scaler of the first stage; no driver for the rest of the ISP |
+| Missing packets of USB sound cards | `0235`–`0237` | the UFS driver blocks a CPU for 450 us; it leaves its clock on while sound plays |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
