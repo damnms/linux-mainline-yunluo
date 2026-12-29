@@ -186,7 +186,7 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
    PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android-alltag LLVM=1
    ```
 
-4. Build Android and the boot images. The result is in `images/android-6-alltag*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too) and, for Widevine, `hardware/interfaces`:
+4. Build Android and the boot images. The result is in `images/android-6-alltag*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too), `hardware/mainline/common` (`android/quellen/audio/`: apps share the microphone) and, for Widevine, `hardware/interfaces`:
 
    ```
    android/tablet/bauen-alles.sh
@@ -204,7 +204,7 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
 
 There is one version. It is a `userdebug` build like the normal LineageOS, with a hardened kernel: KASLR, CFI, shadow call stacks, only signed modules, no debugfs. adb needs the approval on the screen. `adb root` works only with "Rooted debugging" in the developer options, which is off by default; most test scripts need it. The key of the modules is created as `bau/modulschluessel.pem` and stays on your PC. After a change of the key delete `certs/signing_key.x509` and `certs/system_certificates.o` in `bau/out-android-alltag` and `bau/out-android-start-intern-alltag`, `make` does not notice an older file.
 
-`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `cfi-melden`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D. D needs `mainline/0089`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. `ufs-sparen-0` keeps the clocks of the internal storage on. To find out what wakes the tablet, build with `schlaf-melden` and run `android/tablet/auf-tablet/weckgrund.sh` on it without the cable; `standby.sh` measures the current with the cable, but USB cannot wake the system meanwhile. The head of the script explains all of them.
+`bau/android-start.sh RAMDISK TARGET intern [SWITCH...]` builds a single boot image. The most important switches: `encoder` (H.264 in hardware), `cfi-melden`, `ohne-widevine`, `ohne-vulkan`, `funk-offen` ([open radio drivers](#open-drivers-for-wifi-and-bluetooth)), `tee`, and `schlaf-a` to `schlaf-e` for the steps of deep standby. `bauen-alles.sh` turns on A to D. D needs `mainline/0090`, else the temperature sensors of the chip are gone after the first sleep. If the tablet hangs in standby, build an image with `schlaf-a schlaf-b` only, or turn the other steps off until the next restart, as root: `echo a > /sys/module/yunluo_sleep/parameters/stages`. The system hardly ever enters the states of E, leave it off. `ufs-sparen-0` keeps the clocks of the internal storage on. To find out what wakes the tablet, build with `schlaf-melden` and run `android/tablet/auf-tablet/weckgrund.sh` on it without the cable; `standby.sh` measures the current with the cable, but USB cannot wake the system meanwhile. The head of the script explains all of them.
 
 ### Open drivers for WiFi and Bluetooth
 
@@ -328,7 +328,7 @@ microG needs no package for the recovery. Install its two files, microG Services
 
 Tested with Magisk 31.1:
 
-1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST9 it is `magisk-boot-TEST9.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
+1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST10 it is `magisk-boot-TEST10.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
 2. In the bootloader: `fastboot flash boot PATCHED_IMAGE`, it goes to the running slot
 3. Start, open the app and let it finish its setup. Apps get root in the tab "Superuser", since version 31 there is no question on the screen
 
@@ -455,7 +455,6 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 
 - With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key, a double tap and the USB cable of a computer wake it up. The volume keys, the cover, a charger and a USB stick were not tested during this sleep.
 - WiFi on 2.4 GHz is slow while a USB cable is connected.
-- If a USB sound card is unplugged while it plays, the tablet can stall for up to five seconds and then goes on. The log shows `Could not flush host TX fifo`, `gpu sched timeout` and `SPI transfer timed out`. Pause the music first. The cause is a wait in the USB driver, see [HELP-WANTED.md](HELP-WANTED.md#open-software-that-has-to-get-into-linux).
 - After an app was killed while it drew a heavy WebGL picture, the GPU driver once reported a page fault and a timeout. Only that app was affected.
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).

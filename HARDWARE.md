@@ -25,9 +25,9 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Watchdog, restart mode | `watchdog@10007000` | works | |
 | PMIC wrapper, MT6366 | `pwrap@10026000` | works | regulators, keys, ADC, sound |
 | eFuse | `efuse@11c10000` | works | |
-| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0047` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0089` they return no value after the first deep sleep; Android also starts without them |
+| Temperature sensors of the SoC (LVTS) | `lvts@1100B000` | works | without patch `mainline/0048` all of them were missing after 3 of 43 boots, with it after none of 111. Without `mainline/0090` they return no value after the first deep sleep; Android also starts without them |
 | Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
-| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0041`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
+| Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0042`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
 | Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | works | below 3250 mV the CPU slows down to 900 MHz; below 3100 mV or above 7 A the GPU slows down to 467 MHz as well. Tested with raised thresholds |
 | GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 1003 MHz with the voltages of the vendor kernel, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan (PanVK) is off by default, the switch is in the display settings and needs a restart. With it on, the settings and the clock draw through Vulkan, WebGL and WebGPU run. 1650 of the 1654 Vulkan tests that apply passed; it is not certified |
 | Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
@@ -66,7 +66,7 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Display path OVL0 to DITHER | `disp_ovl0@14005000` … | works | |
 | Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | missing | the blocks pass the picture through |
 | OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | not needed | the GPU does this work |
-| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0039`: 2048 steps, the slider reaches the last one |
+| Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0040`: 2048 steps, the slider reaches the last one |
 
 ## Input and sensors
 
@@ -103,13 +103,13 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 |---|---|---|---|
 | Audio front end, codec in the MT6366 | `mt6789-afe-pcm@11210000` | works | |
 | 4 amplifiers SIA8159 | `i2c@11015000/sipa_i2c@28` … | works | |
-| 2 microphones | `sound` | works | |
+| 2 microphones | `sound` | works | several apps can record at the same time |
 | Analog headphones at USB-C | `i2c@1101a000/et7480@42`, `accdet` | untested | sound, microphone and three buttons are built in. On the tablet the switch goes to audio and back, and Android changes the output. No adapter was here, see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | calls use the speaker and the microphone of the tablet |
 
 ## Radio
 
-There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0169` to `0185`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0170` to `0186`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
 
 The column "State" holds for both sets unless the notes say something else.
 
@@ -127,7 +127,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | USB device | `usb0@11200000` | works | adb, MTP; without DMA |
-| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; the cause is open. If a sound card is unplugged while it plays, the tablet can stall for some seconds, see [known problems](BUILDING.md#known-problems). Sticks and mice were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0105` and `0108` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
+| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; it has played with every cable since, the cause is open. Unplugging a sound card while it plays was tested with emulated transfers. Sticks and mice were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0106` and `0109` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role with a USB sound card |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | the clocks stop when it has nothing to do: awake with the display off the tablet draws 46 instead of 58 mA, measured three times in turns. The storage itself does not sleep while the system is awake |
 | Encryption in the UFS controller | same | works | 280 MB/s when writing, 940 MB/s when reading. The CPU gives 280 and 271 MB/s and takes over when the engine is missing at the start; the format is the same |

@@ -29,7 +29,7 @@ SPDX-FileCopyrightText = "2026 damnms"
 SPDX-License-Identifier = "LGPL-2.1-or-later"
 
 [[annotations]]
-path = ["android/quellen/ffmpeg_codec2/**", "android/quellen/drm_hwcomposer-upstream/**", "android/quellen/hardware_interfaces/**", "android/quellen/wifi/**", "android/quellen/updater/**"]
+path = ["android/quellen/ffmpeg_codec2/**", "android/quellen/drm_hwcomposer-upstream/**", "android/quellen/hardware_interfaces/**", "android/quellen/wifi/**", "android/quellen/updater/**", "android/quellen/audio/**"]
 SPDX-FileCopyrightText = "2026 damnms"
 SPDX-License-Identifier = "Apache-2.0"
 

@@ -99,7 +99,19 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current state is TEST9. Its kernel is the one of TEST8, `yunluo-7.4-v34`; the patches here are `yunluo-7.4-v36`: the same code plus the vendor settings and the fuse calibration of the USB PHY, not started on a tablet yet. TEST9 only switches on the Bluetooth profiles. Tested on 29 December 2026, first with TEST9:
+**Which state was tested:** the current state is TEST10 with the kernel `yunluo-7.4-v37`, the one of the patches here. Tests of older builds were repeated only where something had changed. Tested on 29 December 2026 with TEST10:
+
+| Test | Result |
+|---|---|
+| Update package from TEST9 | written in 97 s, Android starts, data stayed |
+| Two recordings at the same time, one of them like a hotword detector | both get sound, in either order; with TEST9 the second one got nothing |
+| Unplugging a USB device with five transfers running, simulated on the real controller | done after 18 ms, 9 s with the kernel before |
+| USB PHY | holds the three values of the stock system |
+| WiFi off and on 8 times with a dark screen, a WPA2 and a WPA3 access point of the same name | connected every time, after 1 s or 19 s; both access points can be chosen |
+| Deep sleep three times for 6 s | wakes up on time by itself, a computer sees it again after 2 to 3 s |
+| Cameras, video, hotspot, sensors, display off and on 40 times | all right |
+
+With TEST9:
 
 | Test | Result |
 |---|---|
@@ -189,30 +201,30 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-264 patches on v7.4 (`87b69755cfd3`): 233 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+265 patches on v7.4 (`87b69755cfd3`): 234 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
-| Fixes and small changes, useful without the MT6789 | `0001`–`0050` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
-| Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0051`–`0096` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
-| USB: PHY, host mode, sleep | `0097`–`0111` | host mode works with a USB sound card of a tester; the way back to the device role ran only with simulated chips |
-| Display and touch | `0112`–`0135` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0136`–`0141` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0142`–`0166` | one driver or property each |
-| Deep sleep of the SoC | `0167`, `0168` | needs the idle states `0188` |
-| WiFi and Bluetooth | `0169`–`0185` | start of the radio `0169`–`0174`, Bluetooth `0175`, `0176`, WiFi `0177`–`0185`. Each works only with those before it |
-| Devicetree | `0186`–`0189` | needs all bindings before it |
-| Headphones at USB-C | `0190`–`0198` | not tested with an adapter; `0190` to `0192`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0199`, `0200` | one ID for an existing driver, and its node |
-| Core voltage and memory rate follow the load | `0201`–`0216` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0201` and `0202` are fixes that help other SoCs, too |
-| Weak battery | `0217`–`0221` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
-| GPU up to 1003 MHz | `0222`–`0226` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
-| Encryption in the UFS controller | `0227` | a fix for every host driver that can lose its crypto engine |
-| Image signal processor | `0228`–`0233` | the scaler of the first stage; no driver for the rest of the ISP |
+| Fixes and small changes, useful without the MT6789 | `0001`–`0051` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
+| Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0052`–`0097` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
+| USB: PHY, host mode, sleep | `0098`–`0112` | host mode works with a USB sound card of a tester; the way back to the device role ran only with simulated chips |
+| Display and touch | `0113`–`0136` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0137`–`0142` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0143`–`0167` | one driver or property each |
+| Deep sleep of the SoC | `0168`, `0169` | needs the idle states `0189` |
+| WiFi and Bluetooth | `0170`–`0186` | start of the radio `0170`–`0175`, Bluetooth `0176`, `0177`, WiFi `0178`–`0186`. Each works only with those before it |
+| Devicetree | `0187`–`0190` | needs all bindings before it |
+| Headphones at USB-C | `0191`–`0199` | not tested with an adapter; `0191` to `0193`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0200`, `0201` | one ID for an existing driver, and its node |
+| Core voltage and memory rate follow the load | `0202`–`0217` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0202` and `0203` are fixes that help other SoCs, too |
+| Weak battery | `0218`–`0222` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
+| GPU up to 1003 MHz | `0223`–`0227` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
+| Encryption in the UFS controller | `0228` | a fix for every host driver that can lose its crypto engine |
+| Image signal processor | `0229`–`0234` | the scaler of the first stage; no driver for the rest of the ISP |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 172, 23 and two in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 173, 23 and two in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
 - **Checked on the PC:** each state builds alone with `W=1`, the [patch list](patches-yunluo/README.md) says how; `dt_binding_check` reports nothing.
