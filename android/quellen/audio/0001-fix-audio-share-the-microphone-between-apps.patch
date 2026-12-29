@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:55:00 +0100
+Subject: [PATCH] fix(audio): share the microphone between apps
+
+The input mix ports allow any number of open streams, but only one
+active stream. The audio policy opens an input of its own for the second
+app and then fails to start it with INVALID_OPERATION. While a hotword
+detector listens, voice typing and every other recording get no data.
+
+Allow one open stream, as the audio policy configuration does by
+default. The policy then shares the input between the apps, or closes
+the input of the app with the lower priority and lets it join the new
+one.
+---
+ interfaces/audio/mainline/routing/ConfigurationBuilder.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/interfaces/audio/mainline/routing/ConfigurationBuilder.cpp b/interfaces/audio/mainline/routing/ConfigurationBuilder.cpp
+index 69b946b..a6ad2d2 100644
+--- a/interfaces/audio/mainline/routing/ConfigurationBuilder.cpp
++++ b/interfaces/audio/mainline/routing/ConfigurationBuilder.cpp
+@@ -404,8 +404,11 @@ std::unique_ptr<Configuration> BuildConfiguration(DeviceInventory& inventory,
+     }
+ 
+     if (!input_device_ports.empty()) {
++        // One open stream at most, like the one PCM behind it. The framework then
++        // shares it between clients. It would open a second one otherwise and
++        // fail to start it while the first is active.
+         AudioPort primary_in =
+-                MakeMixPort(c->nextPortId++, kPrimaryInputMixPort, true, 0, 0, 1,
++                MakeMixPort(c->nextPortId++, kPrimaryInputMixPort, true, 0, 1, 1,
+                             alsa::ProfilesFromCapabilities(
+                                     OrFallback(IntersectCapabilities(input_endpoints, 1, 2),
+                                                kPrimaryInputMixPort, true, 1, 2),
+@@ -422,7 +425,7 @@ std::unique_ptr<Configuration> BuildConfiguration(DeviceInventory& inventory,
+     }
+     c->ports.push_back(std::move(usb_out));
+ 
+-    AudioPort usb_in = MakeMixPort(c->nextPortId++, kUsbInputMixPort, true, 0, 0, 1, {});
++    AudioPort usb_in = MakeMixPort(c->nextPortId++, kUsbInputMixPort, true, 0, 1, 1, {});
+     c->routes.push_back(MakeRoute(usb_input_ports, usb_in.id));
+     c->ports.push_back(std::move(usb_in));
+ 
