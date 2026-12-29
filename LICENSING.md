@@ -5,7 +5,7 @@ The license of a file is the one in its head. `REUSE.toml` names it for files th
 | Path | License | Source |
 |---|---|---|
 | `patches-yunluo/mainline`, `local` | GPL-2.0-only, new files as in their head; bindings also BSD-2-Clause | for Linux 7.4 (`87b69755cfd3`). Patches of sysretq0: <https://github.com/sysretq0/advan-x1-mainline> |
-| `patches-yunluo/android` | GPL-2.0-only | five patches of Google from the [Android common kernel](https://android.googlesource.com/kernel/common), one new |
+| `patches-yunluo/android` | GPL-2.0-only | five patches of Google from the [Android common kernel](https://android.googlesource.com/kernel/common), two new |
 | `treiber/isee` | GPL-2.0, Copyright (c) 2015-2019 MICROTRUST Incorporated, Linaro, STMicroelectronics, Google | `drivers/tee/teei/400` of the [vendor kernel](https://github.com/xiaomi-mt6789-devs/kernel_xiaomi-yunluo), commit `d92da041e3ad`. 64 of 80 files are unchanged, 16 are adapted to Linux 7.4 or corrected |
 | `treiber/isee-rpmb` | GPL-2.0-only | new |
 | `treiber/patches` | the license of the changed file: GPL-2.0, or GPL-2.0 OR BSD-3-Clause | for `drivers/connsys` of <https://github.com/sysretq0/advan-x1-mainline>, commit `ba9ac113115d`, driver by MediaTek |

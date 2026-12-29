@@ -63,12 +63,12 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 | What | What is known |
 |---|---|
-| Bluetooth mouse and keyboard | a mouse works for a tester with TEST9; no keyboard was tried |
+| Bluetooth keyboard | switched on since TEST9, a mouse works |
 | WiFi connection with a random address | each network sees another address, scanning works with it |
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Cover switch | built in |
-| Waking up by cover or charger | the power key wakes the tablet up |
-| USB sticks, mice | tested in QEMU only; USB sound cards worked for a tester; a TempoTec March III was silent until its cable was plugged in again |
+| Waking up by cover or charger | the power key and the USB cable of a computer wake the tablet up |
+| USB sticks, mice | tested in QEMU only |
 | Analog headphones and headsets at USB-C | built in; needs somebody with an adapter, see [the instructions](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Playback with Widevine L3 | the service starts |
 | Charging with the full 2.05 A at 9 V | tested with a simulated charger; on the tablet 1.5 A with one charger |
@@ -85,13 +85,13 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Storage | internal storage (UFS), microSD, `/data` and its metadata encrypted by the UFS controller: 1 GB is read at 940 MB/s and written at 280 MB/s |
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
-| Bluetooth | a headset connects by itself and gets music with LDAC at 990 kbit/s, no packet lost. Calls use the speaker and the microphone of the tablet, see [HARDWARE.md](HARDWARE.md) |
+| Bluetooth | a headset connects by itself and gets music with LDAC at 990 kbit/s, no packet lost. A mouse and a DAC work for a tester. Calls use the speaker and the microphone of the tablet, see [HARDWARE.md](HARDWARE.md) |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
 | Installation | one ZIP for the recovery, whatever system was there before; the data of an older LineageOS 24 of ours stays |
 | Updates | with the Updater app to the other slot, back by itself if the new system does not start |
 | Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound; in low light 8 pictures are merged to one photo |
 | Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service; CPU and GPU slow down when the battery is weak |
-| USB | adb, MTP; standby with USB |
+| USB | adb, MTP; standby with USB. Sound cards play for a tester, see the [known problems](BUILDING.md#known-problems) with them |
 | Recovery | the one of LineageOS 24 with this kernel, in the boot image: sideload of the install ZIP and of updates |
 | Settings | "Erase all data": the first stage of the boot image does it |
 | Key store in the TEE | off by default, on in the install ZIP. A PIN works, also after a restart; needs writes to the RPMB |
@@ -147,7 +147,7 @@ With `yunluo-7.4-v29` on 27 December 2026, not repeated since:
 | "Erase all data" at a restart | the setup starts again, the old files are gone |
 | HEVC video, Vulkan on and off | all right |
 
-Not tested on the tablet: sound you can hear with this version, and the notification of the Updater app.
+Not tested: the notification of the Updater app.
 
 The long test ran on 25 December 2026 with an earlier build and `yunluo-7.4-v18`, with the open radio drivers, the key store in the TEE and tap to wake switched on. It took under three hours and had no crash. The tests of brightness and dimming ran with `yunluo-7.4-v19`:
 
@@ -212,7 +212,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 171, 23 and one in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 172, 23 and two in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
 - **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
 - **Checked on the PC:** each state builds alone with `W=1`, the [patch list](patches-yunluo/README.md) says how; `dt_binding_check` reports nothing.

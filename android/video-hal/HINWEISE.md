@@ -28,7 +28,7 @@ In software: interlaced video, H.264 with 10 bit or several slices per picture, 
 
 ## Test
 
-`vergleich.sh [h264] [hevc] [vp9]` compares picture by picture: 28 clips H.264, 18 HEVC, 17 VP9. It needs adb and ffmpeg on the PC and creates the clips itself. A single file, with the development version:
+`vergleich.sh [h264] [hevc] [vp9]` compares picture by picture: 28 clips H.264, 18 HEVC, 17 VP9. It needs adb and ffmpeg on the PC and creates the clips itself. A single file, with `h264_request_test` added to `PRODUCT_PACKAGES`:
 
 ```
 adb push clip.h264 /data/local/tmp/

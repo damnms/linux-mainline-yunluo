@@ -51,7 +51,7 @@ Measured on the tablet:
 
 Outputs up to 1.2 times half the size of the raw picture are computed from half the resolution: 1080p of the rear camera comes from 1632x1224. Larger outputs, that is photos, use all pixels. For preview and video both sensors deliver 1632x1224 with the full field of view, 1080p is scaled up from that. Photos use 3264x2448.
 
-**Image signal processor:** its first stage, CAM A, can scale a picture before it reaches the memory (`mainline/0230`). The camera app does not need it, because the sensors deliver small pictures already. libcamera decides when a camera is set up:
+**Image signal processor:** its first stage, CAM A, can scale a picture before it reaches the memory (`mainline/0231`). The camera app does not need it, because the sensors deliver small pictures already. libcamera decides when a camera is set up:
 
 | Case | Way |
 |---|---|

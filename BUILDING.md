@@ -215,7 +215,7 @@ The system contains the open drivers and MediaTek's. The devicetree in the boot 
 - **Hotspot:** with the open drivers it runs on `wlan1` beside the WiFi connection and takes its channel. If that channel needs radar detection (52 to 144), the hotspot uses another one of the chosen band and the radio shares its time between both. Wi-Fi Direct is off meanwhile. With MediaTek's drivers the WiFi connection ends while the hotspot runs, and there is no 5 GHz.
 - **Wi-Fi Direct:** works only with the open drivers.
 - **Sleep:** the radio's processor sleeps, so that the 26 MHz oscillator can go off in standby. That needs boot image and `vendor` from the same build: new modules with an older boot image do not start the radio.
-- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, a mouse or a keyboard with Bluetooth.
+- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, a keyboard with Bluetooth.
 
 ### Key store in the TEE
 
@@ -302,7 +302,7 @@ LINEAGE=SOURCE_TREE SCHLUESSEL=KEY android/ota/bauen.sh PACKAGE IMAGES/boot_b.im
 ```
 
 - `KEY` has to be the key of the running system, and the build has to be newer.
-- With an address the script also writes `update.zip.json`, the entry for the update list. The app reads the list from `lineage.updater.uri` in `android/geraet/system_ext.prop`: put your own address there, or pick the file in the app. It checks once a week in the background and notifies about new builds; the interval is in its settings. TEST5 does not notify about the first update, there the app has to be opened.
+- With an address the script also writes `update.zip.json`, the entry for the update list. The app reads the list from `lineage.updater.uri` in `android/geraet/system_ext.prop`: put your own address there, or pick the file in the app. It checks once a week in the background and notifies about new builds; the interval is in its settings.
 
 **The first update after the install ZIP overwrites the system in the other slot.** The app says so before it starts. From then on the previous build of this system is in the other slot.
 
@@ -334,7 +334,7 @@ Tested with Magisk 31.1:
 
 - **It does not start any more, for example after a bad module?** After two starts in a row that did not finish, the third one leaves Magisk out by itself. Then remove the module or Magisk in its app.
 - **Updates** bring a boot image without Magisk. Install it again afterwards, or before the restart with "Install to inactive slot" in the app; the second way was not tried.
-- Before TEST8 Magisk had no effect, and patching TEST7 removed the recovery: it changes the ramdisk of the boot image, and the kernel here brings its own. Now the first stage looks for Magisk there and starts it.
+- Magisk changes the ramdisk of the boot image, and the kernel here brings its own. The first stage looks for Magisk there and starts it.
 - The recovery stays in the patched image and starts without Magisk.
 
 ### Scripts
@@ -455,6 +455,7 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 
 - With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key, a double tap and the USB cable of a computer wake it up. The volume keys, the cover, a charger and a USB stick were not tested during this sleep.
 - WiFi on 2.4 GHz is slow while a USB cable is connected.
+- If a USB sound card is unplugged while it plays, the tablet can stall for up to five seconds and then goes on. The log shows `Could not flush host TX fifo`, `gpu sched timeout` and `SPI transfer timed out`. Pause the music first. The cause is a wait in the USB driver, see [HELP-WANTED.md](HELP-WANTED.md#open-software-that-has-to-get-into-linux).
 - After an app was killed while it drew a heavy WebGL picture, the GPU driver once reported a page fault and a timeout. Only that app was affected.
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).

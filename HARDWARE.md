@@ -1,6 +1,6 @@
 # Hardware of the Redmi Pad and its state with mainline Linux
 
-State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
+State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some tests ran with earlier versions of the patches, see [which state was tested](README.md#status). "Vendor node" is the path in the devicetree of Xiaomi's kernel, without `/soc/`. The closed parts and what is known about them are in [HELP-WANTED.md](HELP-WANTED.md#closed-parts).
 
 | State | Meaning |
 |---|---|
@@ -116,7 +116,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; Android sets the country, with the limits of 232 countries and never above those of `regulatory.db` |
-| Bluetooth | `btif@1100c000` | works | a headset connects and gets music with LDAC at 990 kbit/s, no packet lost. Voice is a block of its own, see "Voice over Bluetooth" |
+| Bluetooth | `btif@1100c000` | works | a headset connects and gets music with LDAC at 990 kbit/s, no packet lost. A mouse and a DAC work for a tester, a keyboard was not tried. Voice is a block of its own, see "Voice over Bluetooth" |
 | Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. With the open driver it runs beside the WiFi connection, on the same channel or, if that one needs radar detection, on another; tested beside channel 100. With MediaTek's driver the WiFi connection ends while it runs |
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
 | Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts of one test and in none of 25 later ones an answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
@@ -127,7 +127,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | USB device | `usb0@11200000` | works | adb, MTP; without DMA |
-| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; the cause is open. Sticks and mice were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0105` and `0108` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
+| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; the cause is open. If a sound card is unplugged while it plays, the tablet can stall for some seconds, see [known problems](BUILDING.md#known-problems). Sticks and mice were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0105` and `0108` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role with a USB sound card |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | the clocks stop when it has nothing to do: awake with the display off the tablet draws 46 instead of 58 mA, measured three times in turns. The storage itself does not sleep while the system is awake |
 | Encryption in the UFS controller | same | works | 280 MB/s when writing, 940 MB/s when reading. The CPU gives 280 and 271 MB/s and takes over when the engine is missing at the start; the format is the same |

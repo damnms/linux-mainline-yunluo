@@ -6,7 +6,7 @@
 |---|---|---|
 | `mainline/` | 233 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
 | `local/` | 24 | workarounds and test aids that make sense only here |
-| `android/` | 7 | patches of the Android common kernel and three for Android |
+| `android/` | 7 | five patches of the Android common kernel and two of our own for Android |
 
 Nothing of this has been sent to anybody. `BUILDING.md` tells how to build and start the kernel.
 

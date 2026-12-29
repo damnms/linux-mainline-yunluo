@@ -2,7 +2,7 @@
 
 This tablet should run with Linux for as long as the hardware lives. Two things stand in the way: drivers that are open but not in Linux, and programs that exist only as binaries. This page lists both, for people who want to take one of them on.
 
-State: 27 December 2026, one tablet with 4 GB of memory. "Unknown" means that nobody here has checked it. Effort and "what it would bring" are estimates.
+State: 29 December 2026, one tablet with 4 GB of memory. "Unknown" means that nobody here has checked it. Effort and "what it would bring" are estimates.
 
 ## Rules for contributions
 
@@ -30,6 +30,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Secure world, `local/0005`, `0019`, `0020`, `treiber/isee` | MICROTRUST's GPL driver as a module | a new driver for the `tee` subsystem; the protocol is not the one of OP-TEE | large | keys and PIN in the TEE with a driver that Linux maintains |
 | GPU hangs in Mesa, `android/quellen/mesa` | a patch of lexia lim reports them, WebView blocks WebGL without it; not in Mesa itself | review and a merge request, by its author | small | WebGL in the browser, on every tablet with a Mali before v10 |
 | GPU page fault in `panfrost` | once in four tries, after an app was killed while it drew a heavy WebGL picture: `Unhandled Page fault`, `JOB_BUS_FAULT`, a timeout. Everything else went on | find the cause, it is unknown; first repeat it with the kernel log | medium | an app no longer loses its picture in this rare case |
+| USB host in `musb` | when a sound card is unplugged while it plays, `musb_h_tx_flush_fifo` waits up to a second for each transfer, with interrupts off. A tester's log shows stalls of up to five seconds, with timeouts of GPU and accelerometer | stop waiting once the device is gone | small | no stall, probably on other devices with this controller, too |
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | nothing alone, only the scaler needs it |
 | Scaler (MDP) | missing. The CPU turns the tiled pictures of the video decoder into lines, 4 % of a big core or 7 to 10 % of a small one at 1080p60 | `mtk-mdp3` needs the GCE and gets its settings for each picture from a firmware in the SCP that exists for Chromebooks only; for this tablet the driver has to compute them itself | large | a little less CPU load when playing video |
 | JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | less CPU time, only while a photo is stored |
@@ -52,14 +53,14 @@ Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the fir
 | WiFi | a variant of `mt7615`, a relative of the MT7663 with one stream. The CPU copies two regions of the firmware to memory, there is no ROM patch, data goes through ring 0 and commands through ring 15. The firmware owns the registers of MAC and PHY |
 | Bluetooth | `btmtkuart` over the BTIF, a serial port with extra registers |
 | Sleep | the radio's processor sleeps only after a WMT command from Linux, else it keeps the 26 MHz oscillator running, even with both radios off. The driver sends it after 100 ms without traffic and before suspend, and wakes the processor with a line of the BTIF |
-| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices, music to a Bluetooth headset |
+| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices, music to a Bluetooth headset; with a tester also a Bluetooth mouse and a DAC |
 | Transmit power | the driver sends the tables and commands of the vendor driver. For Switzerland they were compared in QEMU and are identical. The channels and limits of all 232 countries were compared with the tables of the vendor driver |
 
 What is missing:
 
 | Gap | Kind of work |
 |---|---|
-| A second device: a client at the hotspot, a peer with Wi-Fi Direct, a Bluetooth mouse or keyboard | test on the tablet |
+| A second device: a client at the hotspot, a peer with Wi-Fi Direct, a Bluetooth keyboard | test on the tablet |
 | [The cut off answer](#the-cut-off-answer-of-the-radios-processor) to the sleep command | find the cause |
 | Power limits | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
@@ -408,7 +409,7 @@ A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in 
 | Linux drivers | `mtk-connsys` and its interface to `btmtkuart` |
 | WiFi drivers | review of the MT6789 variant of `mt7615`, removal after a long sleep |
 | Serial ports or MediaTek's WMT | [the cut off answer](#the-cut-off-answer-of-the-radios-processor) |
-| The same tablet | hotspot, Wi-Fi Direct, Bluetooth mouse and keyboard; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
+| The same tablet | hotspot, Wi-Fi Direct, Bluetooth keyboard, USB sticks and mice; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
 | Bosch sensors | [the model and its configuration file](#step-counter) |
 | Kernel process | one of the series marked "ready for a human review" in the [patch list](patches-yunluo/README.md) |
 | Bootloaders | U-Boot as a second stage |
