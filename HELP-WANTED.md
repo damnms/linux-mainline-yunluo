@@ -20,7 +20,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Part | Today | Way into Linux | Effort | What it would bring |
 |---|---|---|---|---|
 | WiFi | `mt76/mt7615` works and is the default, `mainline/0176` to `0184` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
-| Bluetooth | `btmtkuart` finds devices, `mainline/0174` and `0175` | test pairing and sound, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
+| Bluetooth | `btmtkuart` finds devices, a headset could be paired, `mainline/0174` and `0175` | test sound, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
 | Power and start of the radio | `mtk-connsys`, `mainline/0168` to `0173` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
 | Drivers and MT6789 support in `patches-yunluo/mainline` | 232 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | one kernel image for several devices instead of one for this tablet only |
@@ -64,7 +64,7 @@ What is missing:
 | Power limits | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
 | `mt7615e` could not be removed cleanly after a long sleep | cause unknown. The radio then starts only after a reboot. Not tested again since the radio's processor sleeps |
-| Standby over hours | without a cable 9.3 mA over 10 minutes. With the cable, and USB switched off as a wakeup source, 9.9 mA over one hour: the 26 MHz oscillator is off 91 % of the time with both radios on. With WiFi alone it was 97 % over three minutes. A whole night was not measured |
+| Standby over hours | without a cable 9.4 mA over 19 h 47 min, the battery went from 100 to 96 %. With the cable, and USB switched off as a wakeup source, 9.9 mA over one hour: the 26 MHz oscillator is off 91 % of the time with both radios on. With WiFi alone it was 97 % over three minutes |
 | Factory data | the drivers read `WIFI` and `BT_Addr` as firmware files. Upstream will probably ask for NVMEM |
 | Firmware | not in linux-firmware, only MediaTek can change that |
 

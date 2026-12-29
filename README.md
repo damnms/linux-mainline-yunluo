@@ -63,10 +63,10 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 | What | What is known |
 |---|---|
-| Bluetooth: pairing and sound | finds devices with both drivers |
+| Bluetooth: sound | finds devices with both drivers, a headset could be paired |
 | WiFi connection with a random address | each network sees another address, scanning works with it |
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
-| Volume keys, cover switch | built in |
+| Cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
 | USB sticks, mice | tested in QEMU only; a USB sound card worked for a tester with TEST6 |
 | Analog headphones and headsets at USB-C | built in; needs somebody with an adapter, see [the instructions](HELP-WANTED.md#analog-headphones-at-usb-c) |
@@ -91,28 +91,38 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound; in low light 8 pictures are merged to one photo |
 | Battery | gauge, charging at a PC and from chargers with 5 and 9 V (one charger tried), about 10 mA in standby, 3 more with tap to wake, Android's thermal service; CPU and GPU slow down when the battery is weak |
 | USB | adb, MTP; standby with USB |
-| Recovery | the one of LineageOS 24 with this kernel, in the `boot` partition: sideload of the install ZIP and of updates |
+| Recovery | the one of LineageOS 24 with this kernel, in the boot image: sideload of the install ZIP and of updates |
 | Settings | "Erase all data": the first stage of the boot image does it |
 | Key store in the TEE | off by default, on in the install ZIP. A PIN works, also after a restart; needs writes to the RPMB |
-| Protection | hardened kernel. Root only after "Rooted debugging" is switched on in the developer options |
+| Protection | hardened kernel. Root only after "Rooted debugging" is switched on in the developer options, or with Magisk |
 
 ### Tests
 
-**Which state was tested:** the current state is `yunluo-7.4-v33`. The run on 28 December 2026 began with v31. Since then the kernel changed in two places, USB without a cable and the idle timer of the network. Both were tested again, and installation, WiFi, hotspot and cameras with v33:
+**Which state was tested:** the current state is `yunluo-7.4-v34`, TEST8. It differs from v33 only in the driver of the USB-C chip and in the scan for known networks of the WiFi driver. The patches here are `yunluo-7.4-v35`, the same code with corrected descriptions. Tested with v34 on 29 December 2026:
+
+| Test | Result |
+|---|---|
+| Installation on erased data, and as an update from TEST7 | both start, the update kept the Google apps package |
+| MindTheGapps for Android 17, microG | install and start; nobody signed in with an account, see [BUILDING.md](BUILDING.md#google-apps-and-microg) |
+| USB cable plugged in during the deep sleep | the tablet wakes up, charges and is seen by the computer |
+| WiFi off and on 20 times with a dark screen | connected again every time, after 1 s, or after 19 s if the first scan found nothing |
+| Start as after "Format data" | one more restart by itself, then deep sleep works |
+| Magisk 31.1 | root, a module, Zygisk; after two failed starts the system starts without it |
+| Both cameras: 6 photos, two videos with 1080p30 | all files right, no lost picture |
+| WiFi and Bluetooth off and on, file transfer over USB, installing an app, hotspot, display off and on 40 times | all right |
+| Kernel log | no crash, no CFI failure, no fault of the IOMMU |
+
+With `yunluo-7.4-v31` to `v33` on 28 December 2026:
 
 | Test | Result |
 |---|---|
 | Install ZIP over TEST6 and over itself, by sideload in the recovery of this system | 4 minutes, the recovery is ready 14 s after the restart, Android 21 s after the next one. Apps, files and PIN stayed |
 | Update package, by sideload in the recovery | 4 minutes, Android 22 s after the restart, apps stayed |
-| Standby without a cable | 10 minutes at 9.3 mA, asleep 98 % of the time (`yunluo-7.4-v31`) |
+| Standby without a cable, TEST7 lying unused for 19 h 47 min | the battery went from 100 to 96 %, 9.4 mA, asleep 99.6 % of the time, no crash (`yunluo-7.4-v33`) |
 | Internal storage with its clocks stopping, four writers and many pauses for 2 minutes | 48 files read back right, 274 MB/s written, 969 MB/s read |
 | New installation after "Format data": setup, WiFi, both cameras | 4 minutes, all right |
-| Both cameras: 6 photos, two videos with 1080p30 | all files right, no lost picture |
 | microSD card | formatted by Android, 256 MB written and read back right |
-| Display off and on, 40 times | all right |
-| WiFi and Bluetooth off and on, file transfer over USB, installing an app | all right |
 | Hotspot at 5 and 2.4 GHz next to a connected WiFi | the connection stays. Once the router did not answer right after the connection came up, not in the second run |
-| Kernel log | no crash, no CFI failure, no fault of the IOMMU |
 
 With `yunluo-7.4-v29` on 27 December 2026, not repeated since:
 
@@ -125,7 +135,7 @@ With `yunluo-7.4-v29` on 27 December 2026, not repeated since:
 | "Erase all data" at a restart | the setup starts again, the old files are gone |
 | HEVC video, Vulkan on and off | all right |
 
-Not tested on the tablet: sound you can hear with this version, a package with Google apps, and the notification of the Updater app.
+Not tested on the tablet: sound you can hear with this version, and the notification of the Updater app.
 
 The long test ran on 25 December 2026 with an earlier build and `yunluo-7.4-v18`, with the open radio drivers, the key store in the TEE and tap to wake switched on. It took under three hours and had no crash. The tests of brightness and dimming ran with `yunluo-7.4-v19`:
 

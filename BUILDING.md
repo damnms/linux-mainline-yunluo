@@ -215,7 +215,7 @@ The system contains the open drivers and MediaTek's. The devicetree in the boot 
 - **Hotspot:** with the open drivers it runs on `wlan1` beside the WiFi connection and takes its channel. If that channel needs radar detection (52 to 144), the hotspot uses another one of the chosen band and the radio shares its time between both. Wi-Fi Direct is off meanwhile. With MediaTek's drivers the WiFi connection ends while the hotspot runs, and there is no 5 GHz.
 - **Wi-Fi Direct:** works only with the open drivers.
 - **Sleep:** the radio's processor sleeps, so that the 26 MHz oscillator can go off in standby. That needs boot image and `vendor` from the same build: new modules with an older boot image do not start the radio.
-- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, pairing and sound with Bluetooth.
+- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, sound with Bluetooth.
 
 ### Key store in the TEE
 
@@ -246,7 +246,7 @@ By default everything draws with OpenGL ES. **Settings → Display → Vulkan** 
 
 ### Core voltage and memory clock
 
-The kernel sets both by the load. A configuration of your own needs `CONFIG_MTK_DVFSRC`, `CONFIG_REGULATOR_MTK_DVFSRC` and `CONFIG_INTERCONNECT_MTK_DVFSRC_EMI` built in (`=y`), as in `bau/yunluo.config`: without them display and GPU do not start. After a factory reset the bootloader leaves out the firmware for it, both then stay at the maximum until the next restart. This case was tested in QEMU only.
+The kernel sets both by the load. A configuration of your own needs `CONFIG_MTK_DVFSRC`, `CONFIG_REGULATOR_MTK_DVFSRC` and `CONFIG_INTERCONNECT_MTK_DVFSRC_EMI` built in (`=y`), as in `bau/yunluo.config`: without them display and GPU do not start. For a start of the recovery, and so for a factory reset, the bootloader leaves out the firmware for it: both stay at the maximum and the tablet never sleeps deeply. The system therefore restarts once more before Android starts.
 
 ### Encryption
 
@@ -310,15 +310,32 @@ If the new system does not start, the tablet goes back by itself: after three fa
 
 ### Recovery
 
-The recovery is the one of LineageOS 24, with this kernel. `android/recovery/bauen.sh` puts it into the partition `boot`, behind the boot image, so every installation and every update brings the matching one. Do this with every boot image before you pack the ZIP or the update.
+The recovery is the one of LineageOS 24, with this kernel. `android/recovery/bauen.sh` puts it into the boot image, in the place of the signature, so every installation and every update brings the matching one. Do this with every boot image before you pack the ZIP or the update.
 
 - **Start:** `adb reboot recovery`, "Restart, Recovery" in the power menu if advanced restart is on, or volume up while switching on. **Do not use `fastboot reboot recovery`:** according to the code of the bootloader it also overwrites the state of both slots in `misc`.
 - **If it fails or is switched off by force,** the next start is the system. If there is no recovery in `boot`, or a damaged one, the system starts, too.
 - **"Format data"** and the install ZIP work as in the normal recovery. "Erase all data" in the settings needs no recovery, the first stage does it.
 
-### Google apps
+### Google apps and microG
 
-There is room for a package such as MindTheGapps for Android 17, arm64. Install it before the first start of the system: after the install ZIP choose "Reboot to recovery", so that the recovery of the new system runs, sideload the package and confirm the question about its signature. If the system has started before, erase all data afterwards. Updates with the Updater app keep the package; after an update by sideload install it again before the restart. None of this was tried on the tablet yet.
+There is room for a package such as MindTheGapps for Android 17, arm64. Install it before the first start of the system: after the install ZIP choose "Reboot to recovery", so that the recovery of the new system runs, sideload the package and confirm the question about its signature. If the system has started before, erase all data afterwards. Updates with the Updater app keep the package; after an update by sideload install it again before the restart.
+
+Tested with MindTheGapps `17.0.0-arm64-20261127`: it installs, Google's setup starts, the Play Store opens, and the package was still there after an update to TEST8 with `update_engine`, as the Updater app does it. Nobody signed in with an account.
+
+microG needs no package for the recovery. Install its two files, microG Services and the Companion, like any app. LineageOS lets them pass as Google's, and the self-check of version 0.3.19 confirms it.
+
+### Magisk
+
+Tested with Magisk 31.1:
+
+1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it. For TEST8 it is `boot-lineage-24.0-20261229-MAINLINE-TEST8-yunluo.img`, not the `boot` image of the normal build, that one belongs to another kernel
+2. In the bootloader: `fastboot flash boot PATCHED_IMAGE`, it goes to the running slot
+3. Start, open the app and let it finish its setup. Apps get root in the tab "Superuser", since version 31 there is no question on the screen
+
+- **It does not start any more, for example after a bad module?** After two starts in a row that did not finish, the third one leaves Magisk out by itself. Then remove the module or Magisk in its app.
+- **Updates** bring a boot image without Magisk. Install it again afterwards, or before the restart with "Install to inactive slot" in the app; the second way was not tried.
+- Before TEST8 Magisk had no effect: it changes the ramdisk of the boot image, and the kernel here brings its own. Now the first stage looks for Magisk there and starts it.
+- The recovery stays in the patched image and starts without Magisk.
 
 ### Scripts
 
@@ -442,7 +459,6 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).
 - If the radio does not start, for example without its firmware or with a boot image from another build than `vendor`, Android's Bluetooth service crashes a few times after the start and Bluetooth stays off.
-- Magisk 31.1 was reported to keep the system from starting. It probably replaces `/init` of the ramdisk, where the first stage of this system is. Not investigated.
 - When the display turned on, the IOMMU sometimes reported one read fault with earlier kernels, the picture was right. It did not appear in the last 120 times.
 - If the crypto engine of the UFS controller fails while the system runs, the kernel refuses writes to `/data` until the next restart, instead of writing plain text. This was tested in QEMU only and never seen on the tablet.
 - Under load one of the 19 temperature zones once returned no valid value, in 344 queries. The cause is unknown.

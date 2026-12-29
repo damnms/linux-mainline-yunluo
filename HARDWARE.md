@@ -75,7 +75,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Touchscreen NT36523 | `spi0@1100a000/novatek@0` | works | ten fingers, firmware from the own tablet |
 | Tap to wake | same | works | a double tap, off by default. The touch controller and the panel keep their supplies in standby for it. It costs about 3 mA in standby: 12.6 and 14.8 mA with it, 9.9 to 10.9 without, measured over 100 s each with WiFi off |
 | Power key | `mt6366keys/power` | works | turns the screen on and wakes the tablet from deep sleep with steps A to D |
-| Volume keys | `mt6366keys/home`, `kp@10010000` | untested | |
+| Volume keys | `mt6366keys/home`, `kp@10010000` | works | used in the recovery |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
 | Accelerometer, Bosch, ID `0x10` | `spi2@11012000` | works | registers like the BMA422, the exact model is unknown |
 | Step counter | same | missing | Xiaomi's system counts on the SCP, its file for the sensor only detects motion. Whether the sensor can count by itself is unknown; it would need a configuration file of Bosch, and none with a license is known for this ID, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
@@ -116,7 +116,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; Android sets the country, with the limits of 232 countries and never above those of `regulatory.db` |
-| Bluetooth | `btif@1100c000` | partly | finds devices; pairing and sound not tested |
+| Bluetooth | `btif@1100c000` | partly | finds devices, a headset could be paired; sound not tested |
 | Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. With the open driver it runs beside the WiFi connection, on the same channel or, if that one needs radar detection, on another; tested beside channel 100. With MediaTek's driver the WiFi connection ends while it runs |
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
 | Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts of one test and in none of 25 later ones an answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |
