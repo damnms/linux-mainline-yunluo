@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 01:06:49 +0100
-Subject: [PATCH 016/234] media: i2c: gc08a3: Add a binned mode with the full
+Subject: [PATCH 016/237] media: i2c: gc08a3: Add a binned mode with the full
  field of view
 
 The driver has 3264x2448 and a 1920x1080 crop from the middle of the

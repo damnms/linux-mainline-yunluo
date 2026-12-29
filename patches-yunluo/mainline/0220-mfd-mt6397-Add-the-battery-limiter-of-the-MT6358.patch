@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 18:55:30 +0100
-Subject: [PATCH 220/234] mfd: mt6397: Add the battery limiter of the MT6358
+Subject: [PATCH 220/237] mfd: mt6397: Add the battery limiter of the MT6358
 
 Create the device for the limits at a weak battery, with the interrupts
 for the voltage and the current of the battery.

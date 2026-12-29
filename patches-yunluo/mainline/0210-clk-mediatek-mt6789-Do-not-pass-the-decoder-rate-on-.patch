@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 18:47:05 +0100
-Subject: [PATCH 210/234] clk: mediatek: mt6789: Do not pass the decoder rate
+Subject: [PATCH 210/237] clk: mediatek: mt6789: Do not pass the decoder rate
  on to the PLLs
 
 A rate request for vdec_sel walks up to its parents and may reprogram

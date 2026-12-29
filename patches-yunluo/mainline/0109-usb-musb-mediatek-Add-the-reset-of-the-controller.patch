@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 13:38:12 +0100
-Subject: [PATCH 109/234] usb: musb: mediatek: Add the reset of the controller
+Subject: [PATCH 109/237] usb: musb: mediatek: Add the reset of the controller
 
 The vendor driver resets the controller on every start, this driver never
 does. Add the reset for the way back from the host role, and set up the

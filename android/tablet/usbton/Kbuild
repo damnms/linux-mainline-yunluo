@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# make -C bau/out-android-alltag M=$PWD/android/tablet/usbton ARCH=arm64 LLVM=1 LOCALVERSION= modules, danach signieren
+ccflags-y += -I$(srctree)/drivers/usb/musb
+obj-m += usb_f_ton.o

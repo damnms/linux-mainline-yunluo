@@ -200,10 +200,10 @@ index 6dffb3dba..c803e070d 100644
  
  	cmd = ufshcd_get_dev_mgmt_cmd(hba);
 diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
-index 8003a4fa6..7106af994 100644
+index 2761e1484..f20dff73d 100644
 --- a/drivers/ufs/host/ufs-mediatek.c
 +++ b/drivers/ufs/host/ufs-mediatek.c
-@@ -48,6 +48,14 @@ static const struct ufs_dev_quirk ufs_mtk_dev_fixups[] = {
+@@ -49,6 +49,14 @@ static const struct ufs_dev_quirk ufs_mtk_dev_fixups[] = {
  	{}
  };
  
@@ -218,7 +218,7 @@ index 8003a4fa6..7106af994 100644
  static const struct of_device_id ufs_mtk_of_match[] = {
  	{ .compatible = "mediatek,mt8183-ufshci" },
  	{ .compatible = "mediatek,mt8195-ufshci" },
-@@ -1301,6 +1309,17 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+@@ -1317,6 +1325,17 @@ static int ufs_mtk_init(struct ufs_hba *hba)
  
  	hba->vps->wb_flush_threshold = UFS_WB_BUF_REMAIN_PERCENT(80);
  

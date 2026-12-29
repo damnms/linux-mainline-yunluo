@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 16:34:15 +0100
-Subject: [PATCH 198/234] ASoC: mediatek: mt6789-mt6366: Add a headset jack
+Subject: [PATCH 198/237] ASoC: mediatek: mt6789-mt6366: Add a headset jack
 
 Add a jack with pins for the headphones and the microphone of a headset,
 and the keys of its buttons, if the devicetree names the accessory

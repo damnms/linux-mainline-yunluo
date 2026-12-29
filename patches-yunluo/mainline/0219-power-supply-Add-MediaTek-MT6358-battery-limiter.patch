@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 18:55:29 +0100
-Subject: [PATCH 219/234] power: supply: Add MediaTek MT6358 battery limiter
+Subject: [PATCH 219/237] power: supply: Add MediaTek MT6358 battery limiter
 
 The voltage of a weak battery drops under load. Then the PMIC turns the
 device off, although the battery is not empty. Limit the rates of the

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 18:14:40 +0100
-Subject: [PATCH 040/234] backlight: ktz8866: Support brightness-levels
+Subject: [PATCH 040/237] backlight: ktz8866: Support brightness-levels
 
 The current of the LEDs grows exponentially with the value in the
 brightness registers. The driver writes the brightness as it is, so half

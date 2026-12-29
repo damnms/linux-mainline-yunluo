@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: damnms <40913090+damnms@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 18:51:22 +0100
-Subject: [PATCH 211/234] drm/mediatek: Ask for memory bandwidth
+Subject: [PATCH 211/237] drm/mediatek: Ask for memory bandwidth
 
 With a DVFSRC the memory gets slower when nobody asks for bandwidth, and
 the display runs dry. Ask for what the active layers read, if the first

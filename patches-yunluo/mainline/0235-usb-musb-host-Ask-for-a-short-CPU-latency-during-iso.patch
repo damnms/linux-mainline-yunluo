@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:31:18 +0100
+Subject: [PATCH 235/237] usb: musb: host: Ask for a short CPU latency during
+ isochronous transfers
+
+The FIFO of an endpoint holds one packet, and the interrupt handler loads
+the next one. At high speed it has 125 us for that. If the CPU is late,
+the controller sends nothing in this microframe and the packet of a USB
+sound card is missing.
+
+Tell the PM QoS about the limit while isochronous URBs come in. Take the
+request back one second after the last one, so a stream that is stopped
+and started again does not change it every time.
+
+This keeps the CPUs out of idle states that take longer to leave. Other
+drivers can look at the limit before they block a CPU.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/usb/musb/musb_core.h |  7 ++++++
+ drivers/usb/musb/musb_host.c | 46 +++++++++++++++++++++++++++++++++++-
+ 2 files changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/musb/musb_core.h b/drivers/usb/musb/musb_core.h
+index 313c70470..1366f389e 100644
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -23,6 +23,7 @@
+ #include <linux/usb/otg.h>
+ #include <linux/usb/musb.h>
+ #include <linux/phy/phy.h>
++#include <linux/pm_qos.h>
+ #include <linux/workqueue.h>
+ 
+ struct musb;
+@@ -304,6 +305,12 @@ struct musb {
+ 
+ 	unsigned long		rh_timer;
+ 
++	/* CPU latency limit during isochronous transfers of the host */
++	struct pm_qos_request	iso_qos;
++	struct delayed_work	iso_qos_work;
++	unsigned long		iso_last;	/* jiffies of the last URB */
++	bool			iso_active;
++
+ 	enum musb_h_ep0_state	ep0_stage;
+ 
+ 	/* bulk traffic normally dedicates endpoint hardware, and each
+diff --git a/drivers/usb/musb/musb_host.c b/drivers/usb/musb/musb_host.c
+index a42b38055..985628819 100644
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -2128,6 +2128,40 @@ static int musb_schedule(
+ 	return 0;
+ }
+ 
++/*
++ * The FIFO of an endpoint holds one isochronous packet. The interrupt handler
++ * has to load the next one within a microframe, or a packet is missing.
++ */
++#define MUSB_ISO_LATENCY_US	125
++
++static void musb_iso_qos_work(struct work_struct *work)
++{
++	struct musb *musb = container_of(work, struct musb, iso_qos_work.work);
++	unsigned long flags;
++
++	spin_lock_irqsave(&musb->lock, flags);
++	if (time_before(jiffies, musb->iso_last + HZ)) {
++		schedule_delayed_work(&musb->iso_qos_work, HZ);
++	} else {
++		musb->iso_active = false;
++		cpu_latency_qos_update_request(&musb->iso_qos,
++					       PM_QOS_DEFAULT_VALUE);
++	}
++	spin_unlock_irqrestore(&musb->lock, flags);
++}
++
++/* Context: controller locked, irqs blocked */
++static void musb_iso_qos_hold(struct musb *musb)
++{
++	musb->iso_last = jiffies;
++	if (musb->iso_active)
++		return;
++
++	musb->iso_active = true;
++	cpu_latency_qos_update_request(&musb->iso_qos, MUSB_ISO_LATENCY_US);
++	schedule_delayed_work(&musb->iso_qos_work, HZ);
++}
++
+ static int musb_urb_enqueue(
+ 	struct usb_hcd			*hcd,
+ 	struct urb			*urb,
+@@ -2153,6 +2187,8 @@ static int musb_urb_enqueue(
+ 	qh = ret ? NULL : hep->hcpriv;
+ 	if (qh)
+ 		urb->hcpriv = qh;
++	if (!ret && usb_endpoint_xfer_isoc(epd))
++		musb_iso_qos_hold(musb);
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+ 	/* DMA mapping was already done, if needed, and this urb is on
+@@ -2731,6 +2767,8 @@ void musb_host_cleanup(struct musb *musb)
+ 	if (musb->port_mode == MUSB_PERIPHERAL)
+ 		return;
+ 	usb_remove_hcd(musb->hcd);
++	cancel_delayed_work_sync(&musb->iso_qos_work);
++	cpu_latency_qos_remove_request(&musb->iso_qos);
+ }
+ 
+ void musb_host_free(struct musb *musb)
+@@ -2760,9 +2798,15 @@ int musb_host_setup(struct musb *musb, int power_budget)
+ 	hcd->power_budget = 2 * (power_budget ? : 250);
+ 	hcd->skip_phy_initialization = 1;
+ 
++	musb->iso_active = false;
++	INIT_DELAYED_WORK(&musb->iso_qos_work, musb_iso_qos_work);
++	cpu_latency_qos_add_request(&musb->iso_qos, PM_QOS_DEFAULT_VALUE);
++
+ 	ret = usb_add_hcd(hcd, 0, 0);
+-	if (ret < 0)
++	if (ret < 0) {
++		cpu_latency_qos_remove_request(&musb->iso_qos);
+ 		return ret;
++	}
+ 
+ 	device_wakeup_enable(hcd->self.controller);
+ 	return 0;

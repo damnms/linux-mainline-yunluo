@@ -1,10 +1,10 @@
 # Kernel patches for the Xiaomi Redmi Pad (yunluo)
 
-264 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
+268 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
 
 | Series | Patches | Content |
 |---|---|---|
-| `mainline/` | 234 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
+| `mainline/` | 237 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
 | `local/` | 24 | workarounds and test aids that make sense only here |
 | `android/` | 7 | five patches of the Android common kernel and two of our own for Android |
 
@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v37-mainline`, `yunluo-7.4-v37-local` and `yunluo-7.4-v37` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v38-mainline`, `yunluo-7.4-v38-local` and `yunluo-7.4-v38` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -30,14 +30,14 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
   git am 0031-* 0033-* 0034-* 0035-* 0125-* 0126-* 0127-* 0129-* 0130-*
   ```
 
-- 0001–0051, 0202–0203 and 0228 do not need the MT6789. Each of these groups applies to v7.4 alone.
+- 0001–0051, 0202–0203, 0228 and 0235–0237 do not need the MT6789. Each of these groups applies to v7.4 alone.
 - Inside a group keep the order. Bindings come before the driver that uses them.
 - `Works only with` names patches which the group does not need to build, but to do something useful on this tablet.
 - A corrected fault is corrected in the patch that brought it in. No patch of `mainline/` repairs an earlier one.
 
 ## Checks
 
-- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0101` to `0110` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
+- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0101` to `0110`, `0235` to `0237` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
 - Every group of `mainline/` was applied to v7.4 with nothing but the patches under `Apply first`; an earlier state of the series was also built that way, for the devicetree with the `dtb`.
 - In `qemu/` the driver tests passed with this series, except `hotspot-test.py`, which passed with an earlier state. The tests cover drivers with modelled hardware, not the tablet itself. No test there covers the video decoder. The open WiFi driver is covered by `hotspot-test.py` only, and the source of its simulated radio, `funk-emu`, is not in this repository.
 - On the tablet this series ran start, sleep, charging at a computer, WiFi scan, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9. Hotspot and Bluetooth ran, too. After the start the USB PHY holds the values of 0102 and the fuse value of the MT6789 devicetree.
@@ -1097,6 +1097,18 @@ Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 | 0232 | media: mt6789-camif: Add the scaler of the image signal processor | damnms |
 | 0233 | arm64: dts: mediatek: mt6789: Add image signal processor | damnms |
 | 0234 | arm64: dts: mediatek: yunluo: Enable image signal processor | damnms |
+
+### 0235–0237 missing packets of USB sound cards
+
+Status: **ready for a human review**. The FIFO of the USB controller holds one packet. If the CPU of its interrupt is blocked for longer than 125 us, packets are missing and the sound crackles. The calls of the UFS driver into the firmware block it for about 450 us. Measured on the tablet as a USB gadget with `android/tablet/usbton/`: with all work of the kernel on that CPU, 360 to 1370 of 47360 packets are missing without the limit and 0 to 3 with it. In normal use 1 of 143360 was missing. In host mode only the request itself was checked, without a sound card. The queue of the controller would solve it for good, no driver in mainline uses it.
+
+Lists: `linux-pm@vger.kernel.org`, `linux-scsi@vger.kernel.org`, `linux-usb@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0235 | usb: musb: host: Ask for a short CPU latency during isochronous transfers | damnms |
+| 0236 | PM: QoS: Export cpu_latency_qos_limit() | damnms |
+| 0237 | scsi: ufs: mediatek: Keep the reference clock for short CPU latencies | damnms |
 
 ## Series local
 
