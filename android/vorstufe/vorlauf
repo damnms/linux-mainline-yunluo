@@ -24,7 +24,7 @@ zaehle() {
 }
 # Vom internen Speicher: Zaehler in misc bei 1 MiB. Android und Bootloader benutzen nur die ersten 64 KiB.
 # Steht dort etwas Fremdes, bleibt misc unberuehrt
-NEU=; slot=; m=$(grep -lx PARTNAME=misc /sys/block/sd*/sd*/uevent 2>/dev/null | head -n1)
+NEU=; slot=; z=; m=$(grep -lx PARTNAME=misc /sys/block/sd*/sd*/uevent 2>/dev/null | head -n1)
 if [ -n "$m" ]; then
 	knoten b misc ${m%/uevent}
 	# Diesen Slot hat der Bootloader gestartet. NEU: Er ist nach einem Update noch nie fertig gestartet, der andere schon. Gilt auch in "rettung"
@@ -40,6 +40,11 @@ if [ -n "$m" ]; then
 	esac
 	sh /bin/werksreset ${m%/uevent}
 	rm /dev/misc
+	# Fuer das Recovery laedt der Bootloader keine Firmware des Schlafprozessors (SPM): Android fiele bis zum naechsten Start nie in den
+	# tiefen Schlaf. Deshalb einmal neu starten, die Nachricht in misc ist schon weg. Beim zweiten Mal startet Android in jedem Fall
+	if [ "$(tr -d '\0' </proc/device-tree/firmware/android/recovery 2>/dev/null)" = 1 ] && [ "$z" = 1 ]; then
+		sag "Start fuer das Recovery, fuer Android einmal neu"; sleep 1; neustart; sleep 60
+	fi
 fi
 
 echo bereit >&3; exec 3>&- 4>&-
