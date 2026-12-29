@@ -47,6 +47,16 @@ if [ -n "$m" ]; then
 	fi
 fi
 
-echo bereit >&3; exec 3>&- 4>&-
+# Hat Magisk das Startbild geaendert, startet dessen init vor dem von Android. Nach zwei Fehlstarts einmal ohne, dann laesst es sich entfernen
+da=bereit
+if m=$(grep -lx "PARTNAME=boot$slot" /sys/block/sd*/sd*/uevent 2>/dev/null) && [ -n "$slot" ]; then
+	knoten b start ${m%/uevent}
+	if ! startbild magisk /dev/start; then :
+	elif [ "${z:-0}" -ge 3 ]; then sag "Magisk: zweimal nicht fertig gestartet, jetzt ohne"
+	else da="magisk $(cat ${m%/uevent}/dev)"; fi
+	rm -f /dev/start
+fi
+
+echo $da >&3; exec 3>&- 4>&-
 # Mit den Regeln darf kernel nichts mehr starten ausser dem Wechsel der Domaene
 exec wechsel

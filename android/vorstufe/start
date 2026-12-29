@@ -5,7 +5,7 @@ B=/rettung/busybox; R=/rettung/r
 exec 3<>/rettung/bereit 4<>/rettung/los
 $B mkdir -p $R; $B mount -t tmpfs tmpfs $R
 $B mkdir -p $R/bin $R/dev $R/proc $R/sys
-$B cp $B /rettung/neustart /rettung/wechsel /rettung/rueckfall /rettung/vorlauf /rettung/werksreset /rettung/nachricht /rettung/recovery /rettung/rettung $R/bin/
+$B cp $B /rettung/neustart /rettung/wechsel /rettung/rueckfall /rettung/startbild /rettung/vorlauf /rettung/werksreset /rettung/nachricht /rettung/recovery /rettung/rettung $R/bin/
 $B mknod -m 600 $R/dev/null c 1 3; $B mknod -m 600 $R/dev/kmsg c 1 11
 exec <$R/dev/null >$R/dev/kmsg 2>&1; $B mount -t proc proc $R/proc; $B mount -t sysfs sysfs $R/sys
 # Interner Speicher: Androids erste Stufe braucht super sofort, deshalb hier einbinden, bevor init laeuft

@@ -42,7 +42,7 @@ nod /dev/kmsg 0600 0 0 c 1 11
 K
 cp "$wurzel/android/vorstufe/init" "$r/init"; chmod 755 "$r/init"
 cp "$wurzel/android/vorstufe/start" "$wurzel/android/vorstufe/vorlauf" "$wurzel/android/vorstufe/rettung" "$wurzel/android/vorstufe/intern" "$wurzel/android/vorstufe/werksreset" "$wurzel/android/vorstufe/nachricht" "$wurzel/android/vorstufe/recovery" "$wurzel/android/recovery/umstieg" "$wurzel/mini-linux/busybox" "$wurzel/mini-linux/neustart" "$r/rettung/"
-for p in wechsel rueckfall; do aarch64-linux-gnu-gcc -O2 -static -s -Wall -Wextra -o "$r/rettung/$p" "$wurzel/android/vorstufe/$p.c"; done
+for p in wechsel rueckfall startbild; do aarch64-linux-gnu-gcc -O2 -static -s -Wall -Wextra -o "$r/rettung/$p" "$wurzel/android/vorstufe/$p.c"; done
 chmod 755 "$r"/rettung/*
 bc=$hier/bootconfig-schalter
 # Die Seriennummer kommt vom Bootloader. Programme duerfen das Kernel-Log nicht fluten. Kein blinkender Strich auf dem leeren Bildschirm

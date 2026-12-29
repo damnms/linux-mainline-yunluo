@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# recovery MISC: Soll statt Android das Recovery starten? Endet mit 0 und nennt "GERAET GROESSE" des Archivs, sonst startet Android.
+# recovery MISC: Soll statt Android das Recovery starten? Endet mit 0 und nennt "GERAET BLOCK GROESSE" des Archivs, sonst startet Android.
 # Laeuft in vorlauf vor dem Zaehler der Fehlstarts. MISC ist der Ordner der Partition in sysfs, slot und NEU kommen von dort.
 # Verlangt wird es vom Bootloader (Taste Lauter; der Kernel reicht es im Geraetebaum weiter) oder von Android mit einer Nachricht in misc.
 # Hier wird nie etwas geloescht: --wipe_data macht danach "werksreset", und das Recovery bekommt nur Auftraege, die nichts loeschen.
 # Ein Fehlversuch zaehlt: Vor dem Start steht "recovery 1" in misc, das Recovery nimmt es beim Beenden zurueck. Steht es beim naechsten
 # Start noch da, startet Android, auch wenn Taste oder Nachricht es anders wollen.
-# Das Archiv steht in der Partition boot hinter dem Startbild, ab 32 MiB: 4096 Bytes Kopf "yunluo-recovery 1 GROESSE SHA256", dann xz.
-# Der Bootloader laedt nur, was der Kopf des Startbilds nennt, und sieht es nicht. Gebaut wird es von android/recovery/bauen.sh.
+# Das Archiv steht im Startbild an der Stelle der Signatur (startbild.c): 4096 Bytes Kopf "yunluo-recovery 1 GROESSE SHA256", dann xz.
+# Der Bootloader wertet die Signatur nicht aus. Gebaut wird es von android/recovery/bauen.sh.
 sag() { echo "<6>rettung: Recovery: $*" >/dev/kmsg; }
 nein() { rm -f /dev/zero /dev/start; exit 1; }
 marke() { dd if=/dev/misc bs=512 skip=2049 count=1 2>/dev/null | tr -d '\0' | head -n1; }
@@ -28,12 +28,13 @@ esac
 case $NEU$auftrag in 1*--prompt_and_wipe_data*) nein ;; esac
 
 p=$(grep -lx "PARTNAME=boot$slot" ${1%/*}/*/uevent) && [ -n "$slot" ] && mknod -m 600 /dev/start b $(tr : ' ' <${p%/uevent}/dev) || { sag "Startbild nicht gefunden"; nein; }
+ort=$(startbild recovery /dev/start) || nein
 read -r a b gross summe x <<-A
-	$(dd if=/dev/start bs=4096 skip=8192 count=1 2>/dev/null | tr -d '\0' | head -n1)
+	$(dd if=/dev/start bs=4096 skip=$ort count=1 2>/dev/null | tr -d '\0' | head -n1)
 A
 [ "$a $b" = "yunluo-recovery 1" ] || nein
 case $gross in '' | *[!0-9]* | ?????????*) gross=0 ;; esac
-[ $gross -gt 0 ] && [ $gross -le 32440320 ] && [ "$(dd if=/dev/start bs=4096 skip=8193 count=$(((gross + 4095) / 4096)) 2>/dev/null | head -c $gross | sha256sum)" = "$summe  -" ] ||
+[ $gross -gt 0 ] && [ $gross -le 32440320 ] && [ "$(dd if=/dev/start bs=4096 skip=$((ort + 1)) count=$(((gross + 4095) / 4096)) 2>/dev/null | head -c $gross | sha256sum)" = "$summe  -" ] ||
 	{ sag "Archiv beschaedigt"; nein; }
 
 # init wartet sonst hoechstens 30 s. Ohne Antwort laeuft Android schon an
@@ -58,4 +59,4 @@ boot-recovery | boot-fastboot)
 *) [ -n "$leer" ] || leere || { sag "Nachricht in misc nicht entfernt"; nein; } ;;
 esac
 merke 'recovery 1' || { sag "Merker in misc nicht geschrieben"; nein; }
-echo "$(cat ${p%/uevent}/dev) $gross"
+echo "$(cat ${p%/uevent}/dev) $((ort + 1)) $gross"

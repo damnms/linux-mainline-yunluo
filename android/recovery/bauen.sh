@@ -5,7 +5,7 @@
 # VENDOR: vendor.img aus demselben Bau wie das Startbild. Daraus kommen die Treiber, sie passen nur zu diesem Kernel, und die Firmware des Touch.
 # STARTBILD: boot_b*.img aus bau/android-start.sh, es wird geaendert. Ein altes Recovery darin wird ersetzt.
 # LINEAGE=ORDNER: LineageOS-Baum, Vorgabe lineage neben dem Projektordner. ARCHIV=DATEI: das Archiv dort auch ablegen. OHNE_TREIBER=ja: fuer den Test in QEMU.
-# Das Startbild belegt hoechstens die ersten 32 MiB der Partition, dahinter steht das Recovery (Kopf: android/vorstufe/recovery).
+# Das Recovery steht hinter der Ramdisk an der Stelle der Signatur, und der Kopf des Startbilds nennt es so: Magisk kopiert sie beim Umbau mit.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n 3,9p "$0"; exit 1; }
 hier=$(cd "$(dirname "$0")" && pwd); W=$(cd "$hier/../.." && pwd); L=${LINEAGE:-$(cd "$W/.." && pwd)/lineage}; vb=$(realpath "$1"); v=$(realpath "$2"); shift 2
@@ -49,8 +49,12 @@ for b; do
 	# Laenge, die der Kopf des Startbilds nennt: Kernel und Ramdisk, je auf 4096 Bytes aufgerundet
 	n=$(python3 -I -c 'import struct,sys
 b=open(sys.argv[1],"rb").read(48); assert b[:8]==b"ANDROID!" and b[40:44]==b"\4\0\0\0"; k,r=struct.unpack("<II",b[8:16]); print(4096+sum(-(-x//4096)*4096 for x in (k,r)))' "$t/b")
-	[ $n -le 33554432 ] || { echo "Startbild zu gross: $n"; exit 1; }
-	truncate -s $n "$t/b"; truncate -s 33554432 "$t/b"; cat "$t/teil" >>"$t/b"
+	l=$(stat -c %s "$t/teil"); l=$(((l + 4095) / 4096 * 4096))
+	# Platz fuer die groessere Ramdisk von Magisk, das Ende gehoert avbtool
+	[ $((n + l)) -le $((62 << 20)) ] || { echo "Startbild mit Recovery zu gross: $((n + l))"; exit 1; }
+	truncate -s $n "$t/b"; cat "$t/teil" >>"$t/b"; truncate -s $((n + l)) "$t/b"
+	python3 -I -c 'import struct,sys
+with open(sys.argv[1],"r+b") as f: f.seek(1580); f.write(struct.pack("<I",int(sys.argv[2])))' "$t/b" $l
 	avb add_hash_footer --image "$t/b" --partition_name boot --partition_size 67108864 --algorithm NONE --salt 00
 	cp "$t/b" "$b"; echo "$b: Startbild $n, Recovery $g Bytes"
 done
