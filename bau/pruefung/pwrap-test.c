@@ -166,12 +166,12 @@ static int start(struct platform_device *p)
 	struct regmap *m;
 	int i, ret;
 
-	/* Ausgangslage wie unter Android: GPU-Regler aus, 762500 uV eingestellt */
+	/* GPU-Regler aus und auf 750 mV: vsram_gpu bliebe sonst ohne den Koppler, der hier fehlt, auf den 762,5 mV des Bootloaders */
 	reg[MT6358_SWCID / 2] = 0x6610;
 	reg[MT6358_TOP_RST_MISC / 2] = 0x1225;	/* wie vom Bootloader am Tablet */
-	reg[MT6358_BUCK_VGPU_ELR0 / 2] = 42;
-	reg[MT6358_LDO_VSRAM_CON3 / 2] = 42;
-	reg[MT6358_LDO_VSRAM_GPU_DBG0 / 2] = 42 << 8;
+	reg[MT6358_BUCK_VGPU_ELR0 / 2] = 40;
+	reg[MT6358_LDO_VSRAM_CON3 / 2] = 40;
+	reg[MT6358_LDO_VSRAM_GPU_DBG0 / 2] = 40 << 8;
 	/* UFS-Versorgung vemc wie vom Bootloader: an, 3,0 V (Selektor 3) */
 	reg[MT6358_LDO_VEMC_CON0 / 2] = 1;
 	reg[MT6358_LDO_VEMC_CON1 / 2] = 0x8000;

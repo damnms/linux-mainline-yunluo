@@ -50,6 +50,7 @@ zone = block(yun, 'battery-thermal {')
 zone = re.sub(r'cooling-device = <[^>]*?(0x\w+ 0x\w+)>', r'cooling-device = <0x7ffffff5 \1>', zone)
 festregler = block(yun, 'regulator-lcd-vpos {') + '\n\t' + block(yun, 'regulator-lcd-vneg {')
 # GPU-Stufen: echte Takttreiber mit Registern im RAM (Lage: STUFEN), OPP-Tabelle und Takte wie in der echten DTB
+# Ohne die Bandbreiten der Stufen: den Speicher-Controller, der sie einstellt, gibt es in QEMU nicht
 STUFEN = 0x90000000
 def lage(t, n): return re.sub(r'reg = <[^>]*>', f'reg = <0x00 {STUFEN + n:#x} 0x00 0x1000>', t, count=1)
 gpu = block(yun, 'gpu@13000000 {')
@@ -60,7 +61,7 @@ usb = re.sub(r'interrupts = <[^>]*>', 'interrupts = <0x00 127 0x04>', usb, count
 tphy = re.sub(r'ranges = <[^>]*>', f'ranges = <0x00 0x00 {STUFEN + 0x6000:#x} 0x1000>', block(yun, 't-phy@11f40000 {'), count=1)
 def zeile(p): return re.search(r'\n\s*' + p + r' = <[^;]*;', gpu).group()
 def phandle(k): return re.findall(r'phandle = <([^>]*)>', block(yun, k))[-1]
-stufen = '\n\t'.join([block(yun, 'oscillator-26m {'), block(yun, 'oscillator-32k {'), block(yun, 'oscillator-ulposc {'), block(yun, 'opp-table-gpu {'),
+stufen = '\n\t'.join([block(yun, 'oscillator-26m {'), block(yun, 'oscillator-32k {'), block(yun, 'oscillator-ulposc {'), re.sub(r'\n\s*opp-peak-kBps = [^;]*;', '', block(yun, 'opp-table-gpu {')),
     lage(block(yun, 'clock-controller@10000000 {'), 0), lage(block(yun, 'clock-controller@1000c000 {'), 0x1000),
     lage(block(yun, 'clock-controller@13fbf000 {'), 0x2000), lage(block(yun, 'efuse@11c10000 {'), 0x7000)]) + """
 	gpu-test {

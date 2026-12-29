@@ -51,7 +51,7 @@ finally:
 open(sys.argv[1] if len(sys.argv) > 1 else '../logs/qemu-stufen.log', 'w').write(log)
 
 # Nachrechnen
-fehler = []; marke = 'vor'; reg = dict(START); vgpu = 42 * 6250 + 500000; vsram = vgpu; an = None
+fehler = []; marke = 'vor'; reg = dict(START); vgpu = 40 * 6250 + 500000; vsram = vgpu; an = None
 stufen = {}; pmic = {}; mainpll = 0; wechsel = 0; hoechste = 0
 def pll(): return (reg[0x126c] & 0x3fffff) * 26 / 16384 / (1 << (reg[0x126c] >> 24 & 7))
 def gpu(): return pll() if reg[0x50] >> 18 & 1 else (26 if not reg[0x50] >> 16 & 3 else 364)

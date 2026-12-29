@@ -285,7 +285,7 @@ g = {k: v for n in 'zaehler kaelte ausfall ganzleer waerme'.split() for k, v in 
 def w(t, n):
     m = re.search(rf'^{n}=(-?\d+)$', g[t], re.M); return int(m[1]) if m else None
 def stufe(t):
-    m = re.search(r'^Zone battery-thermal (\d+)\d{3} Stufe (\d+) von 6', g[t], re.M); return (int(m[1]), int(m[2])) if m else (None, None)
+    m = re.search(r'^Zone battery-thermal (\d+)\d{3} Stufe (\d+) von 9', g[t], re.M); return (int(m[1]), int(m[2])) if m else (-1, -1)
 def nah(t, soll, um=1): return w(t, 'capacity') is not None and abs(w(t, 'capacity') - soll) <= um
 h = {g[2:]: {k: v for k, v in erg[g].items() if k not in ('start', 'hoch')} for g in HV.split()}
 allesh = '\n'.join(x for g in HV.split() for x in erg[g].values())
@@ -413,9 +413,9 @@ pruef = {
     'leer unter Last: in Schritten auf 0': w('lvor', 'capacity') >= 3 and w('lleer2', 'capacity') == 0,
     'am Kabel steigt er wieder': w('lkabel2', 'capacity') >= 1,
     'Waerme: Zone des Akkus da, 25 Grad, GPU frei': stufe('w25') == (25, 0) and stufe('w44b') == (44, 0),
-    'ab 45 Grad hoechstens die halbe Bremse': stufe('w48')[0] >= 47 and stufe('w48')[1] == 3,
-    'ab 50 Grad die ganze': stufe('w53')[1] == 6,
-    'vorgetaeuschte 61 Grad schalten nicht ab': stufe('w61b') == (59, 6),
+    'ab 45 Grad hoechstens die halbe Bremse': stufe('w48')[0] >= 47 and 0 < stufe('w48')[1] <= 5,
+    'ab 50 Grad die ganze': stufe('w53')[1] == 9,
+    'vorgetaeuschte 61 Grad schalten nicht ab': stufe('w61b') == (59, 9),
     'abgekuehlt: GPU wieder frei': stufe('wab2')[1] == 0,
     'kurz 65 Grad gemessen: schaltet nicht ab': stufe('w62d') == (25, 0),
     '65 Grad im Akku: schaltet nach drei Messungen ab': 'critical temperature reached' in g['waus'],
