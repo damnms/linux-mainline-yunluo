@@ -13,15 +13,19 @@ USB stick that is plugged in during the sleep does not work.
 Only note the change until all devices are awake, and abort a suspend that
 is still going on.
 
+Then stay awake for five seconds. A charger can need seconds to find out
+what was plugged in, and its interrupt may not wake the system. The Redmi
+Pad fell asleep again before that and did not charge until the next wakeup.
+
 Claude Code (Anthropic) wrote the code and this text. Suspend and resume
-work with it on the Xiaomi Redmi Pad (MT8781). A cable that comes or
-goes during the sleep was not tested.
+work with it on the Xiaomi Redmi Pad (MT8781). A cable that comes
+during the sleep wakes it up, and the tablet charges.
 ---
- drivers/usb/typec/wusb3801.c | 50 ++++++++++++++++++++++++++++++++++++
- 1 file changed, 50 insertions(+)
+ drivers/usb/typec/wusb3801.c | 59 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
 
 diff --git a/drivers/usb/typec/wusb3801.c b/drivers/usb/typec/wusb3801.c
-index 4986b6866..4e1ec0613 100644
+index 4986b6866..678927f81 100644
 --- a/drivers/usb/typec/wusb3801.c
 +++ b/drivers/usb/typec/wusb3801.c
 @@ -7,7 +7,10 @@
@@ -35,7 +39,17 @@ index 4986b6866..4e1ec0613 100644
  #include <linux/regmap.h>
  #include <linux/regulator/consumer.h>
  #include <linux/usb/role.h>
-@@ -97,6 +100,9 @@ struct wusb3801 {
+@@ -85,6 +88,9 @@
+ 
+ #define WUSB3801_TEST0A_WAIT_VBUS	BIT(5)
+ 
++/* How long a change of the port keeps the system awake */
++#define WUSB3801_WAKEUP_MS	5000
++
+ struct wusb3801 {
+ 	struct typec_capability	cap;
+ 	struct device		*dev;
+@@ -97,6 +103,9 @@ struct wusb3801 {
  	enum typec_port_type	port_type;
  	enum typec_pwr_opmode	pwr_opmode;
  	bool			vbus_on;
@@ -45,15 +59,21 @@ index 4986b6866..4e1ec0613 100644
  };
  
  static enum typec_role wusb3801_get_default_role(struct wusb3801 *wusb3801)
-@@ -347,11 +353,50 @@ static irqreturn_t wusb3801_irq(int irq, void *data)
+@@ -347,11 +356,56 @@ static irqreturn_t wusb3801_irq(int irq, void *data)
  	 */
  	regmap_read(wusb3801->regmap, WUSB3801_REG_INT, &dummy);
  
 +	guard(mutex)(&wusb3801->lock);
 +
++	/*
++	 * A charger needs time to find out what was plugged in, and its own
++	 * interrupt may not wake the system. Wait for it, or the system falls
++	 * asleep again without charging.
++	 */
++	pm_wakeup_dev_event(wusb3801->dev, WUSB3801_WAKEUP_MS, true);
++
 +	if (wusb3801->suspended) {
 +		wusb3801->changed = true;
-+		pm_wakeup_hard_event(wusb3801->dev);
 +		return IRQ_HANDLED;
 +	}
 +
@@ -96,7 +116,7 @@ index 4986b6866..4e1ec0613 100644
  static const struct regmap_config config = {
  	.reg_bits	= 8,
  	.val_bits	= 8,
-@@ -374,6 +419,10 @@ static int wusb3801_probe(struct i2c_client *client)
+@@ -374,6 +428,10 @@ static int wusb3801_probe(struct i2c_client *client)
  
  	wusb3801->dev = dev;
  
@@ -107,7 +127,7 @@ index 4986b6866..4e1ec0613 100644
  	wusb3801->regmap = devm_regmap_init_i2c(client, &config);
  	if (IS_ERR(wusb3801->regmap))
  		return PTR_ERR(wusb3801->regmap);
-@@ -478,6 +527,7 @@ static struct i2c_driver wusb3801_driver = {
+@@ -478,6 +536,7 @@ static struct i2c_driver wusb3801_driver = {
  	.driver		= {
  		.name		= "wusb3801",
  		.of_match_table	= wusb3801_of_match,

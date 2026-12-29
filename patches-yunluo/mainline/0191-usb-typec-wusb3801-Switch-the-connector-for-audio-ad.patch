@@ -22,7 +22,7 @@ audio adapter.
  1 file changed, 35 insertions(+)
 
 diff --git a/drivers/usb/typec/wusb3801.c b/drivers/usb/typec/wusb3801.c
-index 4e1ec0613..a4f5abc22 100644
+index 678927f81..fe54789af 100644
 --- a/drivers/usb/typec/wusb3801.c
 +++ b/drivers/usb/typec/wusb3801.c
 @@ -15,6 +15,7 @@
@@ -33,7 +33,7 @@ index 4e1ec0613..a4f5abc22 100644
  
  #define WUSB3801_REG_DEVICE_ID		0x01
  #define WUSB3801_REG_CTRL0		0x02
-@@ -271,6 +272,28 @@ static void wusb3801_set_host(struct wusb3801 *wusb3801, bool host)
+@@ -274,6 +275,28 @@ static void wusb3801_set_host(struct wusb3801 *wusb3801, bool host)
  		usb_role_switch_set_role(wusb3801->role_sw, USB_ROLE_DEVICE);
  }
  
@@ -62,7 +62,7 @@ index 4e1ec0613..a4f5abc22 100644
  static void wusb3801_hw_update(struct wusb3801 *wusb3801)
  {
  	struct typec_port *port = wusb3801->port;
-@@ -339,6 +362,10 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
+@@ -342,6 +365,10 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
  	typec_set_orientation(wusb3801->port,
  			      wusb3801_unmap_orientation(status));
  
@@ -73,7 +73,7 @@ index 4e1ec0613..a4f5abc22 100644
  	wusb3801->partner_type = partner_type;
  }
  
-@@ -473,6 +500,13 @@ static int wusb3801_probe(struct i2c_client *client)
+@@ -482,6 +509,13 @@ static int wusb3801_probe(struct i2c_client *client)
  	wusb3801->cap.ops		= &wusb3801_typec_ops;
  
  	wusb3801->port = typec_register_port(dev, &wusb3801->cap);
@@ -87,7 +87,7 @@ index 4e1ec0613..a4f5abc22 100644
  	if (IS_ERR(wusb3801->port)) {
  		ret = PTR_ERR(wusb3801->port);
  		goto err_put_role;
-@@ -509,6 +543,7 @@ static void wusb3801_remove(struct i2c_client *client)
+@@ -518,6 +552,7 @@ static void wusb3801_remove(struct i2c_client *client)
  
  	if (wusb3801->partner)
  		typec_unregister_partner(wusb3801->partner);
