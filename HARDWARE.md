@@ -105,7 +105,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | 4 amplifiers SIA8159 | `i2c@11015000/sipa_i2c@28` … | works | |
 | 2 microphones | `sound` | works | |
 | Analog headphones at USB-C | `i2c@1101a000/et7480@42`, `accdet` | untested | sound, microphone and three buttons are built in. On the tablet the switch goes to audio and back, and Android changes the output. No adapter was here, see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
-| Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | |
+| Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | calls use the speaker and the microphone of the tablet |
 
 ## Radio
 
@@ -116,7 +116,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; Android sets the country, with the limits of 232 countries and never above those of `regulatory.db` |
-| Bluetooth | `btif@1100c000` | partly | finds devices, a headset could be paired; sound not tested |
+| Bluetooth | `btif@1100c000` | works | a headset connects and gets music with LDAC at 990 kbit/s, no packet lost. Voice is a block of its own, see "Voice over Bluetooth" |
 | Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. With the open driver it runs beside the WiFi connection, on the same channel or, if that one needs radar detection, on another; tested beside channel 100. With MediaTek's driver the WiFi connection ends while it runs |
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
 | Sleep of the radio | – | works | open driver: the radio's processor sleeps, the 26 MHz oscillator is off 91 % of the time with both radios on. In 4 of 10 starts of one test and in none of 25 later ones an answer to the sleep command arrived cut off; the driver catches that, see [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) |

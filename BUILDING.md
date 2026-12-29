@@ -215,7 +215,7 @@ The system contains the open drivers and MediaTek's. The devicetree in the boot 
 - **Hotspot:** with the open drivers it runs on `wlan1` beside the WiFi connection and takes its channel. If that channel needs radar detection (52 to 144), the hotspot uses another one of the chosen band and the radio shares its time between both. Wi-Fi Direct is off meanwhile. With MediaTek's drivers the WiFi connection ends while the hotspot runs, and there is no 5 GHz.
 - **Wi-Fi Direct:** works only with the open drivers.
 - **Sleep:** the radio's processor sleeps, so that the 26 MHz oscillator can go off in standby. That needs boot image and `vendor` from the same build: new modules with an older boot image do not start the radio.
-- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, sound with Bluetooth.
+- **Not tested:** a second device at the hotspot or in a Wi-Fi Direct group, a mouse or a keyboard with Bluetooth.
 
 ### Key store in the TEE
 
@@ -279,7 +279,7 @@ LINEAGE=SOURCE_TREE SCHLUESSEL=KEY STAND="my build" \
 
 `PACKAGE` holds `system.img`, `system_ext.img`, `product.img` and `vendor.img`. `RELEASE` holds the unpacked images of the normal LineageOS 24 (`ota_extractor`): the bootloader, the firmware, `dtbo`, `logo`, `vendor_boot` and `vbmeta*` of the ZIP come from there. `KEY` is the path of the signing key without `.pk8` and `.x509.pem`. It has to be the key of the recovery, and the data of an older build need the same one.
 
-Without a recovery of LineageOS 24, flash `boot` and `vendor_boot` of the normal build with fastboot and start with volume up held. Then:
+Without a recovery of LineageOS 24, flash `boot` and `vendor_boot` of the normal build with fastboot, in the release they are `recovery-boot.img` and `recovery-vendor_boot.img`, and start with volume up held. Then:
 
 ```
 adb reboot sideload
@@ -328,13 +328,13 @@ microG needs no package for the recovery. Install its two files, microG Services
 
 Tested with Magisk 31.1:
 
-1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it. For TEST8 it is `boot-lineage-24.0-20261229-MAINLINE-TEST8-yunluo.img`, not the `boot` image of the normal build, that one belongs to another kernel
+1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST9 it is `magisk-boot-TEST9.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
 2. In the bootloader: `fastboot flash boot PATCHED_IMAGE`, it goes to the running slot
 3. Start, open the app and let it finish its setup. Apps get root in the tab "Superuser", since version 31 there is no question on the screen
 
 - **It does not start any more, for example after a bad module?** After two starts in a row that did not finish, the third one leaves Magisk out by itself. Then remove the module or Magisk in its app.
 - **Updates** bring a boot image without Magisk. Install it again afterwards, or before the restart with "Install to inactive slot" in the app; the second way was not tried.
-- Before TEST8 Magisk had no effect: it changes the ramdisk of the boot image, and the kernel here brings its own. Now the first stage looks for Magisk there and starts it.
+- Before TEST8 Magisk had no effect, and patching TEST7 removed the recovery: it changes the ramdisk of the boot image, and the kernel here brings its own. Now the first stage looks for Magisk there and starts it.
 - The recovery stays in the patched image and starts without Magisk.
 
 ### Scripts

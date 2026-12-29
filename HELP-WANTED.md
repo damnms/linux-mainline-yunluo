@@ -20,7 +20,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Part | Today | Way into Linux | Effort | What it would bring |
 |---|---|---|---|---|
 | WiFi | `mt76/mt7615` works and is the default, `mainline/0176` to `0184` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
-| Bluetooth | `btmtkuart` finds devices, a headset could be paired, `mainline/0174` and `0175` | test sound, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
+| Bluetooth | `btmtkuart` works with a headset, `mainline/0174` and `0175` | test mouse and keyboard, voice for calls, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
 | Power and start of the radio | `mtk-connsys`, `mainline/0168` to `0173` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
 | Drivers and MT6789 support in `patches-yunluo/mainline` | 232 patches, nothing sent | review, own `Signed-off-by`, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | one kernel image for several devices instead of one for this tablet only |
@@ -52,14 +52,14 @@ Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the fir
 | WiFi | a variant of `mt7615`, a relative of the MT7663 with one stream. The CPU copies two regions of the firmware to memory, there is no ROM patch, data goes through ring 0 and commands through ring 15. The firmware owns the registers of MAC and PHY |
 | Bluetooth | `btmtkuart` over the BTIF, a serial port with extra registers |
 | Sleep | the radio's processor sleeps only after a WMT command from Linux, else it keeps the 26 MHz oscillator running, even with both radios off. The driver sends it after 100 ms without traffic and before suspend, and wakes the processor with a line of the BTIF |
-| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices |
+| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices, music to a Bluetooth headset |
 | Transmit power | the driver sends the tables and commands of the vendor driver. For Switzerland they were compared in QEMU and are identical. The channels and limits of all 232 countries were compared with the tables of the vendor driver |
 
 What is missing:
 
 | Gap | Kind of work |
 |---|---|
-| A second device: a client at the hotspot, a peer with Wi-Fi Direct, Bluetooth headphones | test on the tablet |
+| A second device: a client at the hotspot, a peer with Wi-Fi Direct, a Bluetooth mouse or keyboard | test on the tablet |
 | [The cut off answer](#the-cut-off-answer-of-the-radios-processor) to the sleep command | find the cause |
 | Power limits | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
@@ -408,7 +408,7 @@ A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in 
 | Linux drivers | `mtk-connsys` and its interface to `btmtkuart` |
 | WiFi drivers | review of the MT6789 variant of `mt7615`, removal after a long sleep |
 | Serial ports or MediaTek's WMT | [the cut off answer](#the-cut-off-answer-of-the-radios-processor) |
-| The same tablet | hotspot, Wi-Fi Direct and Bluetooth headphones; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
+| The same tablet | hotspot, Wi-Fi Direct, Bluetooth mouse and keyboard; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
 | Bosch sensors | [the model and its configuration file](#step-counter) |
 | Kernel process | one of the series marked "ready for a human review" in the [patch list](patches-yunluo/README.md) |
 | Bootloaders | U-Boot as a second stage |

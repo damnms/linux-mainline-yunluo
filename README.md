@@ -63,7 +63,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 | What | What is known |
 |---|---|
-| Bluetooth: sound | finds devices with both drivers, a headset could be paired |
+| Bluetooth mouse and keyboard | switched on since TEST9; a simulated mouse works |
 | WiFi connection with a random address | each network sees another address, scanning works with it |
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Cover switch | built in |
@@ -85,6 +85,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Storage | internal storage (UFS), microSD, `/data` and its metadata encrypted by the UFS controller: 1 GB is read at 940 MB/s and written at 280 MB/s |
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
+| Bluetooth | a headset connects by itself and gets music with LDAC at 990 kbit/s, no packet lost. Calls use the speaker and the microphone of the tablet, see [HARDWARE.md](HARDWARE.md) |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
 | Installation | one ZIP for the recovery, whatever system was there before; the data of an older LineageOS 24 of ours stays |
 | Updates | with the Updater app to the other slot, back by itself if the new system does not start |
@@ -98,7 +99,18 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current state is `yunluo-7.4-v34`, TEST8. It differs from v33 only in the driver of the USB-C chip and in the scan for known networks of the WiFi driver. The patches here are `yunluo-7.4-v35`, the same code with corrected descriptions. Tested with v34 on 29 December 2026:
+**Which state was tested:** the current state is TEST9. Its kernel is the one of TEST8, `yunluo-7.4-v34`; the patches here are `yunluo-7.4-v35`, the same code with corrected descriptions. TEST9 only switches on the Bluetooth profiles. Tested on 29 December 2026, first with TEST9:
+
+| Test | Result |
+|---|---|
+| Update package from TEST8 | 2 minutes, Android starts, the paired headset stayed and connects by itself |
+| Install ZIP over itself, by sideload in the recovery | 4 minutes, data stayed. A first try stopped at about 44 % with a lost USB connection, cause unknown; the tablet started the old system, and the second try went through |
+| Music to a Bluetooth headset, 12 s | LDAC, no packet dropped, no gap |
+| Call mode with that headset | sound comes from the speaker, the microphone of the tablet records |
+| Bluetooth mouse, simulated through `/dev/uhid` | Android sees it and gets its movements |
+| Cameras, video, WiFi, hotspot, sensors, display off and on 40 times, deep sleep, Magisk 31.1 | all right |
+
+With TEST8:
 
 | Test | Result |
 |---|---|
