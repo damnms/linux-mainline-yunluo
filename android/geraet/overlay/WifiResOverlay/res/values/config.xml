@@ -32,6 +32,12 @@
     <!-- Indicates that SAE Hash-to-Element is supported on this device -->
     <bool translatable="false" name="config_wifiSaeH2eSupported">true</bool>
 
+    <!-- Hand WPA2 and WPA3 of a network to wpa_supplicant, it picks the one the access
+         point has. Without this the framework drops WPA3 while an access point with
+         WPA2 only is in range, and with the screen off it then rejects every access
+         point with WPA3 only of the same name. -->
+    <bool translatable="false" name="config_wifiSaeUpgradeOffloadEnabled">true</bool>
+
     <!-- Boolean indicating whether the wifi chipset supports background scanning mechanism.
          This mechanism allows the host to remain in suspend state and the dongle to actively
          scan and wake the host when a configured SSID is detected by the dongle. This chipset
