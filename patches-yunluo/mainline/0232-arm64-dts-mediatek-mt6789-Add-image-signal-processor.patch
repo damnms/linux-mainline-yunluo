@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:18:05 +0100
+Subject: [PATCH 232/233] arm64: dts: mediatek: mt6789: Add image signal
+ processor
+
+Add CAM A, the first stage of the image signal processor, and connect it
+to the camera receiver. It has a power domain of its own below the one of
+the camera and reaches the memory through larb16. Add both and the clock
+controller they need. The drivers know them already.
+
+The paths to the memory are the same as those of the camera receiver, whose
+requests add to the ones of CAM A.
+
+The addresses, the interrupt and the clocks come from the device tree of
+the vendor kernel, GPL-2.0, Copyright (c) MediaTek Inc. As for larb13, the
+sub-common in between is left out.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ arch/arm64/boot/dts/mediatek/mt6789.dtsi | 67 +++++++++++++++++++++++-
+ 1 file changed, 65 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+index c089f93d7..d09d2d40c 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+@@ -631,8 +631,17 @@ power-domain@12 {
+ 							 <&camsys_main CLK_CAM_M_LARB13>,
+ 							 <&camsys_main CLK_CAM_M_LARB14>;
+ 						clock-names = "cam", "subsys-cam-0", "subsys-cam-1";
+-						#power-domain-cells = <0>;
++						#address-cells = <1>;
++						#size-cells = <0>;
++						#power-domain-cells = <1>;
+ 						mediatek,infracfg = <&infracfg_ao>;
++
++						power-domain@13 {
++							reg = <MT6789_POWER_DOMAIN_CAM_RAWA>;
++							clocks = <&camsys_rawa CLK_CAM_RA_LARBX>;
++							clock-names = "subsys-cam-rawa-0";
++							#power-domain-cells = <0>;
++						};
+ 					};
+ 				};
+ 
+@@ -1460,7 +1469,7 @@ disp_iommu: iommu@14016000 {
+ 			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+ 			#iommu-cells = <1>;
+ 			mediatek,larbs = <&larb0>, <&larb1>, <&larb4>, <&larb7>,
+-					 <&larb13>;
++					 <&larb13>, <&larb16>;
+ 		};
+ 
+ 		smi_sub_comm0: smi@1401b000 {
+@@ -1631,6 +1640,19 @@ larb13: smi@1a001000 {
+ 			mediatek,smi = <&smi_common>;
+ 		};
+ 
++		/* Below smi_common for the same reason as larb13 */
++		larb16: smi@1a00f000 {
++			compatible = "mediatek,mt6789-smi-larb";
++			reg = <0x0 0x1a00f000 0x0 0x1000>;
++			clocks = <&camsys_rawa CLK_CAM_RA_LARBX>,
++				 <&camsys_rawa CLK_CAM_RA_CAM>,
++				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>;
++			clock-names = "apb", "smi", "gals";
++			power-domains = <&spm MT6789_POWER_DOMAIN_CAM_RAWA>;
++			mediatek,larb-id = <16>;
++			mediatek,smi = <&smi_common>;
++		};
++
+ 		/* SENINF, the analog CSI receiver, CAMSV4 and CAMSV5 */
+ 		camif: camera-interface@1a004000 {
+ 			compatible = "mediatek,mt6789-camif";
+@@ -1697,9 +1719,50 @@ port@1 {
+ 					seninf_csi1_in: endpoint {
+ 					};
+ 				};
++
++				port@2 {
++					reg = <2>;
++
++					seninf_isp_out: endpoint {
++						remote-endpoint = <&cam_raw_a_in>;
++					};
++				};
++			};
++		};
++
++		/* CAM A, the first stage of the image signal processor */
++		cam_raw_a: isp@1a030000 {
++			compatible = "mediatek,mt6789-cam-raw";
++			reg = <0x0 0x1a030000 0x0 0x10000>;
++			interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&camsys_main CLK_CAM_M_CAM>,
++				 <&camsys_main CLK_CAM_M_CAMTG>,
++				 <&camsys_rawa CLK_CAM_RA_CAM>,
++				 <&camsys_rawa CLK_CAM_RA_CAMTG>,
++				 <&topckgen CLK_TOP_CAMTM_SEL>;
++			clock-names = "cam-main", "camtg-main", "cam", "camtg",
++				      "camtm";
++			interconnects = <&emi_icc MASTER_MM_CAM &emi_icc SLAVE_DDR_EMI>,
++					<&emi_icc MASTER_HRT_MM_CAM &emi_icc SLAVE_HRT_DDR_EMI>;
++			interconnect-names = "srt-mem", "hrt-mem";
++			iommus = <&disp_iommu MTK_M4U_ID(16, 1)>;
++			power-domains = <&spm MT6789_POWER_DOMAIN_CAM_RAWA>;
++
++			status = "disabled";
++
++			port {
++				cam_raw_a_in: endpoint {
++					remote-endpoint = <&seninf_isp_out>;
++				};
+ 			};
+ 		};
+ 
++		camsys_rawa: clock-controller@1a04f000 {
++			compatible = "mediatek,mt6789-camsys_rawa", "syscon";
++			reg = <0x0 0x1a04f000 0x0 0x1000>;
++			#clock-cells = <1>;
++		};
++
+ 		mdpsys: clock-controller@1f000000 {
+ 			compatible = "mediatek,mt6789-mdpsys", "syscon";
+ 			reg = <0x0 0x1f000000 0x0 0x1000>;

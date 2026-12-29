@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:18:05 +0100
+Subject: [PATCH 230/233] media: mt6789-camif: Separate the receiver from its
+ output
+
+SENINF sends one image to several consumers when each has a SENINF mux
+and a CAM mux of its own. The image signal processor will be the second
+consumer. It wants one pixel per clock, CAMSV takes two.
+
+Keep the mux, the CAM mux and the pixel mode for each source pad. The
+first pad that starts turns on the PHY, the CSI-2 decoder and the sensor,
+the last one turns them off again. There is still only one source pad, so
+the order of the register writes stays the same.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../mediatek/camif/mt6789-camif-main.c        |   9 +-
+ .../platform/mediatek/camif/mt6789-camif.h    |  17 ++-
+ .../platform/mediatek/camif/mt6789-camsv.c    |   4 +-
+ .../platform/mediatek/camif/mt6789-seninf.c   | 122 ++++++++++++------
+ 4 files changed, 102 insertions(+), 50 deletions(-)
+
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif-main.c b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
+index 70c2465bf..0dd0aaad8 100644
+--- a/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
++++ b/drivers/media/platform/mediatek/camif/mt6789-camif-main.c
+@@ -313,8 +313,10 @@ static int camif_probe(struct platform_device *pdev)
+ 		si->index = i;
+ 		si->csi = i;
+ 		si->intf = 2 * i;
+-		si->mux = i;
+-		si->cammux = 7 + i;	/* camsvN sits on CAM mux N + 3 */
++		/* camsvN sits on CAM mux N + 3 */
++		si->out[CAMIF_SI_PAD_CAMSV].mux = i;
++		si->out[CAMIF_SI_PAD_CAMSV].cammux = 7 + i;
++		si->out[CAMIF_SI_PAD_CAMSV].pixel_mode = CAMIF_PIXEL_MODE;
+ 		si->num_lanes = 4;
+ 
+ 		sv->camif = camif;
+@@ -362,7 +364,8 @@ static int camif_probe(struct platform_device *pdev)
+ 			goto err_entities;
+ 	}
+ 	for (i = 0; i < CAMIF_NUM_PIPES; i++) {
+-		ret = media_create_pad_link(&camif->si[i].sd.entity, 1,
++		ret = media_create_pad_link(&camif->si[i].sd.entity,
++					    CAMIF_SI_PAD_CAMSV,
+ 					    &camif->sv[i].vdev.entity, 0,
+ 					    MEDIA_LNK_FL_ENABLED |
+ 					    MEDIA_LNK_FL_IMMUTABLE);
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-camif.h b/drivers/media/platform/mediatek/camif/mt6789-camif.h
+index ef80da2d7..80c293c0a 100644
+--- a/drivers/media/platform/mediatek/camif/mt6789-camif.h
++++ b/drivers/media/platform/mediatek/camif/mt6789-camif.h
+@@ -28,6 +28,10 @@
+ #define CAMIF_NUM_PIPES		2
+ /* log2 of the pixels per clock between SENINF mux and CAMSV */
+ #define CAMIF_PIXEL_MODE	1
++/* Pads of the SENINF subdev, all sources send the same image */
++#define CAMIF_SI_PAD_SINK	0
++#define CAMIF_SI_PAD_CAMSV	1
++#define CAMIF_SI_NUM_PADS	2
+ #define CAMIF_DEF_WIDTH		1920
+ #define CAMIF_DEF_HEIGHT	1080
+ #define CAMIF_MIN_SIZE		32
+@@ -46,18 +50,25 @@ struct camif_fmt {
+ 	u8 pak_mode;	/* CAMSV PAK mode */
+ };
+ 
++/* The way from the CSI-2 decoder to one consumer */
++struct camif_seninf_out {
++	unsigned int mux;	/* SENINF mux */
++	unsigned int cammux;	/* CAM mux in front of the consumer */
++	unsigned int pixel_mode;	/* log2 of the pixels per clock */
++};
++
+ struct camif_seninf {
+ 	struct camif *camif;
+ 	unsigned int index;	/* pipe and DT port number */
+ 	unsigned int csi;	/* CSI PHY number */
+ 	unsigned int intf;	/* SENINF instance behind that PHY */
+-	unsigned int mux;	/* SENINF mux used by this pipe */
+-	unsigned int cammux;	/* CAM mux feeding the CAMSV */
++	struct camif_seninf_out out[CAMIF_SI_NUM_PADS];	/* by source pad */
+ 	unsigned int num_lanes;
+ 	u32 bw;			/* kB/s from this pipe to the memory */
++	u32 streaming;		/* source pads, under the subdev state lock */
+ 
+ 	struct v4l2_subdev sd;
+-	struct media_pad pads[2];
++	struct media_pad pads[CAMIF_SI_NUM_PADS];
+ 
+ 	struct v4l2_subdev *sensor;
+ 	unsigned int sensor_pad;
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-camsv.c b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
+index 31f831d77..89d095ab8 100644
+--- a/drivers/media/platform/mediatek/camif/mt6789-camsv.c
++++ b/drivers/media/platform/mediatek/camif/mt6789-camsv.c
+@@ -407,7 +407,7 @@ static void sv_hw_stop(struct camif_camsv *sv)
+ 
+ 	sv_disable(sv);
+ 	synchronize_irq(sv->camif->sv_irq[sv->index]);
+-	v4l2_subdev_disable_streams(&si->sd, 1, BIT_ULL(0));
++	v4l2_subdev_disable_streams(&si->sd, CAMIF_SI_PAD_CAMSV, BIT_ULL(0));
+ 	pm_runtime_put(sv->camif->dev);
+ }
+ 
+@@ -436,7 +436,7 @@ static int sv_hw_start(struct camif_camsv *sv)
+ 	spin_unlock_irq(&sv->slock);
+ 
+ 	/* CAMSV waits for the first frame before the receiver delivers it */
+-	ret = v4l2_subdev_enable_streams(&si->sd, 1, BIT_ULL(0));
++	ret = v4l2_subdev_enable_streams(&si->sd, CAMIF_SI_PAD_CAMSV, BIT_ULL(0));
+ 	if (ret) {
+ 		sv_disable(sv);
+ 		synchronize_irq(sv->camif->sv_irq[sv->index]);
+diff --git a/drivers/media/platform/mediatek/camif/mt6789-seninf.c b/drivers/media/platform/mediatek/camif/mt6789-seninf.c
+index 8bbe82818..767726801 100644
+--- a/drivers/media/platform/mediatek/camif/mt6789-seninf.c
++++ b/drivers/media/platform/mediatek/camif/mt6789-seninf.c
+@@ -199,40 +199,48 @@ static void seninf_csi2_start(struct camif_seninf *si, u8 dt)
+ 		  TOP_PHY_DPHY_EN | TOP_PHY_CPHY_EN, TOP_PHY_DPHY_EN);
+ }
+ 
+-static void seninf_mux_start(struct camif_seninf *si, u32 w, u32 h)
++static void seninf_mux_start(struct camif_seninf *si,
++			     const struct camif_seninf_out *out, u32 w, u32 h)
+ {
+ 	void __iomem *base = si->camif->seninf;
+-	void __iomem *mux = base + SENINF_MUX(si->mux);
+-	unsigned int n = si->cammux;
++	void __iomem *mux = base + SENINF_MUX(out->mux);
++	unsigned int n = out->cammux;
+ 
+ 	camif_rmw(mux + MUX_CTRL1, MUX_SRC | MUX_PIX_MODE,
+ 		  FIELD_PREP(MUX_SRC, MUX_SRC_MIPI) |
+-		  FIELD_PREP(MUX_PIX_MODE, CAMIF_PIXEL_MODE));
++		  FIELD_PREP(MUX_PIX_MODE, out->pixel_mode));
+ 	camif_clr(mux + MUX_OPT, MUX_HSYNC_POL | MUX_VSYNC_POL);
+ 	camif_set(mux + MUX_CTRL0, MUX_SW_RST | MUX_IRQ_SW_RST);
+ 	camif_clr(mux + MUX_CTRL0, MUX_SW_RST | MUX_IRQ_SW_RST);
+ 
+-	camif_rmw(base + TOP_MUX_CTRL(si->mux), 0xf << TOP_MUX_SHIFT(si->mux),
+-		  si->intf << TOP_MUX_SHIFT(si->mux));
++	camif_rmw(base + TOP_MUX_CTRL(out->mux), 0xf << TOP_MUX_SHIFT(out->mux),
++		  si->intf << TOP_MUX_SHIFT(out->mux));
+ 	camif_set(mux + MUX_CTRL0, MUX_EN);
+ 
+ 	/* No VC/DT filter here, the CSI-2 decoder already picks one stream */
+ 	writel(0, base + CAMMUX_OPT(n));
+ 	camif_rmw(base + CAMMUX_CTRL(n), 0xf << CAMMUX_SHIFT(n),
+-		  si->mux << CAMMUX_SHIFT(n));
+-	camif_rmw(base + CAMMUX_CHK_CTL(n), 0x3, CAMIF_PIXEL_MODE);
++		  out->mux << CAMMUX_SHIFT(n));
++	camif_rmw(base + CAMMUX_CHK_CTL(n), 0x3, out->pixel_mode);
+ 	writel(h << 16 | w, base + CAMMUX_CHK_EXP(n));
+ 	writel(3 << (2 * n), base + CAMMUX_IRQ_STATUS);
+ 	camif_set(base + CAMMUX_EN, BIT(n));
+ }
+ 
++static void seninf_mux_stop(struct camif_seninf *si,
++			    const struct camif_seninf_out *out)
++{
++	void __iomem *base = si->camif->seninf;
++
++	camif_clr(base + CAMMUX_EN, BIT(out->cammux));
++	camif_clr(base + SENINF_MUX(out->mux) + MUX_CTRL0, MUX_EN);
++}
++
+ static void seninf_stop(struct camif_seninf *si)
+ {
+ 	void __iomem *base = si->camif->seninf;
+ 	void __iomem *ctrl = base + SENINF_CTRL(si->intf);
+ 
+-	camif_clr(base + CAMMUX_EN, BIT(si->cammux));
+-	camif_clr(base + SENINF_MUX(si->mux) + MUX_CTRL0, MUX_EN);
+ 	writel(0, base + SENINF_CSI2(si->intf) + CSI2_EN);
+ 	camif_clr(ctrl + CTRL_CSI2, CTRL_CSI2_EN);
+ 	camif_clr(ctrl + CTRL_EN, BIT(0));
+@@ -316,33 +324,43 @@ static int si_enable_streams(struct v4l2_subdev *sd,
+ 	dev_dbg(dev, "%s: %ux%u dt 0x%02x, %u lanes, %lld bit/s per lane\n",
+ 		sd->name, fmt->width, fmt->height, f->dt, si->num_lanes, 2 * freq);
+ 
++	/* The first consumer starts the receiver and the sensor */
+ 	mutex_lock(&si->camif->hw_lock);
+-	ret = seninf_set_bw(si, (u32)div_u64(2 * freq * si->num_lanes, 8 * 1000) *
+-				f->bpp / f->raw_bits);
++	/* From here, only the images for CAMSV go to memory */
++	if (pad == CAMIF_SI_PAD_CAMSV)
++		ret = seninf_set_bw(si, (u32)div_u64(2 * freq * si->num_lanes, 8 * 1000) *
++					f->bpp / f->raw_bits);
+ 	if (ret) {
+ 		mutex_unlock(&si->camif->hw_lock);
+ 		dev_err(dev, "%s: no bandwidth: %d\n", sd->name, ret);
+ 		pm_runtime_put(dev);
+ 		return ret;
+ 	}
+-	seninf_reset(si);
+-	seninf_csi2_start(si, f->dt);
+-	phy_start(si, 2 * freq);
+-	seninf_mux_start(si, fmt->width, fmt->height);
++	if (!si->streaming) {
++		seninf_reset(si);
++		seninf_csi2_start(si, f->dt);
++		phy_start(si, 2 * freq);
++	}
++	seninf_mux_start(si, &si->out[pad], fmt->width, fmt->height);
+ 	mutex_unlock(&si->camif->hw_lock);
+ 
+-	ret = v4l2_subdev_enable_streams(si->sensor, si->sensor_pad, BIT_ULL(0));
++	if (!si->streaming)
++		ret = v4l2_subdev_enable_streams(si->sensor, si->sensor_pad,
++						 BIT_ULL(0));
+ 	if (ret) {
+ 		dev_err(dev, "%s: %s does not start: %d\n", sd->name,
+ 			si->sensor->name, ret);
+ 		mutex_lock(&si->camif->hw_lock);
++		seninf_mux_stop(si, &si->out[pad]);
+ 		seninf_stop(si);
+ 		phy_stop(si);
+ 		seninf_set_bw(si, 0);
+ 		mutex_unlock(&si->camif->hw_lock);
+ 		pm_runtime_put(dev);
++		return ret;
+ 	}
+-	return ret;
++	WRITE_ONCE(si->streaming, si->streaming | BIT(pad));
++	return 0;
+ }
+ 
+ static int si_disable_streams(struct v4l2_subdev *sd,
+@@ -350,13 +368,18 @@ static int si_disable_streams(struct v4l2_subdev *sd,
+ {
+ 	struct camif_seninf *si = to_si(sd);
+ 
+-	if (si->sensor)
++	WRITE_ONCE(si->streaming, si->streaming & ~BIT(pad));
++	if (si->sensor && !si->streaming)
+ 		v4l2_subdev_disable_streams(si->sensor, si->sensor_pad, BIT_ULL(0));
+ 
+ 	mutex_lock(&si->camif->hw_lock);
+-	seninf_stop(si);
+-	phy_stop(si);
+-	seninf_set_bw(si, 0);
++	seninf_mux_stop(si, &si->out[pad]);
++	if (!si->streaming) {
++		seninf_stop(si);
++		phy_stop(si);
++	}
++	if (pad == CAMIF_SI_PAD_CAMSV)
++		seninf_set_bw(si, 0);
+ 	mutex_unlock(&si->camif->hw_lock);
+ 	pm_runtime_put(si->camif->dev);
+ 	return 0;
+@@ -368,10 +391,10 @@ static int si_enum_mbus_code(struct v4l2_subdev *sd,
+ {
+ 	const struct camif_fmt *f;
+ 
+-	if (code->pad == 1) {
++	if (code->pad != CAMIF_SI_PAD_SINK) {
+ 		if (code->index)
+ 			return -EINVAL;
+-		code->code = v4l2_subdev_state_get_format(state, 1)->code;
++		code->code = v4l2_subdev_state_get_format(state, code->pad)->code;
+ 		return 0;
+ 	}
+ 	f = camif_fmt_by_index(code->index);
+@@ -400,9 +423,10 @@ static int si_set_fmt(struct v4l2_subdev *sd,
+ 		      struct v4l2_subdev_format *format)
+ {
+ 	struct v4l2_mbus_framefmt *fmt;
++	unsigned int pad;
+ 
+-	/* The source pad always mirrors the sink pad */
+-	if (format->pad == 1)
++	/* The source pads always mirror the sink pad */
++	if (format->pad != CAMIF_SI_PAD_SINK)
+ 		return v4l2_subdev_get_fmt(sd, state, format);
+ 	if (format->which == V4L2_SUBDEV_FORMAT_ACTIVE && v4l2_subdev_is_streaming(sd))
+ 		return -EBUSY;
+@@ -416,7 +440,8 @@ static int si_set_fmt(struct v4l2_subdev *sd,
+ 
+ 	fmt = v4l2_subdev_state_get_format(state, 0);
+ 	*fmt = format->format;
+-	*v4l2_subdev_state_get_format(state, 1) = *fmt;
++	for (pad = 1; pad < sd->entity.num_pads; pad++)
++		*v4l2_subdev_state_get_format(state, pad) = *fmt;
+ 	return 0;
+ }
+ 
+@@ -432,9 +457,10 @@ static int si_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state
+ 		.quantization = V4L2_QUANTIZATION_FULL_RANGE,
+ 		.xfer_func = V4L2_XFER_FUNC_NONE,
+ 	};
++	unsigned int pad;
+ 
+-	*v4l2_subdev_state_get_format(state, 0) = fmt;
+-	*v4l2_subdev_state_get_format(state, 1) = fmt;
++	for (pad = 0; pad < sd->entity.num_pads; pad++)
++		*v4l2_subdev_state_get_format(state, pad) = fmt;
+ 	return 0;
+ }
+ 
+@@ -488,9 +514,9 @@ int camif_seninf_register(struct camif_seninf *si)
+ 	sd->entity.ops = &si_entity_ops;
+ 	snprintf(sd->name, sizeof(sd->name), "mt6789-seninf-csi%u", si->csi);
+ 
+-	si->pads[0].flags = MEDIA_PAD_FL_SINK;
+-	si->pads[1].flags = MEDIA_PAD_FL_SOURCE;
+-	ret = media_entity_pads_init(&sd->entity, 2, si->pads);
++	si->pads[CAMIF_SI_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
++	si->pads[CAMIF_SI_PAD_CAMSV].flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&sd->entity, CAMIF_SI_NUM_PADS, si->pads);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -525,30 +551,42 @@ void camif_seninf_dump_common(struct camif *camif, struct seq_file *s)
+ 	camif_dump_range(s, "cam-mux", camif->seninf, 0x400, 0x5d0);
+ }
+ 
+-void camif_seninf_dump(struct camif_seninf *si, struct seq_file *s)
++static void seninf_dump_out(struct camif_seninf *si, struct seq_file *s,
++			    const struct camif_seninf_out *out)
+ {
+ 	void __iomem *base = si->camif->seninf;
+-	void __iomem *csi2 = base + SENINF_CSI2(si->intf);
+-	void __iomem *mux = base + SENINF_MUX(si->mux);
+-	unsigned int n = si->cammux;
++	void __iomem *mux = base + SENINF_MUX(out->mux);
++	unsigned int n = out->cammux;
+ 
+-	seq_printf(s, "== %s: seninf%u mux%u cammux%u\n", si->sd.name,
+-		   si->intf, si->mux, n);
+-	seq_printf(s, "csi2 irq 0x%08x packets 0x%08x\n",
+-		   readl(csi2 + CSI2_IRQ_STATUS), readl(csi2 + CSI2_PACKET_CNT));
++	seq_printf(s, "mux%u cammux%u\n", out->mux, n);
+ 	seq_printf(s, "mux irq 0x%08x size 0x%08x err-size 0x%08x\n",
+ 		   readl(mux + MUX_IRQ_STATUS), readl(mux + MUX_SIZE),
+ 		   readl(mux + MUX_ERR_SIZE));
+ 	seq_printf(s, "cammux expected 0x%08x received 0x%08x error 0x%08x\n",
+ 		   readl(base + CAMMUX_CHK_EXP(n)), readl(base + CAMMUX_CHK_RES(n)),
+ 		   readl(base + CAMMUX_CHK_ERR(n)));
++	camif_dump_range(s, "seninf-mux", base, SENINF_MUX(out->mux),
++			 SENINF_MUX(out->mux) + 0x40);
++}
++
++void camif_seninf_dump(struct camif_seninf *si, struct seq_file *s)
++{
++	void __iomem *base = si->camif->seninf;
++	void __iomem *csi2 = base + SENINF_CSI2(si->intf);
++	u32 streaming = READ_ONCE(si->streaming);
++	unsigned int pad;
++
++	seq_printf(s, "== %s: seninf%u\n", si->sd.name, si->intf);
++	seq_printf(s, "csi2 irq 0x%08x packets 0x%08x\n",
++		   readl(csi2 + CSI2_IRQ_STATUS), readl(csi2 + CSI2_PACKET_CNT));
++	for (pad = 1; pad < CAMIF_SI_NUM_PADS; pad++)
++		if (streaming & BIT(pad))
++			seninf_dump_out(si, s, &si->out[pad]);
+ 
+ 	camif_dump_range(s, "seninf-ctrl", base, SENINF_CTRL(si->intf),
+ 			 SENINF_CTRL(si->intf) + 0x40);
+ 	camif_dump_range(s, "seninf-csi2", base, SENINF_CSI2(si->intf),
+ 			 SENINF_CSI2(si->intf) + 0x100);
+-	camif_dump_range(s, "seninf-mux", base, SENINF_MUX(si->mux),
+-			 SENINF_MUX(si->mux) + 0x40);
+ 	camif_dump_range(s, "ana-a", si->camif->ana, ANA_A(si->csi),
+ 			 ANA_A(si->csi) + 0x100);
+ 	camif_dump_range(s, "ana-b", si->camif->ana, ANA_B(si->csi),

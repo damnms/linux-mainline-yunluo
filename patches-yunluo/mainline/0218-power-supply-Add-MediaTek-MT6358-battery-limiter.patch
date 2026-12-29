@@ -1,0 +1,590 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:55:29 +0100
+Subject: [PATCH 218/233] power: supply: Add MediaTek MT6358 battery limiter
+
+The voltage of a weak battery drops under load. Then the PMIC turns the
+device off, although the battery is not empty. Limit the rates of the
+CPUs and of the GPU before that. The PMICs MT6358 and MT6366 watch
+voltage and current on their own and raise interrupts.
+
+The levels, the debouncing and the 5 % margin for the current are those
+of the GPL files pmic_lbat_service.c, mtk_low_battery_throttling.c,
+mtk_battery_oc_throttling.c and mtk_cpu_power_throttling.c of the vendor
+kernel. The voltage divider is that of mt6366.dtsi there.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/power/supply/Kconfig                  |  12 +
+ drivers/power/supply/Makefile                 |   1 +
+ drivers/power/supply/mt6358-battery-limiter.c | 526 ++++++++++++++++++
+ 3 files changed, 539 insertions(+)
+ create mode 100644 drivers/power/supply/mt6358-battery-limiter.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 945204ae8..a779f4185 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -45,6 +45,18 @@ config GENERIC_ADC_BATTERY
+ 	  Say Y here to enable support for the generic battery driver
+ 	  which uses IIO framework to read adc.
+ 
++config BATTERY_LIMITER_MT6358
++	tristate "MediaTek MT6358 limits for a weak battery"
++	depends on MFD_MT6397 && OF
++	depends on CPU_FREQ
++	help
++	  Lowers the highest rates of the CPUs and of the GPU while the voltage
++	  of the battery is low or its current is too high. The PMICs MT6358
++	  and MT6366 watch both. Without this the device can turn off under
++	  load although the battery is not empty.
++
++	  The module is called mt6358-battery-limiter.
++
+ config BATTERY_XIAOMI_YUNLUO
+ 	tristate "Xiaomi Redmi Pad battery supervision"
+ 	depends on IIO && OF
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index c25e0098d..5ed7cde57 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -9,6 +9,7 @@ obj-$(CONFIG_POWER_SUPPLY)	+= power_supply.o
+ obj-$(CONFIG_POWER_SUPPLY_HWMON) += power_supply_hwmon.o
+ obj-$(CONFIG_ADC_BATTERY_HELPER) += adc-battery-helper.o
+ obj-$(CONFIG_GENERIC_ADC_BATTERY)	+= generic-adc-battery.o
++obj-$(CONFIG_BATTERY_LIMITER_MT6358)	+= mt6358-battery-limiter.o
+ obj-$(CONFIG_BATTERY_XIAOMI_YUNLUO)	+= xiaomi-yunluo-battery.o
+ 
+ obj-$(CONFIG_APM_POWER)		+= apm_power.o
+diff --git a/drivers/power/supply/mt6358-battery-limiter.c b/drivers/power/supply/mt6358-battery-limiter.c
+new file mode 100644
+index 000000000..be0105c52
+--- /dev/null
++++ b/drivers/power/supply/mt6358-battery-limiter.c
+@@ -0,0 +1,526 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Lower the rates of the CPUs and of the GPU when the battery is weak
++ *
++ * The voltage of an old, cold or empty battery drops under load, until the
++ * PMIC turns the device off. The PMIC compares the voltage and the current of
++ * the battery with thresholds on its own and raises an interrupt.
++ *
++ * The voltage has three thresholds: The first level starts at the "low" one,
++ * the second one at the "critical" one, and both end at the "release" one. The
++ * CPUs are limited on both levels, the GPU only on the second one. A discharge
++ * current above the limit counts like the second level.
++ *
++ * The sequence follows pmic_lbat_service.c, mtk_low_battery_throttling.c,
++ * mtk_battery_oc_throttling.c and mtk_cpu_power_throttling.c of the MediaTek
++ * vendor kernel, which is
++ * Copyright (c) 2020 MediaTek Inc.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/cleanup.h>
++#include <linux/cpufreq.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/list.h>
++#include <linux/math64.h>
++#include <linux/mfd/mt6397/core.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++#include <linux/pm_qos.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/units.h>
++
++/* Comparators for the voltage and thresholds for the current */
++#define MT6358_AUXADC_LBAT0	0x120e
++#define MT6358_AUXADC_LBAT1	0x1210
++#define MT6358_AUXADC_LBAT2	0x1212
++#define MT6358_AUXADC_LBAT3	0x1214
++#define MT6358_AUXADC_LBAT4	0x1216
++#define MT6358_FGADC_CUR_CON1	0x0d8c
++#define MT6358_FGADC_CUR_CON2	0x0d8e
++
++#define LBAT_DEBOUNCE_MIN	GENMASK(15, 8)
++#define LBAT_DEBOUNCE_MAX	GENMASK(7, 0)
++#define LBAT_PERIOD_HIGH	GENMASK(3, 0)
++/* Detection and interrupt */
++#define LBAT_EN			GENMASK(13, 12)
++#define LBAT_VOLT		GENMASK(11, 0)
++
++/* The voltage is looked at every 15 ms, ten times in a row for a release */
++#define LBAT_PERIOD_MS		15
++#define LBAT_RELEASE_COUNT	10
++
++/* 12 bits for 1.8 V, behind a divider of 3 to 1 */
++#define LBAT_FULL_SCALE_UV	5400000
++
++/* One step of the current is 3.8147 uV at the shunt */
++#define FG_CURRENT_PV		3814700
++/* The vendor kernel reacts 5 % before the limit */
++#define FG_MARGIN_PERCENT	95
++#define FG_CURRENT_MAX		0x7fff
++#define FG_CURRENT_MIN		0x8000
++
++enum { BL_RELEASE, BL_LOW, BL_CRITICAL, BL_NUM_VOLTS };
++enum { BL_CURRENT_RELEASE, BL_CURRENT_LIMIT, BL_NUM_CURRENTS };
++
++struct bl_cpu_req {
++	struct cpufreq_policy *policy;
++	struct freq_qos_request qos;
++	struct list_head node;
++};
++
++struct battery_limiter {
++	struct device *dev;
++	struct regmap *regmap;
++	struct mutex lock;	/* protects level, over_current, cpu_reqs and the limits */
++	unsigned int level;
++	bool over_current;
++	u32 volt[BL_NUM_VOLTS];
++	int irq_cur_high;
++	int irq_cur_low;
++
++	struct notifier_block cpu_nb;
++	struct list_head cpu_reqs;
++	u32 cpu_khz;
++	struct dev_pm_qos_request gpu_req;
++	u32 gpu_khz;
++};
++
++static s32 bl_cpu_limit(struct battery_limiter *bl)
++{
++	return bl->level || bl->over_current ? bl->cpu_khz : FREQ_QOS_MAX_DEFAULT_VALUE;
++}
++
++static void bl_apply(struct battery_limiter *bl)
++{
++	bool limit_gpu = bl->level == BL_CRITICAL || bl->over_current;
++	struct bl_cpu_req *req;
++
++	lockdep_assert_held(&bl->lock);
++
++	list_for_each_entry(req, &bl->cpu_reqs, node)
++		freq_qos_update_request(&req->qos, bl_cpu_limit(bl));
++	if (bl->gpu_khz)
++		dev_pm_qos_update_request(&bl->gpu_req, limit_gpu ? bl->gpu_khz :
++					  PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
++}
++
++static void bl_volt_off(struct battery_limiter *bl)
++{
++	regmap_clear_bits(bl->regmap, MT6358_AUXADC_LBAT3, LBAT_EN);
++	regmap_clear_bits(bl->regmap, MT6358_AUXADC_LBAT4, LBAT_EN);
++}
++
++/* Wait for the next level down, and for the release if there is a limit */
++static void bl_volt_on(struct battery_limiter *bl)
++{
++	if (bl->level)
++		regmap_update_bits(bl->regmap, MT6358_AUXADC_LBAT3, LBAT_EN | LBAT_VOLT,
++				   LBAT_EN | bl->volt[BL_RELEASE]);
++	if (bl->level < BL_CRITICAL)
++		regmap_update_bits(bl->regmap, MT6358_AUXADC_LBAT4, LBAT_EN | LBAT_VOLT,
++				   LBAT_EN | bl->volt[bl->level + 1]);
++}
++
++static void bl_set_level(struct battery_limiter *bl, unsigned int level)
++{
++	lockdep_assert_held(&bl->lock);
++
++	bl->level = level;
++	bl_apply(bl);
++
++	/* The comparators only start anew after a break */
++	bl_volt_off(bl);
++	usleep_range(200, 400);
++	bl_volt_on(bl);
++}
++
++static irqreturn_t bl_volt_high(int irq, void *data)
++{
++	struct battery_limiter *bl = data;
++
++	guard(mutex)(&bl->lock);
++
++	if (bl->level)
++		dev_info(bl->dev, "battery voltage is fine again\n");
++	bl_set_level(bl, BL_RELEASE);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t bl_volt_low(int irq, void *data)
++{
++	struct battery_limiter *bl = data;
++
++	guard(mutex)(&bl->lock);
++
++	if (bl->level < BL_CRITICAL)
++		dev_info(bl->dev, "battery voltage is %s\n",
++			 bl->level == BL_LOW ? "critical" : "low");
++	bl_set_level(bl, min(bl->level + 1, BL_CRITICAL));
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t bl_current(int irq, void *data)
++{
++	struct battery_limiter *bl = data;
++
++	guard(mutex)(&bl->lock);
++
++	bl->over_current = irq == bl->irq_cur_low;
++	dev_info(bl->dev, "battery current is %s\n",
++		 bl->over_current ? "too high" : "fine again");
++	bl_apply(bl);
++
++	/* The interrupts stay active as long as their condition is true */
++	disable_irq_nosync(irq);
++	enable_irq(bl->over_current ? bl->irq_cur_high : bl->irq_cur_low);
++	return IRQ_HANDLED;
++}
++
++static int bl_add_policy(struct battery_limiter *bl, struct cpufreq_policy *policy)
++{
++	struct bl_cpu_req *req;
++	int ret;
++
++	lockdep_assert_held(&bl->lock);
++
++	list_for_each_entry(req, &bl->cpu_reqs, node)
++		if (req->policy == policy)
++			return 0;
++
++	req = kzalloc_obj(*req);
++	if (!req)
++		return -ENOMEM;
++
++	ret = freq_qos_add_request(&policy->constraints, &req->qos, FREQ_QOS_MAX,
++				   bl_cpu_limit(bl));
++	if (ret < 0) {
++		kfree(req);
++		return ret;
++	}
++
++	req->policy = policy;
++	list_add_tail(&req->node, &bl->cpu_reqs);
++	return 0;
++}
++
++/* Without a policy remove the requests of all */
++static void bl_remove_policy(struct battery_limiter *bl, struct cpufreq_policy *policy)
++{
++	struct bl_cpu_req *req, *next;
++
++	lockdep_assert_held(&bl->lock);
++
++	list_for_each_entry_safe(req, next, &bl->cpu_reqs, node) {
++		if (policy && req->policy != policy)
++			continue;
++		list_del(&req->node);
++		freq_qos_remove_request(&req->qos);
++		kfree(req);
++	}
++}
++
++static int bl_policy_notify(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct battery_limiter *bl = container_of(nb, struct battery_limiter, cpu_nb);
++	struct cpufreq_policy *policy = data;
++	int ret;
++
++	guard(mutex)(&bl->lock);
++
++	if (event == CPUFREQ_CREATE_POLICY) {
++		ret = bl_add_policy(bl, policy);
++		if (ret)
++			dev_err(bl->dev, "failed to limit CPU %u: %d\n", policy->cpu, ret);
++	} else if (event == CPUFREQ_REMOVE_POLICY) {
++		bl_remove_policy(bl, policy);
++	}
++	return NOTIFY_OK;
++}
++
++static void bl_remove_cpu_reqs(void *data)
++{
++	struct battery_limiter *bl = data;
++
++	cpufreq_unregister_notifier(&bl->cpu_nb, CPUFREQ_POLICY_NOTIFIER);
++
++	guard(mutex)(&bl->lock);
++	bl_remove_policy(bl, NULL);
++}
++
++static int bl_add_cpu_reqs(struct battery_limiter *bl)
++{
++	struct cpufreq_policy *policy;
++	int cpu, ret;
++
++	bl->cpu_nb.notifier_call = bl_policy_notify;
++	ret = cpufreq_register_notifier(&bl->cpu_nb, CPUFREQ_POLICY_NOTIFIER);
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "failed to watch the CPUs\n");
++	ret = devm_add_action_or_reset(bl->dev, bl_remove_cpu_reqs, bl);
++	if (ret)
++		return ret;
++
++	/*
++	 * The notifier does not report the policies that are there already.
++	 * None of them goes away here: The CPU loses its policy first, and then
++	 * the notifier waits for the lock.
++	 */
++	guard(mutex)(&bl->lock);
++	for_each_possible_cpu(cpu) {
++		policy = cpufreq_cpu_policy(cpu);
++		if (!policy)
++			continue;
++		ret = bl_add_policy(bl, policy);
++		if (ret)
++			return dev_err_probe(bl->dev, ret, "failed to limit CPU %d\n", cpu);
++	}
++	return 0;
++}
++
++static void bl_put_device(void *data)
++{
++	put_device(data);
++}
++
++static void bl_remove_gpu_req(void *data)
++{
++	dev_pm_qos_remove_request(data);
++}
++
++static int bl_add_gpu_req(struct battery_limiter *bl)
++{
++	struct platform_device *gpu;
++	struct device_node *np;
++	int ret;
++	u32 hz;
++
++	np = of_parse_phandle(bl->dev->of_node, "mediatek,gpu", 0);
++	if (!np)
++		return 0;
++	gpu = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!gpu)
++		return dev_err_probe(bl->dev, -EPROBE_DEFER, "no GPU\n");
++	ret = devm_add_action_or_reset(bl->dev, bl_put_device, &gpu->dev);
++	if (ret)
++		return ret;
++
++	ret = device_property_read_u32(bl->dev, "mediatek,gpu-max-hz", &hz);
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "no limit for the GPU\n");
++	bl->gpu_khz = hz / HZ_PER_KHZ;
++
++	ret = dev_pm_qos_add_request(&gpu->dev, &bl->gpu_req, DEV_PM_QOS_MAX_FREQUENCY,
++				     PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
++	if (ret < 0)
++		return dev_err_probe(bl->dev, ret, "failed to limit the GPU\n");
++	return devm_add_action_or_reset(bl->dev, bl_remove_gpu_req, &bl->gpu_req);
++}
++
++static void bl_volt_stop(void *data)
++{
++	bl_volt_off(data);
++}
++
++static int bl_init_volt(struct battery_limiter *bl, struct platform_device *pdev)
++{
++	u32 uv[BL_NUM_VOLTS];
++	int irq, ret, i;
++
++	ret = device_property_read_u32_array(bl->dev, "mediatek,voltage-thresholds-microvolt",
++					     uv, ARRAY_SIZE(uv));
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "voltage thresholds\n");
++	for (i = 0; i < BL_NUM_VOLTS; i++) {
++		if (uv[i] >= LBAT_FULL_SCALE_UV || (i && uv[i] >= uv[i - 1]))
++			return dev_err_probe(bl->dev, -EINVAL, "voltage thresholds\n");
++		bl->volt[i] = div_u64((u64)uv[i] << 12, LBAT_FULL_SCALE_UV);
++	}
++
++	bl_volt_off(bl);
++	regmap_write(bl->regmap, MT6358_AUXADC_LBAT0,
++		     FIELD_PREP(LBAT_DEBOUNCE_MAX, LBAT_RELEASE_COUNT) |
++		     FIELD_PREP(LBAT_DEBOUNCE_MIN, 0));
++	regmap_write(bl->regmap, MT6358_AUXADC_LBAT1, LBAT_PERIOD_MS);
++	ret = regmap_clear_bits(bl->regmap, MT6358_AUXADC_LBAT2, LBAT_PERIOD_HIGH);
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "failed to set up the PMIC\n");
++
++	/* Runs when the interrupts are gone, so that none turns it on again */
++	ret = devm_add_action(bl->dev, bl_volt_stop, bl);
++	if (ret)
++		return ret;
++
++	irq = platform_get_irq_byname(pdev, "bat_h");
++	if (irq < 0)
++		return irq;
++	ret = devm_request_threaded_irq(bl->dev, irq, NULL, bl_volt_high,
++					IRQF_ONESHOT, "bat_h", bl);
++	if (ret)
++		return ret;
++
++	irq = platform_get_irq_byname(pdev, "bat_l");
++	if (irq < 0)
++		return irq;
++	ret = devm_request_threaded_irq(bl->dev, irq, NULL, bl_volt_low,
++					IRQF_ONESHOT, "bat_l", bl);
++	if (ret)
++		return ret;
++
++	guard(mutex)(&bl->lock);
++	bl_volt_on(bl);
++	return 0;
++}
++
++/* Discharging is negative */
++static u32 bl_current_code(u32 ua, u32 shunt_uohm)
++{
++	u64 steps = div_u64((u64)ua * shunt_uohm, FG_CURRENT_PV);
++
++	return 0xffff - div_u64(steps * FG_MARGIN_PERCENT, 100);
++}
++
++static int bl_init_current(struct battery_limiter *bl, struct platform_device *pdev)
++{
++	u32 ua[BL_NUM_CURRENTS], code[BL_NUM_CURRENTS], shunt;
++	int ret, i;
++
++	ret = device_property_read_u32_array(bl->dev, "mediatek,current-thresholds-microamp",
++					     ua, ARRAY_SIZE(ua));
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "current thresholds\n");
++	ret = device_property_read_u32(bl->dev, "shunt-resistor-micro-ohms", &shunt);
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "shunt resistor\n");
++	for (i = 0; i < BL_NUM_CURRENTS; i++) {
++		if (div_u64((u64)ua[i] * shunt, FG_CURRENT_PV) >= FG_CURRENT_MAX)
++			return dev_err_probe(bl->dev, -EINVAL, "current thresholds\n");
++		code[i] = bl_current_code(ua[i], shunt);
++	}
++	if (ua[BL_CURRENT_RELEASE] >= ua[BL_CURRENT_LIMIT])
++		return dev_err_probe(bl->dev, -EINVAL, "current thresholds\n");
++
++	bl->irq_cur_high = platform_get_irq_byname(pdev, "fg_cur_h");
++	if (bl->irq_cur_high < 0)
++		return bl->irq_cur_high;
++	bl->irq_cur_low = platform_get_irq_byname(pdev, "fg_cur_l");
++	if (bl->irq_cur_low < 0)
++		return bl->irq_cur_low;
++
++	/* Nothing may trigger before both thresholds are set */
++	regmap_write(bl->regmap, MT6358_FGADC_CUR_CON2, FG_CURRENT_MAX);
++	regmap_write(bl->regmap, MT6358_FGADC_CUR_CON1, FG_CURRENT_MIN);
++
++	ret = devm_request_threaded_irq(bl->dev, bl->irq_cur_high, NULL, bl_current,
++					IRQF_ONESHOT | IRQF_NO_AUTOEN, "fg_cur_h", bl);
++	if (ret)
++		return ret;
++	ret = devm_request_threaded_irq(bl->dev, bl->irq_cur_low, NULL, bl_current,
++					IRQF_ONESHOT, "fg_cur_l", bl);
++	if (ret)
++		return ret;
++
++	regmap_write(bl->regmap, MT6358_FGADC_CUR_CON2, code[BL_CURRENT_RELEASE]);
++	ret = regmap_write(bl->regmap, MT6358_FGADC_CUR_CON1, code[BL_CURRENT_LIMIT]);
++	if (ret)
++		return dev_err_probe(bl->dev, ret, "failed to set up the PMIC\n");
++	return 0;
++}
++
++static int bl_probe(struct platform_device *pdev)
++{
++	struct mt6397_chip *pmic = dev_get_drvdata(pdev->dev.parent);
++	struct device *dev = &pdev->dev;
++	struct battery_limiter *bl;
++	int ret;
++	u32 hz;
++
++	/* The PMIC driver creates the device on every board, most have no node */
++	if (!dev->of_node)
++		return -ENODEV;
++
++	bl = devm_kzalloc(dev, sizeof(*bl), GFP_KERNEL);
++	if (!bl)
++		return -ENOMEM;
++
++	bl->dev = dev;
++	bl->regmap = pmic->regmap;
++	INIT_LIST_HEAD(&bl->cpu_reqs);
++	platform_set_drvdata(pdev, bl);
++	ret = devm_mutex_init(dev, &bl->lock);
++	if (ret)
++		return ret;
++
++	ret = device_property_read_u32(dev, "mediatek,cpu-max-hz", &hz);
++	if (ret)
++		return dev_err_probe(dev, ret, "no limit for the CPUs\n");
++	bl->cpu_khz = hz / HZ_PER_KHZ;
++
++	ret = bl_add_cpu_reqs(bl);
++	if (ret)
++		return ret;
++	ret = bl_add_gpu_req(bl);
++	if (ret)
++		return ret;
++	ret = bl_init_current(bl, pdev);
++	if (ret)
++		return ret;
++	return bl_init_volt(bl, pdev);
++}
++
++/* The load is small in suspend, and the interrupts would only wake it up */
++static int bl_suspend(struct device *dev)
++{
++	struct battery_limiter *bl = dev_get_drvdata(dev);
++
++	/* One of them is off already, that adds up */
++	disable_irq(bl->irq_cur_high);
++	disable_irq(bl->irq_cur_low);
++
++	guard(mutex)(&bl->lock);
++	bl_volt_off(bl);
++	return 0;
++}
++
++static int bl_resume(struct device *dev)
++{
++	struct battery_limiter *bl = dev_get_drvdata(dev);
++
++	scoped_guard(mutex, &bl->lock)
++		bl_volt_on(bl);
++
++	enable_irq(bl->irq_cur_low);
++	enable_irq(bl->irq_cur_high);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(bl_pm_ops, bl_suspend, bl_resume);
++
++static const struct of_device_id bl_of_match[] = {
++	{ .compatible = "mediatek,mt6358-battery-limiter" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, bl_of_match);
++
++static struct platform_driver bl_driver = {
++	.probe = bl_probe,
++	.driver = {
++		.name = "mt6358-battery-limiter",
++		.of_match_table = bl_of_match,
++		.pm = pm_sleep_ptr(&bl_pm_ops),
++	},
++};
++module_platform_driver(bl_driver);
++
++MODULE_DESCRIPTION("Limits CPUs and GPU while the battery is weak");
++MODULE_LICENSE("GPL");

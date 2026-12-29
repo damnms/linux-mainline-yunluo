@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:34:51 +0100
+Subject: [PATCH 226/233] arm64: dts: mediatek: mt6789: Ask for memory
+ bandwidth for the GPU
+
+The DVFSRC follows the traffic that it measures, but stays too low when
+the GPU is busy: Most of the time the memory runs at 1859 instead of
+4264 MT/s, and drawing 24 layers of a 2000x1200 texture at 1003 MHz drops
+from 55.6 to 43.7 frames per second. The vendor kernel lets a firmware
+predict the traffic of the GPU (GPL, drivers/gpu/mediatek/gpu_bm/gpu_bm.c),
+which mainline cannot talk to.
+
+So let each rate of the GPU ask for bandwidth. The amounts are steps of the
+table of the vendor kernel (GPL, mt6789.dts, dvfsrc_freq_opp*), the lowest
+ones that cost this test no more than 4 percent. At 1003 MHz the highest
+step takes no more power than the one below, so use it from 801 MHz on. The
+lowest rate asks for nothing, as in the vendor kernel for small loads. An
+idle GPU goes there because of opp-suspend.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on
+the Xiaomi Redmi Pad (MT8781): 56.2 frames per second at 1003 MHz.
+---
+ arch/arm64/boot/dts/mediatek/mt6789.dtsi | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+index a9019f144..c089f93d7 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+@@ -401,52 +401,62 @@ gpu_opp_table: opp-table-gpu {
+ 		opp-390000000 {
+ 			opp-hz = /bits/ 64 <390000000>;
+ 			opp-microvolt = <675000>;
++			opp-peak-kBps = <0>;
+ 			opp-suspend;
+ 		};
+ 
+ 		opp-467000000 {
+ 			opp-hz = /bits/ 64 <467000000>;
+ 			opp-microvolt = <681250>;
++			opp-peak-kBps = <5100000>;
+ 		};
+ 
+ 		opp-493000000 {
+ 			opp-hz = /bits/ 64 <493000000>;
+ 			opp-microvolt = <687500>;
++			opp-peak-kBps = <5100000>;
+ 		};
+ 
+ 		opp-596000000 {
+ 			opp-hz = /bits/ 64 <596000000>;
+ 			opp-microvolt = <693750>;
++			opp-peak-kBps = <5900000>;
+ 		};
+ 
+ 		opp-700000000 {
+ 			opp-hz = /bits/ 64 <700000000>;
+ 			opp-microvolt = <700000>;
++			opp-peak-kBps = <7600000>;
+ 		};
+ 
+ 		opp-801000000 {
+ 			opp-hz = /bits/ 64 <801000000>;
+ 			opp-microvolt = <756250>;
++			opp-peak-kBps = <10200000>;
+ 		};
+ 
+ 		opp-880000000 {
+ 			opp-hz = /bits/ 64 <880000000>;
+ 			opp-microvolt = <793750>;
++			opp-peak-kBps = <10200000>;
+ 		};
+ 
+ 		opp-962000000 {
+ 			opp-hz = /bits/ 64 <962000000>;
+ 			opp-microvolt = <831250>;
++			opp-peak-kBps = <10200000>;
+ 		};
+ 
+ 		opp-976000000 {
+ 			opp-hz = /bits/ 64 <976000000>;
+ 			opp-microvolt = <843750>;
++			opp-peak-kBps = <10200000>;
+ 		};
+ 
+ 		opp-1003000000 {
+ 			opp-hz = /bits/ 64 <1003000000>;
+ 			opp-microvolt = <856250>;
++			opp-peak-kBps = <10200000>;
+ 		};
+ 	};
+ 
+@@ -1088,6 +1098,7 @@ gpu: gpu@13000000 {
+ 			power-domains = <&spm MT6789_POWER_DOMAIN_MFG2>,
+ 					<&spm MT6789_POWER_DOMAIN_MFG3>;
+ 			power-domain-names = "core0", "core1";
++			interconnects = <&emi_icc MASTER_GPUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			operating-points-v2 = <&gpu_opp_table>;
+ 			nvmem-cells = <&gpu_avs>;
+ 			nvmem-cell-names = "avs";

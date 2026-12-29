@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:52:16 +0100
+Subject: [PATCH 222/233] soc: mediatek: mtk-regulator-coupler: Add support for
+ MT6789
+
+The SRAM of the GPU stays at 0.75 V on MT6789 as long as the GPU needs no
+more, and gets the same voltage as the GPU above that. Up to now the
+coupler always adds the maximum spread, which gives the SRAM more voltage
+than the vendor kernel does.
+
+It also changes the SRAM first in both directions, and sets the SRAM to its
+minimum each time it is turned on. Both leave the SRAM below the GPU for a
+moment. On MT6789 the SRAM must never get less than the GPU, so raise it
+before the GPU and lower it after the GPU. In between, keep them apart by
+no more than the maximum spread.
+
+The rules are those of the vendor kernel (GPL,
+drivers/gpu/mediatek/gpufreq/v2/gpufreq_mt6789.c,
+__gpufreq_get_vsram_by_vgpu() and __gpufreq_volt_scale_gpu()). Nothing
+changes for the other SoCs.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on
+the Xiaomi Redmi Pad (MT8781) up to 1003 MHz and 762.5 mV, the order of the
+voltage steps only in QEMU.
+---
+ drivers/soc/mediatek/mtk-regulator-coupler.c | 91 +++++++++++++++++++-
+ 1 file changed, 90 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/mediatek/mtk-regulator-coupler.c b/drivers/soc/mediatek/mtk-regulator-coupler.c
+index 1109e3d9a..3eefbf607 100644
+--- a/drivers/soc/mediatek/mtk-regulator-coupler.c
++++ b/drivers/soc/mediatek/mtk-regulator-coupler.c
+@@ -21,8 +21,87 @@
+ struct mediatek_regulator_coupler {
+ 	struct regulator_coupler coupler;
+ 	struct regulator_dev *vsram_rdev;
++	struct regulator_dev *vgpu_rdev;
++	bool vsram_equal;
+ };
+ 
++/*
++ * On some SoCs the SRAM gets the same voltage as the GPU, but at least its
++ * minimum. It must never get less than the GPU, and at most max_spread more,
++ * unless it is at its minimum. So the SRAM goes first on the way up and last
++ * on the way down.
++ */
++static int mediatek_regulator_balance_equal(struct mediatek_regulator_coupler *mrc,
++					    suspend_state_t state)
++{
++	struct regulator_dev *vsram_rdev = mrc->vsram_rdev;
++	struct regulator_dev *vgpu_rdev = mrc->vgpu_rdev;
++	int max_spread = vgpu_rdev->constraints->max_spread[0];
++	int vsram_min_uV = vsram_rdev->constraints->min_uV;
++	int vsram_max_uV = vsram_rdev->constraints->max_uV;
++	int vgpu_uV, vsram_uV, vsram_target_uV;
++	int min_uV = 0;
++	int max_uV = INT_MAX;
++	int ret;
++
++	vgpu_uV = regulator_get_voltage_rdev(vgpu_rdev);
++	if (vgpu_uV < 0)
++		return vgpu_uV;
++
++	vsram_uV = regulator_get_voltage_rdev(vsram_rdev);
++	if (vsram_uV < 0)
++		return vsram_uV;
++
++	ret = regulator_check_consumers(vgpu_rdev, &min_uV, &max_uV, state);
++	if (ret < 0)
++		return ret;
++
++	if (min_uV == 0)
++		min_uV = vgpu_uV;
++
++	ret = regulator_check_voltage(vgpu_rdev, &min_uV, &max_uV);
++	if (ret < 0)
++		return ret;
++
++	vsram_target_uV = max(vsram_min_uV, min_uV);
++	if (vsram_target_uV > vsram_max_uV)
++		return -EINVAL;
++
++	while (vgpu_uV != min_uV || vsram_uV != vsram_target_uV) {
++		if (vgpu_uV < min_uV || vsram_uV < vsram_target_uV) {
++			vsram_uV = min(vsram_target_uV,
++				       max(vsram_min_uV, vgpu_uV + max_spread));
++			ret = regulator_set_voltage_rdev(vsram_rdev, vsram_uV,
++							 vsram_max_uV, state);
++			if (ret)
++				return ret;
++
++			vgpu_uV = min(min_uV, vsram_uV);
++			ret = regulator_set_voltage_rdev(vgpu_rdev, vgpu_uV,
++							 max_uV, state);
++		} else {
++			if (vsram_uV > vsram_min_uV)
++				vgpu_uV = min(vgpu_uV,
++					      max(min_uV, vsram_uV - max_spread));
++			else
++				vgpu_uV = min_uV;
++			ret = regulator_set_voltage_rdev(vgpu_rdev, vgpu_uV,
++							 vgpu_rdev->constraints->max_uV,
++							 state);
++			if (ret)
++				return ret;
++
++			vsram_uV = max(vsram_min_uV, vgpu_uV);
++			ret = regulator_set_voltage_rdev(vsram_rdev, vsram_uV,
++							 vsram_max_uV, state);
++		}
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ /*
+  * We currently support only couples of not more than two vregs and
+  * modify the vsram voltage only when changing voltage of vgpu.
+@@ -42,6 +121,9 @@ static int mediatek_regulator_balance_voltage(struct regulator_coupler *coupler,
+ 	int max_uV = INT_MAX;
+ 	int ret;
+ 
++	if (mrc->vsram_equal && state == PM_SUSPEND_ON)
++		return mediatek_regulator_balance_equal(mrc, state);
++
+ 	/*
+ 	 * If the target device is on, setting the SRAM voltage directly
+ 	 * is not supported as it scales through its coupled supply voltage.
+@@ -119,6 +201,8 @@ static int mediatek_regulator_attach(struct regulator_coupler *coupler,
+ 		mrc->vsram_rdev = rdev;
+ 	} else if (!strstr(rdev_name, "vgpu") && !strstr(rdev_name, "Vgpu")) {
+ 		return 1;
++	} else {
++		mrc->vgpu_rdev = rdev;
+ 	}
+ 
+ 	return 0;
+@@ -131,6 +215,8 @@ static int mediatek_regulator_detach(struct regulator_coupler *coupler,
+ 
+ 	if (rdev == mrc->vsram_rdev)
+ 		mrc->vsram_rdev = NULL;
++	if (rdev == mrc->vgpu_rdev)
++		mrc->vgpu_rdev = NULL;
+ 
+ 	return 0;
+ }
+@@ -145,7 +231,10 @@ static struct mediatek_regulator_coupler mediatek_coupler = {
+ 
+ static int mediatek_regulator_coupler_init(void)
+ {
+-	if (!of_machine_is_compatible("mediatek,mt8183") &&
++	mediatek_coupler.vsram_equal = of_machine_is_compatible("mediatek,mt6789");
++
++	if (!mediatek_coupler.vsram_equal &&
++	    !of_machine_is_compatible("mediatek,mt8183") &&
+ 	    !of_machine_is_compatible("mediatek,mt8186") &&
+ 	    !of_machine_is_compatible("mediatek,mt8188") &&
+ 	    !of_machine_is_compatible("mediatek,mt8189") &&

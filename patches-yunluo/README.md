@@ -1,10 +1,10 @@
 # Kernel patches for the Xiaomi Redmi Pad (yunluo)
 
-263 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
+264 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
 
 | Series | Patches | Content |
 |---|---|---|
-| `mainline/` | 232 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
+| `mainline/` | 233 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
 | `local/` | 24 | workarounds and test aids that make sense only here |
 | `android/` | 7 | patches of the Android common kernel and three for Android |
 
@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v33-mainline`, `yunluo-7.4-v33-local` and `yunluo-7.4-v33` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v36-mainline`, `yunluo-7.4-v36-local` and `yunluo-7.4-v36` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -27,27 +27,27 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
 
   ```
   cd patches-yunluo/mainline
-  git am 0030-* 0032-* 0033-* 0034-* 0123-* 0124-* 0125-* 0127-* 0128-*
+  git am 0030-* 0032-* 0033-* 0034-* 0124-* 0125-* 0126-* 0128-* 0129-*
   ```
 
-- 0001–0050, 0200–0201 and 0226 do not need the MT6789. Each of these groups applies to v7.4 alone.
+- 0001–0050, 0201–0202 and 0227 do not need the MT6789. Each of these groups applies to v7.4 alone.
 - Inside a group keep the order. Bindings come before the driver that uses them.
 - `Works only with` names patches which the group does not need to build, but to do something useful on this tablet.
 - A corrected fault is corrected in the patch that brought it in. No patch of `mainline/` repairs an earlier one.
 
 ## Checks
 
-- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0100` to `0108` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
+- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0100` to `0109` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
 - Every group of `mainline/` was applied to v7.4 with nothing but the patches under `Apply first`; an earlier state of the series was also built that way, for the devicetree with the `dtb`.
 - In `qemu/` the driver tests passed with this series, except `hotspot-test.py`, which passed with an earlier state. The tests cover drivers with modelled hardware, not the tablet itself. No test there covers the video decoder. The open WiFi driver is covered by `hotspot-test.py` only, and the source of its simulated radio, `funk-emu`, is not in this repository.
-- On the tablet this series ran start, sleep, charging at a computer, WiFi scan, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9. Hotspot and Bluetooth ran with an earlier state.
+- On the tablet this series ran start, sleep, charging at a computer, WiFi scan, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9. Hotspot and Bluetooth ran with an earlier state. 0101 and the fuse value for the USB PHY in the MT6789 devicetree are newer and have only been compiled. The three values were set by hand on the running tablet, USB kept working.
 - `dt_binding_check` for all changed bindings and `dtbs_check` for both trees of the tablet report nothing.
 - `checkpatch.pl --strict` for `mainline/` and `local/`: the own patches lack the `Signed-off-by`, only a human can give it. New drivers lack an entry in `MAINTAINERS` for the same reason (`FILE_PATH_CHANGES`). What else is left is on purpose or wrong:
   - `mainline/0050`, `PARENTHESIS_ALIGNMENT`: the lines only move, they keep their indentation.
   - `mainline/0061`, `BIT_MACRO`: the new flag is written like the twelve above it.
-  - `mainline/0193`, `EMBEDDED_FILENAME`: the path names the file of the vendor kernel.
-  - `mainline/0206`, `UNCOMMENTED_DEFINITION`: the comment above the structure describes the mutex.
-  - `mainline/0227`, `TRAILING_STATEMENTS`: the lines in `v4l2-ioctl.c` are written like the ones around them.
+  - `mainline/0194`, `EMBEDDED_FILENAME`: the path names the file of the vendor kernel.
+  - `mainline/0207`, `UNCOMMENTED_DEFINITION`: the comment above the structure describes the mutex.
+  - `mainline/0228`, `TRAILING_STATEMENTS`: the lines in `v4l2-ioctl.c` are written like the ones around them.
   - `local/0018`, `LONG_LINE`: the command line is one string.
   - `local/0021`, `UNDOCUMENTED_DT_STRING`: `restricted-dma-pool` is documented in dt-schema, not in the kernel.
 - The code of others in `android/` is unchanged, also in its style.
@@ -56,7 +56,7 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
 ## Authors and origin
 
 - Patches of sysretq0 come from <https://github.com/sysretq0/advan-x1-mainline> and keep author, date and `Signed-off-by`. sysretq0 signed the original only. Lines in brackets behind the `Signed-off-by` say what was squashed, split, corrected or written anew, and what of it was tested. Corrections are folded in, because a patch that is known to be wrong cannot be sent. New functions, such as C-PHY, HEVC and VP9, are patches of their own.
-- To see what was changed, compare with the repository of sysretq0. The largest changes are in 0136 (video decoder), 0124 (DSI) and 0052 (clocks).
+- To see what was changed, compare with the repository of sysretq0. The largest changes are in 0137 (video decoder), 0125 (DSI) and 0052 (clocks).
 - The other patches are by damnms. Claude Code (Anthropic) wrote their code and texts; every patch says that in its description, as `Documentation/process/generated-content.rst` asks for. They have no `Signed-off-by`: only a human can give it.
 - Code or values from the kernel sources of Xiaomi and MediaTek (GPL-2.0) are named with file and copyright in the patch or in the file.
 
@@ -341,7 +341,7 @@ Lists: `linux-scsi@vger.kernel.org`
 |---|---|---|
 | 0050 | scsi: ufs: mediatek: Set the adapt type only since UniPro 1.8 | damnms |
 
-**Support for the MT6789 and the tablet, 0051–0199**
+**Support for the MT6789 and the tablet, 0051–0200**
 
 ### 0051–0057 clocks
 
@@ -517,9 +517,9 @@ Lists: `devicetree@vger.kernel.org`, `linux-input@vger.kernel.org`
 |---|---|---|
 | 0096 | dt-bindings: input: mediatek,mt6779-keypad: Add MT6789 | damnms |
 
-### 0097–0101 USB PHY and controller
+### 0097–0102 USB PHY and controller
 
-Status: 0099: **ready for a human review**. 0100: **gaps**, tested in QEMU only. The others: **patches of sysretq0, needs their agreement**.
+Status: 0099: **ready for a human review**. 0100: **gaps**, tested in QEMU only. 0101: **gaps**, compiled only. The others: **patches of sysretq0, needs their agreement**.
 
 Lists: `devicetree@vger.kernel.org`, `linux-phy@lists.infradead.org`, `linux-usb@vger.kernel.org`
 
@@ -529,11 +529,12 @@ Lists: `devicetree@vger.kernel.org`, `linux-phy@lists.infradead.org`, `linux-usb
 | 0098 | phy: mediatek: tphy: Add MT6789 USB2 PHY wakeup and OTG session forcing | sysretq0 |
 | 0099 | phy: mediatek: tphy: Put the USB2 PHY of MT6789 into suspend when off | damnms |
 | 0100 | phy: mediatek: tphy: Report the end of a session on MT6789 | damnms |
-| 0101 | dt-bindings: usb: mediatek,musb: Add MT6789 compatible | sysretq0 |
+| 0101 | phy: mediatek: tphy: Use the vendor settings for the MT6789 USB2 PHY | damnms |
+| 0102 | dt-bindings: usb: mediatek,musb: Add MT6789 compatible | sysretq0 |
 
-### 0102–0107 USB host
+### 0103–0108 USB host
 
-Status: **gaps, see text**. The port controller works as a device on the tablet, host mode with a USB headset. The way back from the host role ran only with simulated chips. 0105 to 0107 change MT2701, MT7623 and MT8516, too.
+Status: **gaps, see text**. The port controller works as a device on the tablet, host mode with a USB headset. The way back from the host role ran only with simulated chips. 0106 to 0108 change MT2701, MT7623 and MT8516, too.
 
 Apply first: 0046
 
@@ -543,28 +544,28 @@ Lists: `devicetree@vger.kernel.org`, `linux-usb@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0102 | dt-bindings: usb: mediatek,musb: Allow a connector of another device | damnms |
-| 0103 | usb: typec: wusb3801: Tell the USB controller its role | damnms |
-| 0104 | usb: musb: Add a way for role switches to change the role | damnms |
-| 0105 | usb: musb: mediatek: Do not change the role through the sysfs file | damnms |
-| 0106 | usb: musb: mediatek: Fix the role switch | damnms |
-| 0107 | usb: musb: mediatek: Add the reset of the controller | damnms |
+| 0103 | dt-bindings: usb: mediatek,musb: Allow a connector of another device | damnms |
+| 0104 | usb: typec: wusb3801: Tell the USB controller its role | damnms |
+| 0105 | usb: musb: Add a way for role switches to change the role | damnms |
+| 0106 | usb: musb: mediatek: Do not change the role through the sysfs file | damnms |
+| 0107 | usb: musb: mediatek: Fix the role switch | damnms |
+| 0108 | usb: musb: mediatek: Add the reset of the controller | damnms |
 
-### 0108–0110 USB during system sleep
+### 0109–0111 USB during system sleep
 
-Status: **gaps, see text**. Works on the tablet; wakeup by cable is untested. 0108 is tested with 50 sleeps with the 26 MHz oscillator off.
+Status: **gaps, see text**. Works on the tablet; wakeup by cable is untested. 0109 is tested with 50 sleeps with the 26 MHz oscillator off.
 
-Apply first: 0046, 0103–0107
+Apply first: 0046, 0104–0108
 
 Lists: `devicetree@vger.kernel.org`, `linux-usb@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0108 | usb: musb: mediatek: Support system sleep | damnms |
-| 0109 | dt-bindings: usb: wusb3801: Allow wakeup-source | damnms |
-| 0110 | usb: typec: wusb3801: Handle a changed port after the system resume | damnms |
+| 0109 | usb: musb: mediatek: Support system sleep | damnms |
+| 0110 | dt-bindings: usb: wusb3801: Allow wakeup-source | damnms |
+| 0111 | usb: typec: wusb3801: Handle a changed port after the system resume | damnms |
 
-### 0111–0114 MIPI TX PHY
+### 0112–0115 MIPI TX PHY
 
 Status: D-PHY: **patches of sysretq0, needs their agreement**. C-PHY: **ready for a human review**.
 
@@ -572,14 +573,14 @@ Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`, `linux-p
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0111 | dt-bindings: phy: mediatek: dsi-phy: Add MT6789 compatible | sysretq0 |
-| 0112 | phy: mediatek: mipi-dsi: Add MT6789 MIPI-TX PHY support | sysretq0 |
-| 0113 | dt-bindings: phy: mediatek,dsi-phy: Add phy-type for C-PHY | damnms |
-| 0114 | phy: mediatek: mipi-dsi: Support C-PHY on MT6789 | damnms |
+| 0112 | dt-bindings: phy: mediatek: dsi-phy: Add MT6789 compatible | sysretq0 |
+| 0113 | phy: mediatek: mipi-dsi: Add MT6789 MIPI-TX PHY support | sysretq0 |
+| 0114 | dt-bindings: phy: mediatek,dsi-phy: Add phy-type for C-PHY | damnms |
+| 0115 | phy: mediatek: mipi-dsi: Support C-PHY on MT6789 | damnms |
 
-### 0115–0125 display pipeline
+### 0116–0126 display pipeline
 
-Status: **patches of sysretq0, needs their agreement**, except 0116: **ready for a human review**. 0125 is unused on this tablet.
+Status: **patches of sysretq0, needs their agreement**, except 0117: **ready for a human review**. 0126 is unused on this tablet.
 
 Apply first: 0032–0034, 0051
 
@@ -587,44 +588,44 @@ Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0115 | dt-bindings: display: mediatek: Add MT6789 compatibles | sysretq0 |
-| 0116 | dt-bindings: display: mediatek: ovl: Add memory-region, resets and paths | damnms |
-| 0117 | drm/mediatek: ovl: Add support for MT6789 | sysretq0 |
-| 0118 | drm/mediatek: rdma: Add support for MT6789 | sysretq0 |
-| 0119 | drm/mediatek: color: Add support for MT6789 | sysretq0 |
-| 0120 | drm/mediatek: ccorr: Add support for MT6789 | sysretq0 |
-| 0121 | drm/mediatek: aal: Add support for MT6789 | sysretq0 |
-| 0122 | drm/mediatek: gamma: Add support for MT6789 | sysretq0 |
-| 0123 | drm/mediatek: Add MT6789 display pipeline support | sysretq0 |
-| 0124 | drm/mediatek: dsi: Add support for MT6789 | sysretq0 |
-| 0125 | drm/mediatek: Support DSC 1.1 for DSI panels | sysretq0 |
+| 0116 | dt-bindings: display: mediatek: Add MT6789 compatibles | sysretq0 |
+| 0117 | dt-bindings: display: mediatek: ovl: Add memory-region, resets and paths | damnms |
+| 0118 | drm/mediatek: ovl: Add support for MT6789 | sysretq0 |
+| 0119 | drm/mediatek: rdma: Add support for MT6789 | sysretq0 |
+| 0120 | drm/mediatek: color: Add support for MT6789 | sysretq0 |
+| 0121 | drm/mediatek: ccorr: Add support for MT6789 | sysretq0 |
+| 0122 | drm/mediatek: aal: Add support for MT6789 | sysretq0 |
+| 0123 | drm/mediatek: gamma: Add support for MT6789 | sysretq0 |
+| 0124 | drm/mediatek: Add MT6789 display pipeline support | sysretq0 |
+| 0125 | drm/mediatek: dsi: Add support for MT6789 | sysretq0 |
+| 0126 | drm/mediatek: Support DSC 1.1 for DSI panels | sysretq0 |
 
-### 0126–0127 DSI C-PHY
+### 0127–0128 DSI C-PHY
 
-Status: **gaps, see text**. 0127 calculates the timing in its own file. `mediatek,cphy-hs-trail` needs an opinion from the binding maintainers: it is a property of the panel.
+Status: **gaps, see text**. 0128 calculates the timing in its own file. `mediatek,cphy-hs-trail` needs an opinion from the binding maintainers: it is a property of the panel.
 
-Apply first: 0032–0034, 0123–0125
+Apply first: 0032–0034, 0124–0126
 
 Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0126 | dt-bindings: display: mediatek: dsi: Add mediatek,cphy-hs-trail | damnms |
-| 0127 | drm/mediatek: dsi: Support C-PHY on MT6789 | damnms |
+| 0127 | dt-bindings: display: mediatek: dsi: Add mediatek,cphy-hs-trail | damnms |
+| 0128 | drm/mediatek: dsi: Support C-PHY on MT6789 | damnms |
 
-### 0128 60 Hz
+### 0129 60 Hz
 
 Status: **ready for a human review**. Works on the tablet, 150 switches without a message; brightness and flicker not judged by eye. Only on for MT6789.
 
-Apply first: 0030, 0032–0034, 0123–0125, 0127
+Apply first: 0030, 0032–0034, 0124–0126, 0128
 
 Lists: `dri-devel@lists.freedesktop.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0128 | drm/mediatek: Change the refresh rate without a modeset | damnms |
+| 0129 | drm/mediatek: Change the refresh rate without a modeset | damnms |
 
-### 0129–0130 panel
+### 0130–0131 panel
 
 Status: **gaps, see text**. Support for the chip exists in `panel-novatek-nt36523.c`; the patch says why this is a driver of its own, expect the question again. The two panels of the vendor `0x44` were only compared with the tables of the vendor kernel in QEMU.
 
@@ -632,49 +633,49 @@ Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0129 | dt-bindings: display: panel: Add the Xiaomi Redmi Pad panels | damnms |
-| 0130 | drm/panel: Add driver for the Xiaomi Redmi Pad panels | damnms |
+| 0130 | dt-bindings: display: panel: Add the Xiaomi Redmi Pad panels | damnms |
+| 0131 | drm/panel: Add driver for the Xiaomi Redmi Pad panels | damnms |
 
-### 0131–0134 touchscreen
+### 0132–0135 touchscreen
 
-Status: **gaps, see text**. NT36xxx drivers of other authors were posted several times and not merged: [v10 for I2C](https://lore.kernel.org/lkml/20230808-topic-nt36xxx-v10-1-dd135dfa0b5e@linaro.org/T/), [RFC for SPI](https://patchwork.kernel.org/project/linux-input/cover/20241015-nt36xxx-v1-0-3919d0bffee6@gmail.com/). Look for a common driver first. The firmware is not in linux-firmware. 0133 and 0134 wake the tablet by a double tap, tested on the tablet. Only the panel patch in `local/` makes use of `keep_power`; without it the panel stays powered anyway.
+Status: **gaps, see text**. NT36xxx drivers of other authors were posted several times and not merged: [v10 for I2C](https://lore.kernel.org/lkml/20230808-topic-nt36xxx-v10-1-dd135dfa0b5e@linaro.org/T/), [RFC for SPI](https://patchwork.kernel.org/project/linux-input/cover/20241015-nt36xxx-v1-0-3919d0bffee6@gmail.com/). Look for a common driver first. The firmware is not in linux-firmware. 0134 and 0135 wake the tablet by a double tap, tested on the tablet. Only the panel patch in `local/` makes use of `keep_power`; without it the panel stays powered anyway.
 
 Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`, `linux-input@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0131 | dt-bindings: input: touchscreen: Add Novatek NT36523 | damnms |
-| 0132 | Input: Add driver for the Novatek NT36523 touch controller | damnms |
-| 0133 | drm/panel: Let a follower keep the panel powered | damnms |
-| 0134 | Input: nt36523 - wake up on a double tap | damnms |
+| 0132 | dt-bindings: input: touchscreen: Add Novatek NT36523 | damnms |
+| 0133 | Input: Add driver for the Novatek NT36523 touch controller | damnms |
+| 0134 | drm/panel: Let a follower keep the panel powered | damnms |
+| 0135 | Input: nt36523 - wake up on a double tap | damnms |
 
-### 0135–0138 video decoder
+### 0136–0139 video decoder
 
-Status: 0135, 0136: **patches of sysretq0, needs their agreement**. 0137, 0138: **gaps, see text**. The checks of the stream and system sleep are tested in QEMU only. Needs reports of `v4l2-compliance` and `fluster`. HEVC and VP9 have no documentation as a source. Expect the question why this is not part of the existing `vcodec/decoder`.
+Status: 0136, 0137: **patches of sysretq0, needs their agreement**. 0138, 0139: **gaps, see text**. The checks of the stream and system sleep are tested in QEMU only. Needs reports of `v4l2-compliance` and `fluster`. HEVC and VP9 have no documentation as a source. Expect the question why this is not part of the existing `vcodec/decoder`.
 
 Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0135 | dt-bindings: media: Add MediaTek MT6789 stateless video decoder | sysretq0 |
-| 0136 | media: mediatek: Add MT6789 stateless H.264 video decoder driver | sysretq0 |
-| 0137 | media: mediatek: mt6789-vdec: Add HEVC | damnms |
-| 0138 | media: mediatek: mt6789-vdec: Add VP9 | damnms |
+| 0136 | dt-bindings: media: Add MediaTek MT6789 stateless video decoder | sysretq0 |
+| 0137 | media: mediatek: Add MT6789 stateless H.264 video decoder driver | sysretq0 |
+| 0138 | media: mediatek: mt6789-vdec: Add HEVC | damnms |
+| 0139 | media: mediatek: mt6789-vdec: Add VP9 | damnms |
 
-### 0139–0140 H.264 encoder
+### 0140–0141 H.264 encoder
 
 Status: **gaps, see text**. Works on the tablet up to 1080p. The bandwidth is that of the lowest rate, the only one it uses. The register values come from recordings of the driver of the vendor.
 
-Apply first: 0136–0138
+Apply first: 0137–0139
 
 Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0139 | dt-bindings: media: Add MediaTek MT6789 video encoder | damnms |
-| 0140 | media: mediatek: Add MT6789 H.264 encoder driver | damnms |
+| 0140 | dt-bindings: media: Add MediaTek MT6789 video encoder | damnms |
+| 0141 | media: mediatek: Add MT6789 H.264 encoder driver | damnms |
 
-### 0141–0143 SY6970 charger
+### 0142–0144 SY6970 charger
 
 Status: **gaps, see text**. The charge behaviour as a kernel internal interface needs a discussion.
 
@@ -682,37 +683,37 @@ Lists: `devicetree@vger.kernel.org`, `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0141 | dt-bindings: power: supply: bq25890: Add Silergy SY6970 | damnms |
-| 0142 | power: supply: bq25890: Let a battery driver stop the charging | damnms |
-| 0143 | power: supply: bq25890: Add support for the Silergy SY6970 | damnms |
+| 0142 | dt-bindings: power: supply: bq25890: Add Silergy SY6970 | damnms |
+| 0143 | power: supply: bq25890: Let a battery driver stop the charging | damnms |
+| 0144 | power: supply: bq25890: Add support for the Silergy SY6970 | damnms |
 
-### 0144–0145 USB port type
+### 0145–0146 USB port type
 
-Status: **gaps, see text**. The detection works on the tablet at a computer and with one charger. 0144 adds a PHY mode for one user, expect a discussion.
+Status: **gaps, see text**. The detection works on the tablet at a computer and with one charger. 0145 adds a PHY mode for one user, expect a discussion.
 
-Apply first: 0043, 0141–0143
+Apply first: 0043, 0142–0144
 
 Lists: `devicetree@vger.kernel.org`, `linux-phy@lists.infradead.org`, `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0144 | phy: mediatek: tphy: Let a charger use the USB data lines | damnms |
-| 0145 | power: supply: bq25890: Find out the USB port type with the SY6970 | damnms |
+| 0145 | phy: mediatek: tphy: Let a charger use the USB data lines | damnms |
+| 0146 | power: supply: bq25890: Find out the USB port type with the SY6970 | damnms |
 
-### 0146–0147 SY6970 boost mode
+### 0147–0148 SY6970 boost mode
 
 Status: **gaps, see text**. Tested only with simulated chips.
 
-Apply first: 0043, 0141–0145
+Apply first: 0043, 0142–0146
 
 Lists: `devicetree@vger.kernel.org`, `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0146 | dt-bindings: power: supply: bq25890: Add the VBUS regulator | damnms |
-| 0147 | power: supply: bq25890: Allow the boost mode of the SY6970 | damnms |
+| 0147 | dt-bindings: power: supply: bq25890: Add the VBUS regulator | damnms |
+| 0148 | power: supply: bq25890: Allow the boost mode of the SY6970 | damnms |
 
-### 0148–0149 battery
+### 0149–0150 battery
 
 Status: **gaps, see text**. A driver for one tablet, its node describes no single chip. Expect the request to use generic parts. Cold and heat were only simulated, the check of the counter against the charger is open.
 
@@ -720,10 +721,10 @@ Lists: `devicetree@vger.kernel.org`, `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0148 | dt-bindings: power: supply: Add the Xiaomi Redmi Pad battery | damnms |
-| 0149 | power: supply: Add driver for the Xiaomi Redmi Pad battery | damnms |
+| 0149 | dt-bindings: power: supply: Add the Xiaomi Redmi Pad battery | damnms |
+| 0150 | power: supply: Add driver for the Xiaomi Redmi Pad battery | damnms |
 
-### 0150–0152 SIA8159 amplifier
+### 0151–0153 SIA8159 amplifier
 
 Status: **gaps, see text**. No datasheet. The register values are those of one board.
 
@@ -731,11 +732,11 @@ Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0150 | dt-bindings: vendor-prefixes: Add SI-IN | damnms |
-| 0151 | ASoC: dt-bindings: Add SI-IN SIA8159 | damnms |
-| 0152 | ASoC: codecs: Add driver for the SI-IN SIA8159 amplifier | damnms |
+| 0151 | dt-bindings: vendor-prefixes: Add SI-IN | damnms |
+| 0152 | ASoC: dt-bindings: Add SI-IN SIA8159 | damnms |
+| 0153 | ASoC: codecs: Add driver for the SI-IN SIA8159 amplifier | damnms |
 
-### 0153–0157 audio front end and sound card
+### 0154–0158 audio front end and sound card
 
 Status: **gaps, see text**. Partly based on work of sysretq0.
 
@@ -743,13 +744,13 @@ Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0153 | ASoC: dt-bindings: mt8186-afe-pcm: Add MT6789 | damnms |
-| 0154 | ASoC: mediatek: mt8186: Move what depends on the SoC to match data | damnms |
-| 0155 | ASoC: mediatek: mt8186: Support the audio front end of MT6789 | damnms |
-| 0156 | ASoC: dt-bindings: mediatek: Add MT6789 with MT6366 sound card | damnms |
-| 0157 | ASoC: mediatek: mt8186: Add machine driver for MT6789 with MT6366 | damnms |
+| 0154 | ASoC: dt-bindings: mt8186-afe-pcm: Add MT6789 | damnms |
+| 0155 | ASoC: mediatek: mt8186: Move what depends on the SoC to match data | damnms |
+| 0156 | ASoC: mediatek: mt8186: Support the audio front end of MT6789 | damnms |
+| 0157 | ASoC: dt-bindings: mediatek: Add MT6789 with MT6366 sound card | damnms |
+| 0158 | ASoC: mediatek: mt8186: Add machine driver for MT6789 with MT6366 | damnms |
 
-### 0158–0159 camera interface
+### 0159–0160 camera interface
 
 Status: **gaps, see text**. Photos and recordings with both cameras work on the tablet, streaming across system sleep was tested in QEMU only. A debugfs file shows the registers. Needs a report of `v4l2-compliance`. MediaTek's SENINF and CAMSV drivers for MT8365 (ISP 3.0) were posted, but are not in this tree; compare first.
 
@@ -757,10 +758,10 @@ Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0158 | dt-bindings: media: Add MediaTek MT6789 camera interface | damnms |
-| 0159 | media: mediatek: Add MT6789 camera interface driver | damnms |
+| 0159 | dt-bindings: media: Add MediaTek MT6789 camera interface | damnms |
+| 0160 | media: mediatek: Add MT6789 camera interface driver | damnms |
 
-### 0160–0161 accelerometer
+### 0161–0162 accelerometer
 
 Status: **gaps, see text**. Tested with a variant only, which has no public data sheet. FIFO and events are missing. Step counting is missing: whether the chip can do it is unknown, and it would need a configuration file of Bosch. None with a license is known for the ID `0x10`.
 
@@ -768,10 +769,10 @@ Lists: `devicetree@vger.kernel.org`, `linux-iio@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0160 | dt-bindings: iio: accel: Add Bosch BMA422 | damnms |
-| 0161 | iio: accel: Add driver for Bosch BMA4xx | damnms |
+| 0161 | dt-bindings: iio: accel: Add Bosch BMA422 | damnms |
+| 0162 | iio: accel: Add driver for Bosch BMA4xx | damnms |
 
-### 0162–0163 light sensor
+### 0163–0164 light sensor
 
 Status: **gaps, see text**. Illuminance is not compared with a light meter. `bu27034` is a close relative; expect the question about a common driver.
 
@@ -779,10 +780,10 @@ Lists: `devicetree@vger.kernel.org`, `linux-iio@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0162 | dt-bindings: iio: light: Add ROHM BU27030 | damnms |
-| 0163 | iio: light: Add driver for ROHM BU27030 | damnms |
+| 0163 | dt-bindings: iio: light: Add ROHM BU27030 | damnms |
+| 0164 | iio: light: Add driver for ROHM BU27030 | damnms |
 
-### 0164–0165 RTC base year
+### 0165–0166 RTC base year
 
 Status: **gaps, see text**. `start-year` exists and does something else. Expect an objection against a second property.
 
@@ -790,10 +791,10 @@ Lists: `devicetree@vger.kernel.org`, `linux-pm@vger.kernel.org`, `linux-rtc@vger
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0164 | dt-bindings: mfd: mediatek,mt6397: Add mediatek,base-year to the RTC | damnms |
-| 0165 | rtc: mt6397: Support another base year | damnms |
+| 0165 | dt-bindings: mfd: mediatek,mt6397: Add mediatek,base-year to the RTC | damnms |
+| 0166 | rtc: mt6397: Support another base year | damnms |
 
-### 0166–0167 deep idle and suspend
+### 0167–0168 deep idle and suspend
 
 Status: **gaps, see text**. The tablet sleeps and wakes up with it, with the 26 MHz oscillator off. The calls into the firmware come from the vendor kernel.
 
@@ -801,93 +802,93 @@ Lists: `devicetree@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0166 | dt-bindings: firmware: Add MediaTek MT6789 low power management | damnms |
-| 0167 | soc: mediatek: Add a low power management driver | damnms |
+| 0167 | dt-bindings: firmware: Add MediaTek MT6789 low power management | damnms |
+| 0168 | soc: mediatek: Add a low power management driver | damnms |
 
-### 0168–0173 CONNSYS
+### 0169–0174 CONNSYS
 
-Status: **gaps, see text**. 0169 is useful alone. The firmware is not in linux-firmware, it comes from the tablet. WLAN needs a few commands which only the Bluetooth driver can send, and the CONNSYS sleeps only after another one; expect a discussion about this interface and about the break of the serial port as the wakeup line. The debugfs switch is an aid for the bring-up.
+Status: **gaps, see text**. 0170 is useful alone. The firmware is not in linux-firmware, it comes from the tablet. WLAN needs a few commands which only the Bluetooth driver can send, and the CONNSYS sleeps only after another one; expect a discussion about this interface and about the break of the serial port as the wakeup line. The debugfs switch is an aid for the bring-up.
 
-Apply first: 0051, 0116
+Apply first: 0051, 0117
 
 Lists: `devicetree@vger.kernel.org`, `linux-serial@vger.kernel.org`, `linux-watchdog@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0168 | dt-bindings: reset: mt6789: Add the reset of the CONNSYS MCU | damnms |
-| 0169 | watchdog: mtk_wdt: Add the resets of the MT6789 | damnms |
-| 0170 | dt-bindings: serial: 8250: Add MT6789 BTIF | damnms |
-| 0171 | serial: 8250_of: Set up the BTIF of the MT6789 | damnms |
-| 0172 | dt-bindings: soc: mediatek: Add the MT6789 CONNSYS | damnms |
-| 0173 | soc: mediatek: Add a driver for the CONNSYS of the MT6789 | damnms |
+| 0169 | dt-bindings: reset: mt6789: Add the reset of the CONNSYS MCU | damnms |
+| 0170 | watchdog: mtk_wdt: Add the resets of the MT6789 | damnms |
+| 0171 | dt-bindings: serial: 8250: Add MT6789 BTIF | damnms |
+| 0172 | serial: 8250_of: Set up the BTIF of the MT6789 | damnms |
+| 0173 | dt-bindings: soc: mediatek: Add the MT6789 CONNSYS | damnms |
+| 0174 | soc: mediatek: Add a driver for the CONNSYS of the MT6789 | damnms |
 
-### 0174–0175 Bluetooth
+### 0175–0176 Bluetooth
 
 Status: **gaps, see text**. Tested on the tablet: setup, scan, off, sleep. Not tested: pairing and audio. The driver reads the factory data `BT_Addr` as a firmware file; expect the question about NVMEM.
 
-Apply first: 0173
+Apply first: 0174
 
-Works only with: 0168–0173
+Works only with: 0169–0174
 
 Lists: `devicetree@vger.kernel.org`, `linux-bluetooth@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0174 | dt-bindings: net: bluetooth: mediatek,mt7622: Add MT6789 | damnms |
-| 0175 | Bluetooth: btmtkuart: Add support for the MT6789 | damnms |
+| 0175 | dt-bindings: net: bluetooth: mediatek,mt7622: Add MT6789 | damnms |
+| 0176 | Bluetooth: btmtkuart: Add support for the MT6789 | damnms |
 
-### 0176–0184 WLAN
+### 0177–0185 WLAN
 
 Status: **gaps, see text**. Tested on the tablet: scan, connect, throughput, sleep, start of an AP on 2.4 and 5 GHz, also beside a connection, and of a Wi-Fi Direct group. Not tested: any device that connects to them. The channels and power limits of 232 countries are a table in the driver; expect the request to use the regulatory database and the power limits of the devicetree. The module cannot be removed cleanly after a long sleep. Radar detection is missing.
 
-Apply first: 0173
+Apply first: 0174
 
-Works only with: 0168–0175
+Works only with: 0169–0176
 
 Lists: `devicetree@vger.kernel.org`, `linux-wireless@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0176 | dt-bindings: net: wireless: mt76: Add MT6789 | damnms |
-| 0177 | wifi: mt76: mt7615: add support for the MT6789 | damnms |
-| 0178 | wifi: mt76: mt7615: connect with the MT6789 | damnms |
-| 0179 | wifi: mt76: mt7615: let the MT6789 sleep | damnms |
-| 0180 | wifi: mt76: mt7615: look for known networks on the MT6789 | damnms |
-| 0181 | wifi: mt76: mt7615: give every peer of the MT6789 its own number | damnms |
-| 0182 | wifi: mt76: mt7615: use channel contexts for the MT6789 | damnms |
-| 0183 | wifi: mt76: mt7615: add AP mode for the MT6789 | damnms |
-| 0184 | wifi: mt76: mt7615: add Wi-Fi Direct for the MT6789 | damnms |
+| 0177 | dt-bindings: net: wireless: mt76: Add MT6789 | damnms |
+| 0178 | wifi: mt76: mt7615: add support for the MT6789 | damnms |
+| 0179 | wifi: mt76: mt7615: connect with the MT6789 | damnms |
+| 0180 | wifi: mt76: mt7615: let the MT6789 sleep | damnms |
+| 0181 | wifi: mt76: mt7615: look for known networks on the MT6789 | damnms |
+| 0182 | wifi: mt76: mt7615: give every peer of the MT6789 its own number | damnms |
+| 0183 | wifi: mt76: mt7615: use channel contexts for the MT6789 | damnms |
+| 0184 | wifi: mt76: mt7615: add AP mode for the MT6789 | damnms |
+| 0185 | wifi: mt76: mt7615: add Wi-Fi Direct for the MT6789 | damnms |
 
-### 0185–0188 devicetree
+### 0186–0189 devicetree
 
-Status: **gaps, see text**. Goes after all bindings. Split it: a minimal board first, then one patch per function. The states of 0187 were measured on the tablet; those for the running system saved nothing there, it hardly ever entered them. `local` switches the idle states off by default. The latencies come from the vendor kernel.
+Status: **gaps, see text**. Goes after all bindings. Split it: a minimal board first, then one patch per function. The states of 0188 were measured on the tablet; those for the running system saved nothing there, it hardly ever entered them. `local` switches the idle states off by default. The latencies come from the vendor kernel.
 
-Apply first: 0051, 0058, 0060, 0075, 0084, 0116, 0168
+Apply first: 0051, 0058, 0060, 0075, 0084, 0117, 0169
 
 Lists: `devicetree@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0185 | dt-bindings: arm: mediatek: Add Xiaomi Redmi Pad | damnms |
-| 0186 | arm64: dts: mediatek: Add MT6789 | damnms |
-| 0187 | arm64: dts: mediatek: mt6789: Add the deep idle states | damnms |
-| 0188 | arm64: dts: mediatek: Add Xiaomi Redmi Pad | damnms |
+| 0186 | dt-bindings: arm: mediatek: Add Xiaomi Redmi Pad | damnms |
+| 0187 | arm64: dts: mediatek: Add MT6789 | damnms |
+| 0188 | arm64: dts: mediatek: mt6789: Add the deep idle states | damnms |
+| 0189 | arm64: dts: mediatek: Add Xiaomi Redmi Pad | damnms |
 
-### 0189–0191 analog audio on USB-C
+### 0190–0192 analog audio on USB-C
 
 Status: **gaps, see text**. Tested in QEMU with simulated chips. On the tablet the switch goes to audio and back to USB, not tested with an adapter. The differences of the ET7480 and the DIO4480 come from the vendor kernel, no data sheet is public. The chip on the tablet has the ID 0x49, its maker is unknown.
 
-Apply first: 0046, 0103
+Apply first: 0046, 0104
 
 Lists: `devicetree@vger.kernel.org`, `linux-usb@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0189 | dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480 | damnms |
-| 0190 | usb: typec: fsa4480: Add support for ET7480 and DIO4480 | damnms |
-| 0191 | usb: typec: wusb3801: Switch the connector for audio adapters | damnms |
+| 0190 | dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480 | damnms |
+| 0191 | usb: typec: fsa4480: Add support for ET7480 and DIO4480 | damnms |
+| 0192 | usb: typec: wusb3801: Switch the connector for audio adapters | damnms |
 
-### 0192–0194 accessory detection of the PMIC
+### 0193–0195 accessory detection of the PMIC
 
 Status: **gaps, see text**. Tested in QEMU with a simulated PMIC. On the tablet it sees the open line without an adapter, not tested with headphones. Only for boards with the analog audio on USB-C; a 3.5 mm jack needs the plug detection of the unit, which is missing.
 
@@ -897,40 +898,40 @@ Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0192 | dt-bindings: sound: Add the MediaTek MT6358 accessory detection | damnms |
-| 0193 | ASoC: codecs: Add a driver for the MT6358 accessory detection | damnms |
-| 0194 | mfd: mt6397: Add the accessory detection of the MT6358 | damnms |
+| 0193 | dt-bindings: sound: Add the MediaTek MT6358 accessory detection | damnms |
+| 0194 | ASoC: codecs: Add a driver for the MT6358 accessory detection | damnms |
+| 0195 | mfd: mt6397: Add the accessory detection of the MT6358 | damnms |
 
-### 0195–0196 headset jack of the sound card
+### 0196–0197 headset jack of the sound card
 
 Status: **gaps, see text**. On the tablet Android follows a report from a test module, for playback and recording. Not tested with headphones.
 
-Apply first: 0153–0157
+Apply first: 0154–0158
 
-Works only with: 0189–0194
+Works only with: 0190–0195
 
 Lists: `devicetree@vger.kernel.org`, `linux-sound@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0195 | ASoC: dt-bindings: mediatek,mt6789-mt6366: Add the accessory detection | damnms |
-| 0196 | ASoC: mediatek: mt6789-mt6366: Add a headset jack | damnms |
+| 0196 | ASoC: dt-bindings: mediatek,mt6789-mt6366: Add the accessory detection | damnms |
+| 0197 | ASoC: mediatek: mt6789-mt6366: Add a headset jack | damnms |
 
-### 0197–0199 devicetree for headphones and proximity sensor
+### 0198–0200 devicetree for headphones and proximity sensor
 
 Status: **gaps, see text**. Tested on the tablet, the headphones without an adapter. The electrodes of the proximity sensor come from a table in the vendor firmware, each has values of its own; how they change with a hand was not tested. The driver reports the difference to a running average, so a single read gives 0; with an event switched on the chip stays awake and the values move. Nothing uses them yet.
 
-Apply first: 0185–0188 and what they need, 0156, 0189, 0192, 0195
+Apply first: 0186–0189 and what they need, 0157, 0190, 0193, 0196
 
 Lists: `devicetree@vger.kernel.org`, `linux-iio@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0197 | arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add headphones | damnms |
-| 0198 | dt-bindings: iio: proximity: semtech,sx9324: Add SX9325 | damnms |
-| 0199 | arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add the proximity sensor | damnms |
+| 0198 | arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add headphones | damnms |
+| 0199 | dt-bindings: iio: proximity: semtech,sx9324: Add SX9325 | damnms |
+| 0200 | arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add the proximity sensor | damnms |
 
-### 0200–0201 DVFSRC and interconnect fixes
+### 0201–0202 DVFSRC and interconnect fixes
 
 Status: **ready for a human review**. Independent fixes, found while the MT6789 was added. Checked on the tablet as part of the whole series.
 
@@ -938,28 +939,28 @@ Lists: `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0200 | soc: mediatek: mtk-dvfsrc: Do not read past the OPP table | damnms |
-| 0201 | interconnect: mediatek: Use the bandwidth that the core works out | damnms |
+| 0201 | soc: mediatek: mtk-dvfsrc: Do not read past the OPP table | damnms |
+| 0202 | interconnect: mediatek: Use the bandwidth that the core works out | damnms |
 
-### 0202–0206 DVFSRC of the MT6789
+### 0203–0207 DVFSRC of the MT6789
 
-Status: **gaps, see text**. Measured on the tablet, the numbers are in [HARDWARE.md](../HARDWARE.md). The start without the SPM firmware (0205) was tested in QEMU only.
+Status: **gaps, see text**. Measured on the tablet, the numbers are in [HARDWARE.md](../HARDWARE.md). The start without the SPM firmware (0206) was tested in QEMU only.
 
-Apply first: 0200, 0201
+Apply first: 0201, 0202
 
 Lists: `devicetree@vger.kernel.org`, `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0202 | dt-bindings: soc: mediatek: dvfsrc: Add MT6789 | damnms |
-| 0203 | dt-bindings: regulator: mediatek,mt6873-dvfsrc-regulator: Add MT6789 | damnms |
-| 0204 | dt-bindings: interconnect: mediatek,mt8183-emi: Add MT6789 | damnms |
-| 0205 | soc: mediatek: mtk-dvfsrc: Add support for MT6789 | damnms |
-| 0206 | regulator: mtk-dvfsrc: Add support for MT6789 | damnms |
+| 0203 | dt-bindings: soc: mediatek: dvfsrc: Add MT6789 | damnms |
+| 0204 | dt-bindings: regulator: mediatek,mt6873-dvfsrc-regulator: Add MT6789 | damnms |
+| 0205 | dt-bindings: interconnect: mediatek,mt8183-emi: Add MT6789 | damnms |
+| 0206 | soc: mediatek: mtk-dvfsrc: Add support for MT6789 | damnms |
+| 0207 | regulator: mtk-dvfsrc: Add support for MT6789 | damnms |
 
-### 0207–0208 core voltage of the display domain, decoder clock
+### 0208–0209 core voltage of the display domain, decoder clock
 
-Status: **gaps, see text**. Tested on the tablet. 0207 asks for one fixed voltage, because the clocks behind the domain have fixed rates.
+Status: **gaps, see text**. Tested on the tablet. 0208 asks for one fixed voltage, because the clocks behind the domain have fixed rates.
 
 Apply first: 0051–0057, 0060–0062
 
@@ -967,46 +968,46 @@ Lists: `linux-clk@vger.kernel.org`, `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0207 | pmdomain: mediatek: Ask for a core voltage for the MT6789 display domain | damnms |
-| 0208 | clk: mediatek: mt6789: Do not pass the decoder rate on to the PLLs | damnms |
+| 0208 | pmdomain: mediatek: Ask for a core voltage for the MT6789 display domain | damnms |
+| 0209 | clk: mediatek: mt6789: Do not pass the decoder rate on to the PLLs | damnms |
 
-### 0209 memory bandwidth of the display
+### 0210 memory bandwidth of the display
 
 Status: **gaps, see text**. No underrun on the tablet. The bandwidth follows from the pixel clock and is made for the 60 Hz of this panel; a general version has to use the mode.
 
-Apply first: 0030–0035, 0051, 0115–0128
+Apply first: 0030–0035, 0051, 0116–0129
 
 Lists: `devicetree@vger.kernel.org`, `dri-devel@lists.freedesktop.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0209 | drm/mediatek: Ask for memory bandwidth | damnms |
+| 0210 | drm/mediatek: Ask for memory bandwidth | damnms |
 
-### 0210–0211 decoder follows the load
+### 0211–0212 decoder follows the load
 
 Status: **gaps, see text**. Tested on the tablet up to 1440p60. User space does not tell the frame rate, so the driver assumes 60 pictures per second.
 
-Apply first: 0135–0140
+Apply first: 0136–0141
 
 Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0210 | dt-bindings: media: mediatek,mt6789-vcodec-dec: Add operating points | damnms |
-| 0211 | media: mediatek: vcodec: mt6789: Scale the decoder with the load | damnms |
+| 0211 | dt-bindings: media: mediatek,mt6789-vcodec-dec: Add operating points | damnms |
+| 0212 | media: mediatek: vcodec: mt6789: Scale the decoder with the load | damnms |
 
-### 0212–0213 core voltage of the SD host
+### 0213–0214 core voltage of the SD host
 
-Status: **ready for a human review**. The request was tested in QEMU, and on the tablet with a microSD card. Without 0215 no devicetree uses it.
+Status: **ready for a human review**. The request was tested in QEMU, and on the tablet with a microSD card. Without 0216 no devicetree uses it.
 
 Lists: `devicetree@vger.kernel.org`, `linux-mmc@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0212 | dt-bindings: mmc: mtk-sd: Add a core supply for MT6789 | damnms |
-| 0213 | mmc: mtk-sd: Ask for a core voltage on MT6789 | damnms |
+| 0213 | dt-bindings: mmc: mtk-sd: Add a core supply for MT6789 | damnms |
+| 0214 | mmc: mtk-sd: Ask for a core voltage on MT6789 | damnms |
 
-### 0214 memory bandwidth of the CPU
+### 0215 memory bandwidth of the CPU
 
 Status: **gaps, see text**. Tested on the tablet. Expect the question why a cpufreq driver measures the load.
 
@@ -1014,53 +1015,53 @@ Lists: `linux-pm@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0214 | cpufreq: mediatek-hw: Ask for memory bandwidth | damnms |
+| 0215 | cpufreq: mediatek-hw: Ask for memory bandwidth | damnms |
 
-### 0215 devicetree for core voltage and memory rate
+### 0216 devicetree for core voltage and memory rate
 
-Status: **gaps, see text**. Goes after the bindings and drivers of 0202 to 0212.
+Status: **gaps, see text**. Goes after the bindings and drivers of 0203 to 0213.
 
-Apply first: 0185–0187 and what they need
+Apply first: 0186–0188 and what they need
 
 Lists: `devicetree@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0215 | arm64: dts: mediatek: mt6789: Scale core voltage and memory rate | damnms |
+| 0216 | arm64: dts: mediatek: mt6789: Scale core voltage and memory rate | damnms |
 
-### 0216–0220 weak battery
+### 0217–0221 weak battery
 
 Status: **gaps, see text**. Tested on the tablet with raised thresholds, not with an empty battery.
 
-Apply first: 0148, 0149, 0185–0188 and what they need, 0192–0194, 0197
+Apply first: 0149, 0150, 0186–0189 and what they need, 0193–0195, 0198
 
 Lists: `devicetree@vger.kernel.org`, `linux-pm@vger.kernel.org`, `mfd@lists.linux.dev`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0216 | dt-bindings: power: supply: Add MediaTek MT6358 battery limiter | damnms |
-| 0217 | power: supply: Add MediaTek MT6358 battery limiter | damnms |
-| 0218 | mfd: mt6397: Add the battery limiter of the MT6358 | damnms |
-| 0219 | arm64: dts: mediatek: mt6789: Add the GPU rate for a weak battery | damnms |
-| 0220 | arm64: dts: mediatek: yunluo: Slow down when the battery is weak | damnms |
+| 0217 | dt-bindings: power: supply: Add MediaTek MT6358 battery limiter | damnms |
+| 0218 | power: supply: Add MediaTek MT6358 battery limiter | damnms |
+| 0219 | mfd: mt6397: Add the battery limiter of the MT6358 | damnms |
+| 0220 | arm64: dts: mediatek: mt6789: Add the GPU rate for a weak battery | damnms |
+| 0221 | arm64: dts: mediatek: yunluo: Slow down when the battery is weak | damnms |
 
-### 0221–0225 GPU up to 1003 MHz
+### 0222–0226 GPU up to 1003 MHz
 
-Status: **gaps, see text**. Tested on the tablet: all ten rates, both supplies stay within the voltages of the vendor kernel; the order of the steps between them was checked in QEMU only. 1003 MHz computes and draws 4 % faster than 962 MHz. The bandwidth in 0225 comes from one drawing test on this tablet, other loads may need less.
+Status: **gaps, see text**. Tested on the tablet: all ten rates, both supplies stay within the voltages of the vendor kernel; the order of the steps between them was checked in QEMU only. 1003 MHz computes and draws 4 % faster than 962 MHz. The bandwidth in 0226 comes from one drawing test on this tablet, other loads may need less.
 
-Apply first: 0079–0082, 0185–0188 and what they need, 0197, 0215, 0219
+Apply first: 0079–0082, 0186–0189 and what they need, 0198, 0216, 0220
 
 Lists: `devicetree@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0221 | soc: mediatek: mtk-regulator-coupler: Add support for MT6789 | damnms |
-| 0222 | arm64: dts: mediatek: yunluo: Let the SRAM voltage follow the GPU | damnms |
-| 0223 | arm64: dts: mediatek: mt6789: Add the GPU rates up to 1003 MHz | damnms |
-| 0224 | dt-bindings: gpu: mali-bifrost: Add interconnects | damnms |
-| 0225 | arm64: dts: mediatek: mt6789: Ask for memory bandwidth for the GPU | damnms |
+| 0222 | soc: mediatek: mtk-regulator-coupler: Add support for MT6789 | damnms |
+| 0223 | arm64: dts: mediatek: yunluo: Let the SRAM voltage follow the GPU | damnms |
+| 0224 | arm64: dts: mediatek: mt6789: Add the GPU rates up to 1003 MHz | damnms |
+| 0225 | dt-bindings: gpu: mali-bifrost: Add interconnects | damnms |
+| 0226 | arm64: dts: mediatek: mt6789: Ask for memory bandwidth for the GPU | damnms |
 
-### 0226 UFS encryption fix
+### 0227 UFS encryption fix
 
 Status: **ready for a human review**. The engine runs on the tablet. Its failure was provoked in QEMU only, it was not seen on hardware.
 
@@ -1068,24 +1069,24 @@ Lists: `linux-scsi@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0226 | scsi: ufs: core: Refuse encrypted requests when the crypto engine is off | damnms |
+| 0227 | scsi: ufs: core: Refuse encrypted requests when the crypto engine is off | damnms |
 
-### 0227–0232 image signal processor
+### 0228–0233 image signal processor
 
-Status: **gaps, see text**. The scaler was tested on the tablet with both sensors and 8, 10 and 12 bits, 12 bits only with the rear one. The statistics, colours and noise reduction of the processor are missing. Some register bits were found by experiments, nobody but the vendor knows their full meaning. Needs a report of `v4l2-compliance`. MediaTek posted the pixel formats of 0227 with other drivers, compare with the newest version first.
+Status: **gaps, see text**. The scaler was tested on the tablet with both sensors and 8, 10 and 12 bits, 12 bits only with the rear one. The statistics, colours and noise reduction of the processor are missing. Some register bits were found by experiments, nobody but the vendor knows their full meaning. Needs a report of `v4l2-compliance`. MediaTek posted the pixel formats of 0228 with other drivers, compare with the newest version first.
 
-Apply first: 0158, 0159, 0185–0188 and what they need, 0197, 0215
+Apply first: 0159, 0160, 0186–0189 and what they need, 0198, 0216
 
 Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0227 | media: uapi: Add packed Full-G Bayer formats of MediaTek | damnms |
-| 0228 | dt-bindings: media: Add MediaTek MT6789 image signal processor | damnms |
-| 0229 | media: mt6789-camif: Separate the receiver from its output | damnms |
-| 0230 | media: mt6789-camif: Add the scaler of the image signal processor | damnms |
-| 0231 | arm64: dts: mediatek: mt6789: Add image signal processor | damnms |
-| 0232 | arm64: dts: mediatek: yunluo: Enable image signal processor | damnms |
+| 0228 | media: uapi: Add packed Full-G Bayer formats of MediaTek | damnms |
+| 0229 | dt-bindings: media: Add MediaTek MT6789 image signal processor | damnms |
+| 0230 | media: mt6789-camif: Separate the receiver from its output | damnms |
+| 0231 | media: mt6789-camif: Add the scaler of the image signal processor | damnms |
+| 0232 | arm64: dts: mediatek: mt6789: Add image signal processor | damnms |
+| 0233 | arm64: dts: mediatek: yunluo: Enable image signal processor | damnms |
 
 ## Series local
 

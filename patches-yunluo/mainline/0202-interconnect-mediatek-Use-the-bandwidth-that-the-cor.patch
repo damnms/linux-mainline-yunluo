@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:04:01 +0100
+Subject: [PATCH 202/233] interconnect: mediatek: Use the bandwidth that the
+ core works out
+
+The driver keeps its own sums of the requests. But until all consumers
+have probed, the core raises its result to the initial bandwidth, which
+the driver does not see. So the first request of any consumer lowers the
+rate of the memory, while the display that the bootloader has turned on
+still has no driver.
+
+The other way around, a node without a request keeps the initial
+bandwidth forever, because nothing calls the aggregate callback then.
+
+Take the result of the core for both.
+
+This concerns MT8183, MT8195 and MT8196 as well: Once all consumers have
+probed, the memory may get slower there than before, if nobody asks for
+bandwidth. No devicetree in the tree has one of these interconnects yet.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ drivers/interconnect/mediatek/icc-emi.c | 11 +++--------
+ drivers/interconnect/mediatek/icc-emi.h |  4 ----
+ 2 files changed, 3 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/interconnect/mediatek/icc-emi.c b/drivers/interconnect/mediatek/icc-emi.c
+index 62fe8d770..4de24b0a2 100644
+--- a/drivers/interconnect/mediatek/icc-emi.c
++++ b/drivers/interconnect/mediatek/icc-emi.c
+@@ -21,16 +21,11 @@
+ static int mtk_emi_icc_aggregate(struct icc_node *node, u32 tag, u32 avg_bw,
+ 				 u32 peak_bw, u32 *agg_avg, u32 *agg_peak)
+ {
+-	struct mtk_icc_node *in = node->data;
+-
+ 	if (check_add_overflow(*agg_avg, avg_bw, agg_avg))
+ 		*agg_avg = U32_MAX;
+ 
+ 	*agg_peak = max_t(u32, *agg_peak, peak_bw);
+ 
+-	in->sum_avg = *agg_avg;
+-	in->max_peak = *agg_peak;
+-
+ 	return 0;
+ }
+ 
+@@ -49,20 +44,20 @@ static int mtk_emi_icc_set(struct icc_node *src, struct icc_node *dst)
+ 	case 0:
+ 		break;
+ 	case 1:
+-		ret = mtk_dvfsrc_send_request(dev, MTK_DVFSRC_CMD_PEAK_BW, node->max_peak);
++		ret = mtk_dvfsrc_send_request(dev, MTK_DVFSRC_CMD_PEAK_BW, dst->peak_bw);
+ 		if (ret) {
+ 			dev_err(dev, "Cannot send peak bw request: %d\n", ret);
+ 			return ret;
+ 		}
+ 
+-		ret = mtk_dvfsrc_send_request(dev, MTK_DVFSRC_CMD_BW, node->sum_avg);
++		ret = mtk_dvfsrc_send_request(dev, MTK_DVFSRC_CMD_BW, dst->avg_bw);
+ 		if (ret) {
+ 			dev_err(dev, "Cannot send bw request: %d\n", ret);
+ 			return ret;
+ 		}
+ 		break;
+ 	case 2:
+-		ret = mtk_dvfsrc_send_request(dev, MTK_DVFSRC_CMD_HRT_BW, node->sum_avg);
++		ret = mtk_dvfsrc_send_request(dev, MTK_DVFSRC_CMD_HRT_BW, dst->avg_bw);
+ 		if (ret) {
+ 			dev_err(dev, "Cannot send HRT bw request: %d\n", ret);
+ 			return ret;
+diff --git a/drivers/interconnect/mediatek/icc-emi.h b/drivers/interconnect/mediatek/icc-emi.h
+index 9512a50db..3196f8b74 100644
+--- a/drivers/interconnect/mediatek/icc-emi.h
++++ b/drivers/interconnect/mediatek/icc-emi.h
+@@ -13,8 +13,6 @@
+  * @name:      The interconnect node name which is shown in debugfs
+  * @ep:        Type of this endpoint
+  * @id:        Unique node identifier
+- * @sum_avg:   Current sum aggregate value of all average bw requests in kBps
+- * @max_peak:  Current max aggregate value of all peak bw requests in kBps
+  * @num_links: The total number of @links
+  * @links:     Array of @id linked to this node
+  */
+@@ -22,8 +20,6 @@ struct mtk_icc_node {
+ 	unsigned char *name;
+ 	int ep;
+ 	u16 id;
+-	u64 sum_avg;
+-	u64 max_peak;
+ 
+ 	u16 num_links;
+ 	u16 links[] __counted_by(num_links);

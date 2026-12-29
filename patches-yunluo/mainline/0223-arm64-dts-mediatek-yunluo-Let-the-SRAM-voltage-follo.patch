@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:52:16 +0100
+Subject: [PATCH 223/233] arm64: dts: mediatek: yunluo: Let the SRAM voltage
+ follow the GPU
+
+The SRAM of the GPU is fixed at 0.75 V, so the GPU cannot get more either
+and loses the rates from 801 MHz on. Couple the two supplies and allow both
+the 0.85625 V that the vendor kernel (GPL, gpufreq_mt6789.c) uses at most.
+The spread of 0.2 V is from there, too.
+
+Claude Code (Anthropic) wrote the code and this text. Tested on
+the Xiaomi Redmi Pad (MT8781) up to 1003 MHz and 762.5 mV.
+---
+ .../boot/dts/mediatek/mt8781-xiaomi-yunluo.dts      | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+index d5534f586..fc9d129cb 100644
+--- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts
+@@ -1554,11 +1554,13 @@ vemc_reg: vemc {
+ 			vgpu_reg: vgpu {
+ 				/*
+ 				 * The bootloader leaves 850 mV. Never more
+-				 * than vsram_gpu gets.
++				 * than vsram_gpu, which follows above 750 mV.
+ 				 */
+ 				regulator-name = "vgpu";
+ 				regulator-min-microvolt = <500000>;
+-				regulator-max-microvolt = <750000>;
++				regulator-max-microvolt = <856250>;
++				regulator-coupled-with = <&vsram_gpu_reg>;
++				regulator-coupled-max-spread = <200000>;
+ 				regulator-settling-time-us = <100>;
+ 				regulator-enable-ramp-delay = <200>;
+ 			};
+@@ -1607,12 +1609,15 @@ vsim1_reg: vsim1 {
+ 
+ 			/*
+ 			 * The SRAM needs at least 0.75 V and never less than the
+-			 * GPU. The GPU driver leaves out faster rates.
++			 * GPU. The regulator coupler of the SoC sees to that.
+ 			 */
+ 			vsram_gpu_reg: vsram-gpu {
+ 				regulator-name = "vsram_gpu";
+ 				regulator-min-microvolt = <750000>;
+-				regulator-max-microvolt = <750000>;
++				regulator-max-microvolt = <856250>;
++				regulator-coupled-with = <&vgpu_reg>;
++				regulator-coupled-max-spread = <200000>;
++				regulator-settling-time-us = <100>;
+ 				regulator-enable-ramp-delay = <240>;
+ 			};
+ 		};
