@@ -32,6 +32,8 @@ schritte = [
     ('netzteilauf', 2, f'echo 2 >{LT}/partner_auf; {SCHLAF}; sleep 1; zeig; cat /sys/class/typec/port0/power_role'),
     ('ohnestufe', 1, f'echo 0 >{LT}/partner; sleep 1; echo >{ST}; echo 1 >{LT}/partner_auf; {SCHLAF}; sleep 1; echo "wecken=$(cat /sys/bus/i2c/devices/*-0060/power/wakeup)"; zeig; echo 0 >{LT}/partner; sleep 1; echo a >{ST}'),
     ('stick', 1, f'echo 1 >{LT}/partner; sleep 1; zeig'),
+    # Ein Tongeraet abziehen, waehrend es spielt (bau/pruefung/musb-test.c): der Treiber darf nicht auf den leeren Puffer warten
+    ('abziehen', 1, 'insmod /lib/modules/musb-test.ko voll=1 2>/dev/null; sleep 1; zeig'),
     ('schlaf', 1, 'echo freeze >/sys/power/state; echo "rc=$?"; zeig'),
     # Wer zuerst dran ist, wechselt: so oft versuchen, bis der Controller schon schlief, als der Lader ablehnte
     ('schlafcontroller', 1, 'echo 1 >/sys/power/pm_print_times; n=0; while [ $n -lt 300 ] && ! dmesg | grep -q "musb-hdrc.*suspend.* returned 0"; do n=$((n+1)); echo freeze >/sys/power/state; done 2>/dev/null; echo "versuche=$n"; echo 0 >/sys/power/pm_print_times; zeig'),
@@ -86,6 +88,7 @@ pruef = {
     'Netzteil im Schlaf gesteckt: bleibt Geraet, 5 V aus': not fehler('netzteilauf') and ist('netzteilauf', ('device', 0, 1, '11')) and '[sink]' in e['netzteilauf'] and 'Boost an' not in kern('netzteilauf'),
     'ohne Stufe a: Kabel weckt nicht, Stick geht nach dem Aufwachen': not fehler('ohnestufe') and ist('ohnestufe', HOST) and 'wecken=disabled' in e['ohnestufe'],
     'Stick: Host, dann 5 V an': ist('stick', HOST) and 'Boost an' in kern('stick') and '[host]' in e['stick'],
+    'Tongeraet beim Spielen abgezogen: kein Haenger': re.search(r'musb-test: 5 Auftraege, laengster \d{1,2} ms, .*Rest 0', kern('abziehen')) is not None and ist('abziehen', HOST),
     'Host: kein Standby, 5 V bleiben an': fehler('schlaf') and ist('schlaf', HOST) and 'Boost aus' not in kern('schlaf'),
     'Schlaf abgelehnt, Controller war schon aus: bleibt Host': ist('schlafcontroller', HOST) and re.search(r'musb-hdrc.*suspend.* returned 0', kern('schlafcontroller')) is not None,
     'adb aus und an stoert den Host nicht': ist('adbaus', HOST) and ist('adban', HOST) and re.search(r'^rc=0', e['adban'], re.M) is not None,

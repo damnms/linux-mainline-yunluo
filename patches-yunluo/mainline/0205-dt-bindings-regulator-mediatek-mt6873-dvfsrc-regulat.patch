@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:45:54 +0100
+Subject: [PATCH 205/234] dt-bindings: regulator:
+ mediatek,mt6873-dvfsrc-regulator: Add MT6789
+
+Add the regulators behind the DVFSRC of the MT6789. The voltages differ
+from those of the MT6873 and the MT8195.
+
+Claude Code (Anthropic) wrote the code and this text.
+---
+ .../bindings/regulator/mediatek,mt6873-dvfsrc-regulator.yaml     | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/regulator/mediatek,mt6873-dvfsrc-regulator.yaml b/Documentation/devicetree/bindings/regulator/mediatek,mt6873-dvfsrc-regulator.yaml
+index 685ccf9cf..d4269747c 100644
+--- a/Documentation/devicetree/bindings/regulator/mediatek,mt6873-dvfsrc-regulator.yaml
++++ b/Documentation/devicetree/bindings/regulator/mediatek,mt6873-dvfsrc-regulator.yaml
+@@ -16,6 +16,7 @@ maintainers:
+ properties:
+   compatible:
+     enum:
++      - mediatek,mt6789-dvfsrc-regulator
+       - mediatek,mt6873-dvfsrc-regulator
+       - mediatek,mt6893-dvfsrc-regulator
+       - mediatek,mt8183-dvfsrc-regulator
