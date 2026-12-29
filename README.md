@@ -63,12 +63,12 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 | What | What is known |
 |---|---|
-| Bluetooth mouse and keyboard | switched on since TEST9; a simulated mouse works |
+| Bluetooth mouse and keyboard | a mouse works for a tester with TEST9; no keyboard was tried |
 | WiFi connection with a random address | each network sees another address, scanning works with it |
 | Hotspot and Wi-Fi Direct with a second device | both start on 2.4 and 5 GHz with the open driver, the hotspot also beside a WiFi connection |
 | Cover switch | built in |
 | Waking up by cover or charger | the power key wakes the tablet up |
-| USB sticks, mice | tested in QEMU only; a USB sound card worked for a tester with TEST6 |
+| USB sticks, mice | tested in QEMU only; USB sound cards worked for a tester; a TempoTec March III was silent until its cable was plugged in again |
 | Analog headphones and headsets at USB-C | built in; needs somebody with an adapter, see [the instructions](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Playback with Widevine L3 | the service starts |
 | Charging with the full 2.05 A at 9 V | tested with a simulated charger; on the tablet 1.5 A with one charger |
@@ -99,7 +99,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current state is TEST9. Its kernel is the one of TEST8, `yunluo-7.4-v34`; the patches here are `yunluo-7.4-v35`, the same code with corrected descriptions. TEST9 only switches on the Bluetooth profiles. Tested on 29 December 2026, first with TEST9:
+**Which state was tested:** the current state is TEST9. Its kernel is the one of TEST8, `yunluo-7.4-v34`; the patches here are `yunluo-7.4-v36`: the same code plus the vendor settings and the fuse calibration of the USB PHY, not started on a tablet yet. TEST9 only switches on the Bluetooth profiles. Tested on 29 December 2026, first with TEST9:
 
 | Test | Result |
 |---|---|
@@ -189,26 +189,26 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-263 patches on v7.4 (`87b69755cfd3`): 232 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+264 patches on v7.4 (`87b69755cfd3`): 233 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
 | Fixes and small changes, useful without the MT6789 | `0001`–`0050` | each group applies to v7.4 alone; most are ready for a human review. `0001` and `0003` were posted by others, do not send them |
 | Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0051`–`0096` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
-| USB: PHY, host mode, sleep | `0097`–`0110` | host mode works with a USB sound card of a tester; the way back to the device role ran only with simulated chips |
-| Display and touch | `0111`–`0134` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0135`–`0140` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
-| Charger, battery, sound, cameras, sensors, clock | `0141`–`0165` | one driver or property each |
-| Deep sleep of the SoC | `0166`, `0167` | needs the idle states `0187` |
-| WiFi and Bluetooth | `0168`–`0184` | start of the radio `0168`–`0173`, Bluetooth `0174`, `0175`, WiFi `0176`–`0184`. Each works only with those before it |
-| Devicetree | `0185`–`0188` | needs all bindings before it |
-| Headphones at USB-C | `0189`–`0197` | not tested with an adapter; `0189` to `0191`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0198`, `0199` | one ID for an existing driver, and its node |
-| Core voltage and memory rate follow the load | `0200`–`0215` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0200` and `0201` are fixes that help other SoCs, too |
-| Weak battery | `0216`–`0220` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
-| GPU up to 1003 MHz | `0221`–`0225` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
-| Encryption in the UFS controller | `0226` | a fix for every host driver that can lose its crypto engine |
-| Image signal processor | `0227`–`0232` | the scaler of the first stage; no driver for the rest of the ISP |
+| USB: PHY, host mode, sleep | `0097`–`0111` | host mode works with a USB sound card of a tester; the way back to the device role ran only with simulated chips |
+| Display and touch | `0112`–`0135` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
+| Video decoder and encoder | `0136`–`0141` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Charger, battery, sound, cameras, sensors, clock | `0142`–`0166` | one driver or property each |
+| Deep sleep of the SoC | `0167`, `0168` | needs the idle states `0188` |
+| WiFi and Bluetooth | `0169`–`0185` | start of the radio `0169`–`0174`, Bluetooth `0175`, `0176`, WiFi `0177`–`0185`. Each works only with those before it |
+| Devicetree | `0186`–`0189` | needs all bindings before it |
+| Headphones at USB-C | `0190`–`0198` | not tested with an adapter; `0190` to `0192`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0199`, `0200` | one ID for an existing driver, and its node |
+| Core voltage and memory rate follow the load | `0201`–`0216` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0201` and `0202` are fixes that help other SoCs, too |
+| Weak battery | `0217`–`0221` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
+| GPU up to 1003 MHz | `0222`–`0226` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
+| Encryption in the UFS controller | `0227` | a fix for every host driver that can lose its crypto engine |
+| Image signal processor | `0228`–`0233` | the scaler of the first stage; no driver for the rest of the ISP |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 

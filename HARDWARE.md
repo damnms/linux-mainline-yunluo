@@ -109,7 +109,7 @@ State: 27 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 
 ## Radio
 
-There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0168` to `0184`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0169` to `0185`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
 
 The column "State" holds for both sets unless the notes say something else.
 
@@ -127,7 +127,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | USB device | `usb0@11200000` | works | adb, MTP; without DMA |
-| USB host, 5 V output | same | works | a USB sound card played for a tester with TEST6, sticks and mice were not tried. After that the tablet was not seen by a PC until a restart; `mainline/0104` and `0107` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
+| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; the cause is open. Sticks and mice were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0105` and `0108` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role with a USB sound card |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | the clocks stop when it has nothing to do: awake with the display off the tablet draws 46 instead of 58 mA, measured three times in turns. The storage itself does not sleep while the system is awake |
 | Encryption in the UFS controller | same | works | 280 MB/s when writing, 940 MB/s when reading. The CPU gives 280 and 271 MB/s and takes over when the engine is missing at the start; the format is the same |
