@@ -316,7 +316,7 @@ index a8820ef06..55168d023 100644
  	.wake_tx_queue = mt76_wake_tx_queue,
  	.start = mt6789_start,
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
-index 226ae074b..caecdaad2 100644
+index 12476b97a..41d2de5fd 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 @@ -323,23 +323,22 @@ int mt6789_mcu_bss_activate(struct mt7615_dev *dev, struct ieee80211_vif *vif,
@@ -492,7 +492,7 @@ index 226ae074b..caecdaad2 100644
  	if (state == MT6789_STA_ASSOC)
  		req.aid = cpu_to_le16(vif->cfg.aid);
  
-@@ -925,21 +928,26 @@ int mt6789_mcu_set_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+@@ -930,21 +933,26 @@ int mt6789_mcu_set_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
  				 &req, sizeof(req), false);
  }
  

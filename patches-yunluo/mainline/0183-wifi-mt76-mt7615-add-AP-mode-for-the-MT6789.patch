@@ -995,7 +995,7 @@ index 55168d023..09be494f5 100644
  	.sta_pre_rcu_remove = mt76_sta_pre_rcu_remove,
  	.sta_statistics = mt6789_sta_statistics,
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
-index caecdaad2..a65cf33ef 100644
+index 41d2de5fd..4bdc00a72 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 @@ -311,6 +311,7 @@ int mt6789_mcu_bss_activate(struct mt7615_dev *dev, struct ieee80211_vif *vif,
@@ -1317,7 +1317,7 @@ index caecdaad2..a65cf33ef 100644
  int mt6789_mcu_set_wmm(struct mt7615_dev *dev, struct ieee80211_vif *vif)
  {
  	static const u8 order[] = {
-@@ -808,16 +1000,13 @@ int mt6789_mcu_sched_scan_req(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+@@ -813,16 +1005,13 @@ int mt6789_mcu_sched_scan_req(struct mt7615_dev *dev, struct ieee80211_vif *vif,
  				     MCU_CE_CMD(SCHED_SCAN_REQ), false);
  }
  
@@ -1336,7 +1336,7 @@ index caecdaad2..a65cf33ef 100644
  	};
  
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_RX_FILTER),
-@@ -980,7 +1169,6 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
+@@ -985,7 +1174,6 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
  	switch (rxd->eid) {
  	case MCU_EVENT_SCHED_SCAN_DONE:
  	case MCU_EVENT_SCAN_DONE:
@@ -1344,7 +1344,7 @@ index caecdaad2..a65cf33ef 100644
  	case MCU_EVENT_BSS_BEACON_LOSS:
  	case MCU_EVENT_COREDUMP:
  	case MCU_EVENT_STA_READY:
-@@ -989,6 +1177,22 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
+@@ -994,6 +1182,22 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
  		if (len >= (int)sizeof(struct mt7615_roc_tlv))
  			mt6789_mcu_roc_event(dev, data);
  		break;

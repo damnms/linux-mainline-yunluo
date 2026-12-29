@@ -109,7 +109,7 @@ index b4d752fe9..a8820ef06 100644
  	}
  
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
-index b174ead91..226ae074b 100644
+index 38211d854..12476b97a 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 @@ -487,7 +487,6 @@ int mt6789_mcu_set_bss_info(struct mt7615_dev *dev, struct ieee80211_vif *vif,

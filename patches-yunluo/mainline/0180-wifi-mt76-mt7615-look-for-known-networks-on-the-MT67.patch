@@ -9,19 +9,23 @@ scheduled scan. Let the firmware do it.
 
 The layout of the command is the one of the vendor driver. Up to the list
 of channels it equals the one of the other chips. Behind it the MT6789
-expects the index of the interface and no address, and the firmware has its
-own plan for the pauses. Leave out empty names like the vendor driver, they
-would stand for every network.
+expects the index of the interface and no address. Leave out empty names
+like the vendor driver, they would stand for every network.
+
+Pass on the pauses between the scans, unlike the vendor driver. Without
+them the firmware looks only once, and Android stays offline if it misses
+the access point.
 
 Offer random addresses for both kinds of scans, the firmware supports them.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
-Redmi Pad (MT8781): Android connects with a dark screen.
+Redmi Pad (MT8781): Android connects with a dark screen, also if the first
+scan finds nothing.
 ---
  .../wireless/mediatek/mt76/mt7615/mt6789.h    |  2 +
  .../mediatek/mt76/mt7615/mt6789_main.c        | 37 ++++++++-
- .../mediatek/mt76/mt7615/mt6789_mcu.c         | 78 +++++++++++++++++++
- 3 files changed, 116 insertions(+), 1 deletion(-)
+ .../mediatek/mt76/mt7615/mt6789_mcu.c         | 83 +++++++++++++++++++
+ 3 files changed, 121 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789.h
 index c549475b7..06464a1b0 100644
@@ -97,10 +101,10 @@ index 8d108d604..b4d752fe9 100644
 +	.sched_scan_stop = mt6789_sched_scan_stop,
  };
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
-index 717d2b8ee..b174ead91 100644
+index 717d2b8ee..38211d854 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
-@@ -727,6 +727,83 @@ int mt6789_mcu_set_ps(struct mt7615_dev *dev, struct ieee80211_vif *vif)
+@@ -727,6 +727,88 @@ int mt6789_mcu_set_ps(struct mt7615_dev *dev, struct ieee80211_vif *vif)
  				 &req, sizeof(req), false);
  }
  
@@ -109,9 +113,9 @@ index 717d2b8ee..b174ead91 100644
 +#define MT6789_SCHED_SCAN_LEN	ALIGN(MT6789_SCHED_SCAN_IES, 4)
 +
 +/*
-+ * The firmware looks for known networks while the host sleeps. It has its own
-+ * plan for the pauses. The part after the channels is not the one of the other
-+ * chips.
++ * The firmware looks for known networks while the host sleeps. Without a plan
++ * for the pauses it does so only once. The part after the channels is not the
++ * one of the other chips.
 + */
 +int mt6789_mcu_sched_scan_req(struct mt7615_dev *dev, struct ieee80211_vif *vif,
 +			      struct cfg80211_sched_scan_request *sreq)
@@ -174,6 +178,11 @@ index 717d2b8ee..b174ead91 100644
 +		req->channels[i].channel_num = chan->hw_value;
 +	}
 +
++	req->intervals_num = min_t(int, sreq->n_scan_plans,
++				   ARRAY_SIZE(req->intervals));
++	for (i = 0; i < req->intervals_num; i++)
++		req->intervals[i] = cpu_to_le16(sreq->scan_plans[i].interval);
++
 +	req->ie_len = cpu_to_le16(sreq->ie_len);
 +	memcpy((u8 *)req + MT6789_SCHED_SCAN_IES, sreq->ie, sreq->ie_len);
 +
@@ -184,7 +193,7 @@ index 717d2b8ee..b174ead91 100644
  int mt6789_mcu_set_rx_filter(struct mt7615_dev *dev, bool allmulti)
  {
  	struct {
-@@ -892,6 +969,7 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
+@@ -892,6 +974,7 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
  	int len = skb->len - sizeof(*rxd);
  
  	switch (rxd->eid) {

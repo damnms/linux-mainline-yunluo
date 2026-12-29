@@ -406,7 +406,7 @@ index 09be494f5..5cf809373 100644
  	.stop_ap = mt6789_stop_ap,
  	.sta_state = mt6789_sta_state,
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
-index a65cf33ef..4633ff974 100644
+index 4bdc00a72..f94ee3284 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt6789_mcu.c
 @@ -366,8 +366,11 @@ static u32 mt6789_basic_rates(struct ieee80211_vif *vif, enum nl80211_band band)
@@ -548,7 +548,7 @@ index a65cf33ef..4633ff974 100644
  	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BEACON), req,
  				offsetof(typeof(*req), ie) + len, false);
  free_req:
-@@ -1154,6 +1201,7 @@ static void mt6789_mcu_roc_event(struct mt7615_dev *dev,
+@@ -1159,6 +1206,7 @@ static void mt6789_mcu_roc_event(struct mt7615_dev *dev,
  
  	dev->phy.roc_grant = true;
  	wake_up(&dev->phy.roc_wait);
@@ -556,7 +556,7 @@ index a65cf33ef..4633ff974 100644
  }
  
  /*
-@@ -1197,9 +1245,10 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
+@@ -1202,9 +1250,10 @@ bool mt6789_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
  		if (len >= (int)sizeof(struct mt6789_tx_status))
  			mt6789_tx_status(dev, data);
  		break;
