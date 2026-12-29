@@ -65,6 +65,11 @@ sync; echo "== MELDUNGEN"; dmesg | grep -v -e FUELLEN -e scontext=u:r:yunluo_tes
 reboot -f
 '''
 def cpio(ordner, ziel): open(ziel, 'wb').write(lauf('sh', '-c', 'find . | sort | cpio -o -H newc --owner 0:0 --quiet', cwd=ordner))
+def startbild(teil, ramdisk=b'\x1f\x8b leer'):
+    """Startbild mit gespieltem Kernel: Kopf Version 4, Kernel, Ramdisk, dann das Recovery als Signatur"""
+    voll = lambda b: b + b'\0' * (-len(b) % 4096); kern = os.urandom(70000)
+    kopf = (b'ANDROID!' + struct.pack('<IIIIIIIII', len(kern), len(ramdisk), 0, 1584, 0, 0, 0, 0, 4)).ljust(1580, b'\0') + struct.pack('<I', len(voll(teil)))
+    return voll(kopf) + voll(kern) + voll(ramdisk) + voll(teil)
 def initrd(name, dazu={}):
     r = f'{d}/r-{name}'.replace(' ', '-'); shutil.rmtree(r, ignore_errors=True); os.makedirs(f'{r}/rettung')
     for n, t in (('init', INIT), ('init.android', ANDROID), ('pruefung', PRUEFUNG)): open(f'{r}/{n}', 'w').write(t); os.chmod(f'{r}/{n}', 0o755)
@@ -72,7 +77,7 @@ def initrd(name, dazu={}):
     for f in ('start', 'vorlauf', 'werksreset', 'nachricht', 'recovery', 'rettung', 'intern'): shutil.copy(f'{W}/android/vorstufe/{f}', f'{r}/rettung/')
     shutil.copy(f'{W}/android/recovery/umstieg', f'{r}/rettung/')
     for f in ('busybox', 'neustart'): shutil.copy(f'{W}/mini-linux/{f}', f'{r}/rettung/')
-    for q, z in (('android/vorstufe/wechsel.c', 'rettung/wechsel'), ('android/vorstufe/rueckfall.c', 'rettung/rueckfall'), ('android/vorstufe/slotgut.c', 'slotgut'), ('android/vorstufe/kmsglog.c', 'kmsglog.v'), ('qemu/quelle/policy.c', 'policy')):
+    for q, z in (('android/vorstufe/wechsel.c', 'rettung/wechsel'), ('android/vorstufe/rueckfall.c', 'rettung/rueckfall'), ('android/vorstufe/startbild.c', 'rettung/startbild'), ('android/vorstufe/slotgut.c', 'slotgut'), ('android/vorstufe/kmsglog.c', 'kmsglog.v'), ('qemu/quelle/policy.c', 'policy')):
         lauf('aarch64-linux-gnu-gcc', '-O2', '-static', '-s', '-o', f'{r}/{z}', f'{W}/{q}')
     shutil.copy(f'{d}/userdebug.policy', f'{r}/regeln')
     if name == 'zweites Mal': open(f'{r}/fuellen', 'w')

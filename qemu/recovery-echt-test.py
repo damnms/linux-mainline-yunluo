@@ -74,7 +74,7 @@ def archiv(n):
     open(f'{k}/r/yunluo/test.sh', 'w').write(TEST + FAELLE[n][1])
     if n in ('Update', 'Installation', 'Abgelehnt', 'Platz'): shutil.copy(f'{p}/{dict(Update="ota", Platz="platz").get(n, "inst")}.zip', f'{k}/r/yunluo/x.zip')
     a = lauf('sh', '-c', 'find . | LC_ALL=C sort | cpio -o -H newc --owner 0:0 --quiet | xz -1 --check=crc32', cwd=f'{k}/r'); shutil.rmtree(k)
-    teil = f'yunluo-recovery 1 {len(a)} {hashlib.sha256(a).hexdigest()}'.encode().ljust(4096, b'\0') + a; assert len(teil) <= 32 * M; return b'\0' * (32 * M) + teil
+    teil = f'yunluo-recovery 1 {len(a)} {hashlib.sha256(a).hexdigest()}'.encode().ljust(4096, b'\0') + a; return v.startbild(teil)
 def fall(n, lu=None):
     p = f'{d}/paket'; misc = b'boot-recovery'.ljust(64, b'\0') + b'recovery\n' + FAELLE[n][0]
     if lu:

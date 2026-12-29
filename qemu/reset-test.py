@@ -78,7 +78,7 @@ def fall(name):
     if name == 'Android wartet nicht': dazu |= {'init.vorstufe': open(f'{W}/android/vorstufe/init').read().replace('read -t 30', 'read -t 1'), 'rettung/werksreset': vor('echo warte', 'sleep 4\n')}
     log = start('', {}, zeit=100); return log0, dazwischen, log, vorher, stand(lu)
 if __name__ == '__main__':
-    v.PRUEFUNG = PRUEFUNG; nur = [a for a in sys.argv[1:] if not os.path.isdir(a)]; FAELLE = {n: f for n, f in FAELLE.items() if not nur or n in nur}; v.vorbereiten()
+    v.PRUEFUNG = PRUEFUNG; nur = [a for a in sys.argv[1:] if not os.path.isdir(a)]; FAELLE = {n: f for n, f in FAELLE.items() if not nur or n in nur}; assert FAELLE, f'kein Fall heisst {nur}'; v.vorbereiten()
     # Der lange Fall zuerst
     with ThreadPoolExecutor(8) as p: laeufe = {n: p.submit(fall, n) for n in sorted(FAELLE, key=lambda n: n != 'dauert 35 s')}
     for n in FAELLE:
