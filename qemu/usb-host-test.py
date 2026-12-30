@@ -36,6 +36,8 @@ schritte = [
     ('abziehen', 1, 'insmod /lib/modules/musb-test.ko voll=1 2>/dev/null; sleep 1; zeig'),
     # Ton ueber die Warteschlange des Controllers, ein Faden spielt die Hardware (bau/pruefung/musb-qmu-test.c)
     ('schlange', 1, 'insmod /lib/modules/musb-qmu-test.ko 2>/dev/null; zeig'),
+    # Stroeme starten und abbrechen, waehrend der Interrupt Auftraege zurueckgibt
+    ('schlangedauer', 1, 'insmod /lib/modules/musb-qmu-test.ko dauer=10 2>/dev/null; zeig'),
     ('schlaf', 1, 'echo freeze >/sys/power/state; echo "rc=$?"; zeig'),
     # Wer zuerst dran ist, wechselt: so oft versuchen, bis der Controller schon schlief, als der Lader ablehnte
     ('schlafcontroller', 1, 'echo 1 >/sys/power/pm_print_times; n=0; while [ $n -lt 300 ] && ! dmesg | grep -q "musb-hdrc.*suspend.* returned 0"; do n=$((n+1)); echo freeze >/sys/power/state; done 2>/dev/null; echo "versuche=$n"; echo 0 >/sys/power/pm_print_times; zeig'),
@@ -92,6 +94,7 @@ pruef = {
     'Stick: Host, dann 5 V an': ist('stick', HOST) and 'Boost an' in kern('stick') and '[host]' in e['stick'],
     'Tongeraet beim Spielen abgezogen: kein Haenger': re.search(r'musb-test: 5 Auftraege, laengster \d{1,2} ms, .*Rest 0', kern('abziehen')) is not None and ist('abziehen', HOST),
     'Ton ueber die Warteschlange: Reihenfolge, lange Auftraege, Abbruch, Fehler': 'qmu-test: BESTANDEN' in kern('schlange') and ist('schlange', HOST),
+    'Ton tausendfach starten und abbrechen: Endpunkt immer frei': 'qmu-test: BESTANDEN' in kern('schlangedauer') and 'SCHLECHT' not in kern('schlangedauer') and ist('schlangedauer', HOST),
     'Host: kein Standby, 5 V bleiben an': fehler('schlaf') and ist('schlaf', HOST) and 'Boost aus' not in kern('schlaf'),
     'Schlaf abgelehnt, Controller war schon aus: bleibt Host': ist('schlafcontroller', HOST) and re.search(r'musb-hdrc.*suspend.* returned 0', kern('schlafcontroller')) is not None,
     'adb aus und an stoert den Host nicht': ist('adbaus', HOST) and ist('adban', HOST) and re.search(r'^rc=0', e['adban'], re.M) is not None,

@@ -2,15 +2,17 @@
 /*
  * Fuer usb-host-test.py: die Warteschlange (QMU) des USB-Controllers mit Tonauftraegen. Die Register liegen in QEMU im
  * RAM, ein Faden auf CPU 1 spielt die Hardware: ein Paket je Runde und Schlange. Ein zweiter ruft den Interrupt auf.
- * Vorher die Rolle "host" setzen. Das Laden schlaegt immer fehl, das Ergebnis steht im Kernel-Log.
+ * Setzt die Rolle "host", wenn sie noch nicht gilt. dauer=SEKUNDEN: Dauertest. Das Laden schlaegt immer fehl, das Ergebnis steht im Kernel-Log.
  */
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/sched/debug.h>
 #include <linux/pm_runtime.h>
 #include <linux/usb.h>
 #include <linux/usb/hcd.h>
+#include <linux/usb/role.h>
 #include "musb_core.h"
 #include "musb_host.h"
 
@@ -28,6 +30,10 @@ static bool folge;		/* laufende Nummern pruefen */
 
 static int rueck, dreher, nummer, summe_falsch, rest;
 static bool weiter;
+
+static int dauer;
+module_param(dauer, int, 0);
+MODULE_PARM_DESC(dauer, "Sekunden Dauertest: Anhalten und Starten waehrend der Rueckgaben");
 
 static void merke(const char *was, u32 a, u32 b)
 {
@@ -61,7 +67,7 @@ static void hw_paket(int rein, int n)
 			musb_writel(musb->mregs, q + 8, sar);
 			musb_writel(musb->mregs, q + 4, sar | 1);
 		}
-		musb_writel(musb->mregs, q, BIT(15));
+		musb_writel(musb->mregs, q, dauer ? 0 : BIT(15));
 	}
 	if (!jetzt[rein][n])
 		return;
@@ -118,9 +124,16 @@ static int hw_faden(void *x)
 	int r, n;
 
 	while (!kthread_should_stop()) {
+		unsigned long flags = 0;
+
 		for (r = 0; r < 2; r++)
-			for (n = 1; n < 8; n++)
+			for (n = 1; n < 8; n++) {
+				if (dauer)
+					spin_lock_irqsave(&musb->lock, flags);
 				hw_paket(r, n);
+				if (dauer)
+					spin_unlock_irqrestore(&musb->lock, flags);
+			}
 		udelay(20);
 		cond_resched();
 	}
@@ -129,10 +142,18 @@ static int hw_faden(void *x)
 
 static int irq_faden(void *x)
 {
+	unsigned int runde = 0;
+
 	while (!kthread_should_stop()) {
 		u32 a = atomic_xchg(&anstehend, 0);
 		unsigned long flags;
 
+		/*
+		 * Haelt der Treiber im Dauertest eine Richtung an, ueberschreibt er im RAM auch die Meldung der anderen, die
+		 * Hardware loescht nur seine Bits. Deshalb ab und zu alle melden.
+		 */
+		if (dauer && ++runde % 16 == 0)
+			a |= 0x7f7f;
 		if (a) {
 			musb_writel(musb->mregs, 0xc90, a & BIT(25) ? err_rq : 0);
 			musb_writel(musb->mregs, 0xcb0, a & BIT(27) ? err_tq : 0);
@@ -144,7 +165,10 @@ static int irq_faden(void *x)
 			musb_writel(musb->mregs, 0xa0, 0);
 			musb_writel(musb->mregs, 0xc00, 0);
 		}
-		usleep_range(200, 300);
+		if (dauer)
+			usleep_range(5, 30);
+		else
+			usleep_range(200, 300);
 	}
 	return 0;
 }
@@ -185,7 +209,7 @@ static void fertig(struct urb *u)
 		dreher++;
 	if (weiter && (u->status == 0 || u->status == -EXDEV)) {
 		fuellen(u);
-		if (usb_submit_urb(u, GFP_ATOMIC))
+		if (usb_submit_urb(u, GFP_ATOMIC) && atomic_read(&u->reject) == 0)
 			merke("nochmal", 0, 0);
 	}
 }
@@ -250,6 +274,147 @@ static void lauf(struct usb_device *udev, const char *name, int rein, int n, int
 		name, gesendet, rueck, dreher, i, falsch == vor ? "gut" : "SCHLECHT");
 }
 
+/*
+ * Dauertest: wie snd-usb-audio einen Strom starten, alle Auftraege abbrechen, waehrend der Interrupt andere zurueckgibt,
+ * und danach den Endpunkt abschalten (das macht jeder Wechsel des Formats).
+ */
+struct strom {
+	struct usb_device *udev;
+	struct usb_host_endpoint *ep;
+	struct urb *u[MAXURB];
+	atomic_t offen, fertig;
+	bool laeuft;
+	int rein, runden, steht, haengt, rest;
+};
+
+static void strom_fertig(struct urb *u)
+{
+	struct strom *s = u->context;
+
+	atomic_inc(&s->fertig);
+	udelay(get_random_u32_below(20));
+	if ((u->status == 0 || u->status == -EXDEV) && READ_ONCE(s->laeuft) && !usb_submit_urb(u, GFP_ATOMIC))
+		return;
+	atomic_dec(&s->offen);
+}
+
+static bool warte_auf(atomic_t *a, bool null)
+{
+	int i;
+
+	for (i = 0; i < 20000; i++) {
+		if (!atomic_read(a) == null)
+			return true;
+		usleep_range(20, 50);
+	}
+	return false;
+}
+
+static int strom_faden(void *x)
+{
+	struct strom *s = x;
+	int i, j;
+
+	while (!kthread_should_stop() && s->steht + s->haengt + s->rest < 5) {
+		int n = 2 + get_random_u32_below(MAXURB - 1);
+
+		atomic_set(&s->fertig, 0);
+		atomic_set(&s->offen, n);
+		WRITE_ONCE(s->laeuft, true);
+		for (i = 0; i < n; i++) {
+			struct urb *u = s->u[i];
+
+			u->number_of_packets = 1 + get_random_u32_below(8);
+			for (j = 0; j < u->number_of_packets; j++) {
+				u->iso_frame_desc[j].offset = j * LAENGE;
+				u->iso_frame_desc[j].length = LAENGE;
+			}
+			if (usb_submit_urb(u, GFP_KERNEL))
+				atomic_dec(&s->offen);
+		}
+		if (!warte_auf(&s->fertig, false))
+			s->steht++;
+		usleep_range(0, get_random_u32_below(1500) + 1);
+		WRITE_ONCE(s->laeuft, false);
+		for (i = 0; i < n; i++)
+			usb_unlink_urb(s->u[i]);
+		if (!warte_auf(&s->offen, true)) {
+			s->haengt++;
+			for (i = 0; i < n; i++)
+				usb_kill_urb(s->u[i]);
+		}
+		/* Der Treiber raeumt erst nach der letzten Rueckgabe auf */
+		for (i = 0; i < 2000 && READ_ONCE(s->ep->hcpriv); i++)
+			usleep_range(20, 50);
+		if (READ_ONCE(s->ep->hcpriv) && !s->rest++)
+			pr_info("qmu-test: %s, Runde %d: Endpunkt bleibt belegt\n", s->rein ? "rein" : "raus", s->runden);
+		if (get_random_u32_below(2))
+			musb->hcd->driver->endpoint_disable(musb->hcd, s->ep);
+		s->runden++;
+	}
+	while (!kthread_should_stop())
+		msleep(20);
+	return 0;
+}
+
+static void dauertest(struct usb_device *udev)
+{
+	static struct strom s[2];
+	struct task_struct *t[2];
+	int r, i;
+
+	for (r = 0; r < 2; r++) {
+		s[r].udev = udev;
+		s[r].rein = r;
+		s[r].ep = r ? udev->ep_in[1] : udev->ep_out[1];
+		for (i = 0; i < MAXURB; i++) {
+			struct urb *u = usb_alloc_urb(8, GFP_KERNEL);
+
+			u->dev = udev;
+			u->pipe = r ? usb_rcvisocpipe(udev, 1) : usb_sndisocpipe(udev, 1);
+			u->transfer_buffer = usb_alloc_coherent(udev, 8 * LAENGE, GFP_KERNEL, &u->transfer_dma);
+			u->transfer_flags = URB_NO_TRANSFER_DMA_MAP;
+			u->transfer_buffer_length = 8 * LAENGE;
+			u->interval = 1;
+			u->context = &s[r];
+			u->complete = strom_fertig;
+			s[r].u[i] = u;
+		}
+		t[r] = kthread_create(strom_faden, &s[r], "qmu-strom%d", r);
+		kthread_bind(t[r], 2 + r);
+		get_task_struct(t[r]);
+		wake_up_process(t[r]);
+	}
+	for (i = 0; i < dauer; i++) {
+		int alt[2] = { s[0].runden, s[1].runden };
+
+		msleep(1000);
+		for (r = 0; r < 2; r++) {
+			struct musb_qh *qh;
+
+			if (s[r].runden != alt[r] || s[r].steht + s[r].haengt + s[r].rest >= 5)
+				continue;
+			spin_lock_irq(&musb->lock);
+			qh = s[r].ep->hcpriv;
+			pr_info("qmu-test: %s steht in Runde %d: offen %d fertig %d leer %d, qh %d%s\n", r ? "rein" : "raus",
+				s[r].runden, atomic_read(&s[r].offen), atomic_read(&s[r].fertig),
+				list_empty(&s[r].ep->urb_list), !!qh, qh && qh->iso_queued ? " Schlange" : "");
+			spin_unlock_irq(&musb->lock);
+		}
+	}
+	for (r = 0; r < 2; r++) {
+		kthread_stop(t[r]);
+		put_task_struct(t[r]);
+		for (i = 0; i < MAXURB; i++) {
+			usb_free_coherent(udev, 8 * LAENGE, s[r].u[i]->transfer_buffer, s[r].u[i]->transfer_dma);
+			usb_free_urb(s[r].u[i]);
+		}
+		falsch += s[r].steht + s[r].haengt + s[r].rest;
+		pr_info("qmu-test: Dauertest %s: %d Runden, %d kein Ton, %d Abbruch haengt, %d Endpunkt belegt\n",
+			r ? "rein" : "raus", s[r].runden, s[r].steht, s[r].haengt, s[r].rest);
+	}
+}
+
 static int ist_musb(struct device *dev, const void *data)
 {
 	return !strncmp(dev_name(dev), "musb-hdrc", 9);
@@ -281,6 +446,15 @@ static int __init qmu_test_init(void)
 	if (!dev)
 		return -ENODEV;
 	musb = dev_get_drvdata(dev);
+	if (musb && !musb->is_host) {
+		struct usb_role_switch *sw = usb_role_switch_find_by_fwnode(dev_fwnode(dev->parent));
+
+		if (!IS_ERR_OR_NULL(sw)) {
+			usb_role_switch_set_role(sw, USB_ROLE_HOST);
+			usb_role_switch_put(sw);
+			msleep(500);
+		}
+	}
 	if (!musb || !musb->is_host) {
 		pr_info("qmu-test: Controller ist nicht Host\n");
 		goto ende;
@@ -304,6 +478,10 @@ static int __init qmu_test_init(void)
 	kthread_bind(irq, 0);
 	wake_up_process(irq);
 
+	if (dauer) {
+		dauertest(udev);
+		goto aus;
+	}
 	lauf(udev, "Ton raus", 0, 12, 48, 400, 0);
 	lauf(udev, "Ton rein", 1, 12, 48, 400, 0);
 	lauf(udev, "lange Auftraege", 0, 3, 700, 600, 0);
@@ -316,6 +494,7 @@ static int __init qmu_test_init(void)
 	lauf(udev, "Fehler rein", 1, 6, 40, 200, 3);
 	for (i = 0; i < 6; i++)	/* gibt jede Schlange zurueck? */
 		lauf(udev, "wiederholt", i & 1, 4, 16, 30, i % 3);
+aus:
 	pr_info("qmu-test: %s, %d Fehler\n", falsch ? "DURCHGEFALLEN" : "BESTANDEN", falsch);
 
 	kthread_stop(hw);
