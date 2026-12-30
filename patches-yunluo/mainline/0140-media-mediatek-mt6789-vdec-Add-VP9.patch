@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:53 +0100
 Subject: [PATCH 140/237] media: mediatek: mt6789-vdec: Add VP9
 
@@ -16,6 +16,8 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781): 17 of 17 clips match a software decoder bit
 by bit, scaled references included. The checks of the frame header are
 tested in QEMU with a stand-in for the hardware only.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../platform/mediatek/vcodec/mt6789/Kconfig   |    3 +-
  .../platform/mediatek/vcodec/mt6789/Makefile  |    3 +-

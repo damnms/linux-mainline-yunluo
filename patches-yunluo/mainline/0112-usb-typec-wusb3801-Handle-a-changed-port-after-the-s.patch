@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 00:32:05 +0100
 Subject: [PATCH 112/237] usb: typec: wusb3801: Handle a changed port after the
  system resume
@@ -20,6 +20,8 @@ Pad fell asleep again before that and did not charge until the next wakeup.
 Claude Code (Anthropic) wrote the code and this text. Suspend and resume
 work with it on the Xiaomi Redmi Pad (MT8781). A cable that comes
 during the sleep wakes it up, and the tablet charges.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/typec/wusb3801.c | 59 ++++++++++++++++++++++++++++++++++++
  1 file changed, 59 insertions(+)

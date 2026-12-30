@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:51:23 +0100
 Subject: [PATCH 216/237] cpufreq: mediatek-hw: Ask for memory bandwidth
 
@@ -19,6 +19,8 @@ The OPP table would make cpufreq-dt-platdev take the CPUs of the MT6789,
 too. Add the chip to its blocklist.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/cpufreq/cpufreq-dt-platdev.c  |   1 +
  drivers/cpufreq/mediatek-cpufreq-hw.c | 225 +++++++++++++++++++++++++-

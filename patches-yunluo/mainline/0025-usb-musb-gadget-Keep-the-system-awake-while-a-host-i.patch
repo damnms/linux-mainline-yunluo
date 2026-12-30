@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:31 +0100
 Subject: [PATCH 025/237] usb: musb: gadget: Keep the system awake while a host
  is active
@@ -19,6 +19,8 @@ so only count it when a host has reset the bus before.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781) with Android, which suspends the system on its own.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/musb/musb_core.c   | 22 ++++++++++++++++++++--
  drivers/usb/musb/musb_core.h   |  2 ++

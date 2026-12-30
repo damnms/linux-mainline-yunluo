@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:49 +0100
 Subject: [PATCH 118/237] dt-bindings: display: mediatek: ovl: Add
  memory-region, resets and paths
@@ -17,6 +17,8 @@ Do not name the path "dma-mem": The kernel takes the target of that one
 for the DMA parent of the device and translates its addresses there.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../display/mediatek/mediatek,ovl.yaml        | 19 +++++++++++++++++++
  include/dt-bindings/reset/mt6789-resets.h     |  3 +++

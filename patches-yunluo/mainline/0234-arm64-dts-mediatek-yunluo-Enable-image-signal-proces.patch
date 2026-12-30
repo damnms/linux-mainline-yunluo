@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 20:18:06 +0100
 Subject: [PATCH 234/237] arm64: dts: mediatek: yunluo: Enable image signal
  processor
@@ -8,6 +8,8 @@ The sensors have only few sizes of their own. For the ones in between, the
 image signal processor can scale the image before it reaches the memory.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts | 4 ++++
  1 file changed, 4 insertions(+)

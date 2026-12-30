@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:45:54 +0100
 Subject: [PATCH 205/237] dt-bindings: regulator:
  mediatek,mt6873-dvfsrc-regulator: Add MT6789
@@ -8,6 +8,8 @@ Add the regulators behind the DVFSRC of the MT6789. The voltages differ
 from those of the MT6873 and the MT8195.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/regulator/mediatek,mt6873-dvfsrc-regulator.yaml     | 1 +
  1 file changed, 1 insertion(+)

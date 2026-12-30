@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:20:35 +0100
 Subject: [PATCH 142/237] media: mediatek: Add MT6789 H.264 encoder driver
 
@@ -34,6 +34,8 @@ in between. This version was tested there with 320x180, 640x360 and
 at 249.6 MHz, whatever it shows.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../media/platform/mediatek/vcodec/Makefile   |    1 +
  .../platform/mediatek/vcodec/mt6789/Kconfig   |   17 +

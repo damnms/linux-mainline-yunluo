@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 20:48:48 +0100
 Subject: [PATCH 184/237] wifi: mt76: mt7615: use channel contexts for the
  MT6789
@@ -16,6 +16,8 @@ descriptor. A station still follows its AP to another channel.
 Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
 Redmi Pad (MT8781) together with the following patches: scan, connect and
 throughput. Not tested: an AP which changes its channel.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../net/wireless/mediatek/mt76/mt7615/mac.c   |   4 +-
  .../wireless/mediatek/mt76/mt7615/mt6789.h    |  17 ++-

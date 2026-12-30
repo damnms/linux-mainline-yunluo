@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
 Subject: [PATCH 177/237] Bluetooth: btmtkuart: Add support for the MT6789
 
@@ -36,6 +36,8 @@ during suspend, before the handling of the incomplete answer was added, the
 time with the oscillator off: 0 % without the command for the sleep, 100 %
 with both radios off, 97 % with WLAN connected and 91 % with Bluetooth on
 as well. Not tested: pairing and audio.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/bluetooth/Kconfig     |   1 +
  drivers/bluetooth/btmtkuart.c | 570 +++++++++++++++++++++++++++++++++-

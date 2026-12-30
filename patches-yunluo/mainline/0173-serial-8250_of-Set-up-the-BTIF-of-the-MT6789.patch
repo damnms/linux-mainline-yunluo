@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
 Subject: [PATCH 173/237] serial: 8250_of: Set up the BTIF of the MT6789
 
@@ -16,6 +16,8 @@ control, the break stays as it is during suspend.
 Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
 Redmi Pad (MT8781) with the commands for the CONNSYS and a scan for
 Bluetooth devices.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/tty/serial/8250/8250_of.c | 48 +++++++++++++++++++++++++++++++
  1 file changed, 48 insertions(+)

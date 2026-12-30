@@ -1,11 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:57 +0100
 Subject: [PATCH 162/237] dt-bindings: iio: accel: Add Bosch BMA422
 
 The BMA422 is a three axis accelerometer with 16 bit samples.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/iio/accel/bosch,bma422.yaml      | 56 +++++++++++++++++++
  1 file changed, 56 insertions(+)

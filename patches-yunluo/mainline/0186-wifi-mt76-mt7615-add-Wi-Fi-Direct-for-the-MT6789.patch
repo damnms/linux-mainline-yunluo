@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 21:20:31 +0100
 Subject: [PATCH 186/237] wifi: mt76: mt7615: add Wi-Fi Direct for the MT6789
 
@@ -20,6 +20,8 @@ station, nothing is sent without them.
 Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
 Redmi Pad (MT8781) only without a peer: the search, and a group on 2.4 and
 5 GHz beside a connected station. Not tested: a peer which connects.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../wireless/mediatek/mt76/mt7615/mt6789.c    |   7 +-
  .../wireless/mediatek/mt76/mt7615/mt6789.h    |  28 +++-

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 00:34:40 +0100
 Subject: [PATCH 02/24] arm64: Hand the bootloader's serial number to the
  embedded tree
@@ -15,6 +15,8 @@ moves to the data that becomes read-only after init, because the copy
 changes it. The number is not logged.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  arch/arm64/Kconfig                    |  8 +++
  arch/arm64/include/asm/setup.h        | 13 +++-

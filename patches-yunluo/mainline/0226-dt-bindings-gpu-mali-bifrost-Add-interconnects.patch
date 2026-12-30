@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 22:34:50 +0100
 Subject: [PATCH 226/237] dt-bindings: gpu: mali-bifrost: Add interconnects
 
@@ -8,6 +8,8 @@ bandwidth. Describe the path of the GPU to the memory, so that the
 operating points of the GPU can ask for what they need.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml | 4 ++++
  1 file changed, 4 insertions(+)

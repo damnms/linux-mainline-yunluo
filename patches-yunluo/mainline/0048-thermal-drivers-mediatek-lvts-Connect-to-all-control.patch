@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 11:28:37 +0100
 Subject: [PATCH 048/237] thermal/drivers/mediatek/lvts: Connect to all
  controllers before starting
@@ -22,6 +22,8 @@ Xiaomi Redmi Pad (MT8781) only, with an earlier version of this series:
 before, 3 of 43 boots failed, with this change none of 71, and none of
 20 with this version. No boot with a message for it needed a second
 reset, so the retry itself is untested.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/thermal/mediatek/lvts_thermal.c | 62 +++++++++++++++++--------
  1 file changed, 42 insertions(+), 20 deletions(-)

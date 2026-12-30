@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Tue, 29 Dec 2026 22:31:18 +0100
 Subject: [PATCH 237/237] scsi: ufs: mediatek: Keep the reference clock for
  short CPU latencies
@@ -25,6 +25,8 @@ storage and the work of the UFS driver on the CPU of the USB interrupt.
 Without a limit 391 of 47360 packets were missing, with 125 us none.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/ufs/host/ufs-mediatek.c | 16 ++++++++++++++++
  drivers/ufs/host/ufs-mediatek.h |  3 +++

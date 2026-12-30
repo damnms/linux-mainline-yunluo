@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:53 +0100
 Subject: [PATCH 044/237] power: supply: bq25890: Register the charger with its
  firmware node
@@ -17,6 +17,8 @@ waits until that supply exists.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781) with the battery driver of a later patch.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/power/supply/bq25890_charger.c | 2 ++
  1 file changed, 2 insertions(+)

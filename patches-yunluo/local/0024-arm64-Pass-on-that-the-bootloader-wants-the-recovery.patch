@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Mon, 28 Dec 2026 14:04:52 +0100
 Subject: [PATCH 24/24] arm64: Pass on that the bootloader wants the recovery
 
@@ -16,6 +16,8 @@ bootconfig that cannot be read is no wish.
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
 the tree of a tablet, with and without the parameter and with a broken
 bootconfig, and on the tablet: the recovery starts and the system, too.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  arch/arm64/kernel/embedded_dtb.c | 16 ++++++++++++----
  1 file changed, 12 insertions(+), 4 deletions(-)

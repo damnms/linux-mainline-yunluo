@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 06:10:16 +0100
 Subject: [PATCH 11/24] power: supply: xiaomi-yunluo-battery: Add simulated
  temperatures
@@ -10,6 +10,8 @@ They can stop the charging or lower the current, but never allow more.
 Print the changes of the state, too.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/power/supply/xiaomi-yunluo-battery.c | 80 +++++++++++++-------
  1 file changed, 54 insertions(+), 26 deletions(-)

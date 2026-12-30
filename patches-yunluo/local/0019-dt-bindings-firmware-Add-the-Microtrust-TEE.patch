@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 23:32:20 +0100
 Subject: [PATCH 19/24] dt-bindings: firmware: Add the Microtrust TEE
 
@@ -7,6 +7,8 @@ Not for mainline: the only driver is the one of the vendor, out of tree.
 Describe the node that it looks for, and the prefix of the vendor.
 
 Claude Code (Anthropic) wrote this text and the code.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/firmware/microtrust,utos.yaml    | 44 +++++++++++++++++++
  .../devicetree/bindings/vendor-prefixes.yaml  |  2 +

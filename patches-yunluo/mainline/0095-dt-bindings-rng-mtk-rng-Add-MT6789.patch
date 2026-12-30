@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:44 +0100
 Subject: [PATCH 095/237] dt-bindings: rng: mtk-rng: Add MT6789
 
@@ -8,6 +8,8 @@ asks the firmware for the numbers with an SMC call, so the node has neither
 registers nor a clock.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/rng/mtk-rng.yaml | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:52 +0100
 Subject: [PATCH 139/237] media: mediatek: mt6789-vdec: Add HEVC
 
@@ -15,6 +15,8 @@ was tested on the Xiaomi Redmi Pad (MT8781): 18 of 18 clips match a
 software decoder bit by bit, damaged streams do not stop the hardware.
 The checks of the controls are tested in QEMU with a stand-in for the
 hardware only.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../platform/mediatek/vcodec/mt6789/Kconfig   |    2 +-
  .../platform/mediatek/vcodec/mt6789/Makefile  |    2 +-

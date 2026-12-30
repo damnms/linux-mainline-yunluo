@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:59 +0100
 Subject: [PATCH 167/237] rtc: mt6397: Support another base year
 
@@ -13,6 +13,8 @@ alarm.
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781): the date survives a change between the vendor
 system and Linux, and the alarm wakes the tablet.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/rtc/rtc-mt6397.c       | 21 +++++++++++++++++----
  include/linux/mfd/mt6397/rtc.h |  1 +

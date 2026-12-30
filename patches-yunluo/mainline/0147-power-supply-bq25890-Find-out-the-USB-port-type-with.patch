@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:51:30 +0100
 Subject: [PATCH 147/237] power: supply: bq25890: Find out the USB port type
  with the SY6970
@@ -32,6 +32,8 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781) on a computer: it finds a charging downstream port, and
 USB stays connected when the input sags. With a dedicated charger it allows
 2 A, and the battery charged with it.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/power/supply/bq25890_charger.c | 376 +++++++++++++++++++++++--
  1 file changed, 359 insertions(+), 17 deletions(-)

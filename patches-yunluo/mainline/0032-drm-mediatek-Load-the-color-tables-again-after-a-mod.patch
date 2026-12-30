@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 06:02:04 +0100
 Subject: [PATCH 032/237] drm/mediatek: Load the color tables again after a
  modeset
@@ -19,6 +19,7 @@ Found by reading the code, only built.
 Claude Code (Anthropic) wrote the code and this text.
 
 Fixes: 2f3f4dda747c ("drm/mediatek: Add gamma correction.")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/mediatek/mtk_crtc.c | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)

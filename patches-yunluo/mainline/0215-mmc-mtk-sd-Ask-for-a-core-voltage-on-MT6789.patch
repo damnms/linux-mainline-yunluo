@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 02:21:30 +0100
 Subject: [PATCH 215/237] mmc: mtk-sd: Ask for a core voltage on MT6789
 
@@ -20,6 +20,8 @@ rest of it equals MT8183, its fallback until now. Without a "vcore" supply
 in the devicetree nothing changes.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/mmc/host/mtk-sd.c | 64 +++++++++++++++++++++++++++++++++++++++
  1 file changed, 64 insertions(+)

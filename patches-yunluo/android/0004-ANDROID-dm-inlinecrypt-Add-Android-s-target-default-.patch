@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 22:27:28 +0100
 Subject: [PATCH 4/7] ANDROID: dm-inlinecrypt: Add Android's target default-key
 
@@ -40,6 +40,8 @@ also by a kernel without the crypto engine, and after a suspend and a
 restart.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  block/blk-crypto-fallback.c |  1 +
  drivers/md/Kconfig          | 10 ++++++++

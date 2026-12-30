@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:30 +0100
 Subject: [PATCH 018/237] drm/panfrost: Resume at the rate devfreq chose last
 
@@ -14,6 +14,7 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
 
 Fixes: 889a2b06f823 ("drm/panfrost: Implement ability to turn on/off regulators in suspend")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/panfrost/panfrost_device.c | 10 ++++++++--
  1 file changed, 8 insertions(+), 2 deletions(-)

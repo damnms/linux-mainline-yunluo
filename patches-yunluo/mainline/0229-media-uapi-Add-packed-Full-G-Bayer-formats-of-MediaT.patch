@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 20:17:42 +0100
 Subject: [PATCH 229/237] media: uapi: Add packed Full-G Bayer formats of
  MediaTek
@@ -20,6 +20,8 @@ Link: https://lore.kernel.org/linux-media/20191219054930.29513-5-jungo.lin@media
 Link: https://lore.kernel.org/linux-media/20250707013154.4055874-13-shangyao.lin@mediatek.com/
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../userspace-api/media/v4l/pixfmt-bayer.rst  |  1 +
  .../media/v4l/pixfmt-mtisp-srggb8f.rst        | 75 +++++++++++++++++++

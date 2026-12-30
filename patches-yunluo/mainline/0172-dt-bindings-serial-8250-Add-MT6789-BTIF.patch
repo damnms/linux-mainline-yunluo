@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
 Subject: [PATCH 172/237] dt-bindings: serial: 8250: Add MT6789 BTIF
 
@@ -7,6 +7,8 @@ The BTIF is the serial interface between the CPU and the Bluetooth core of
 the SoC, as on the MT7622 and the MT7623.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/serial/8250.yaml | 1 +
  1 file changed, 1 insertion(+)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 06:46:07 +0100
 Subject: [PATCH 008/237] media: i2c: hi846: Switch the sensor off during
  system sleep
@@ -14,6 +14,8 @@ The sensor loses its registers then. If its receiver has not stopped it
 before the sleep, start the stream again after the resume.
 
 Claude Code (Anthropic) wrote the code and this text. Built only.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/i2c/hi846.c | 26 ++++++++++++++++++++++----
  1 file changed, 22 insertions(+), 4 deletions(-)

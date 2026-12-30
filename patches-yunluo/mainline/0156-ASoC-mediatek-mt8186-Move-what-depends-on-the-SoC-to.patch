@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:55 +0100
 Subject: [PATCH 156/237] ASoC: mediatek: mt8186: Move what depends on the SoC
  to match data
@@ -14,6 +14,8 @@ No functional change for MT8186.
 Claude Code (Anthropic) wrote the code and this text. Only built for
 MT8186. An earlier version was tested on the Xiaomi Redmi Pad (MT8781)
 together with the next patch.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  sound/soc/mediatek/mt8186/mt8186-afe-clk.c    |  8 ++--
  sound/soc/mediatek/mt8186/mt8186-afe-common.h | 11 +++++

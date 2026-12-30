@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:56 +0100
 Subject: [PATCH 160/237] dt-bindings: media: Add MediaTek MT6789 camera
  interface
@@ -11,6 +11,8 @@ Describe the paths of the images to the memory for bandwidth requests.
 The second one is for the share of the traffic that has a deadline.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/media/mediatek,mt6789-camif.yaml | 166 ++++++++++++++++++
  1 file changed, 166 insertions(+)

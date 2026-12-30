@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 21:52:16 +0100
 Subject: [PATCH 225/237] arm64: dts: mediatek: mt6789: Add the GPU rates up to
  1003 MHz
@@ -13,6 +13,8 @@ is two states further down now.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on
 the Xiaomi Redmi Pad (MT8781): 1003 MHz is 4 percent faster than 962 MHz.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  arch/arm64/boot/dts/mediatek/mt6789.dtsi       | 18 +++++++++++++-----
  .../boot/dts/mediatek/mt8781-xiaomi-yunluo.dts |  2 +-

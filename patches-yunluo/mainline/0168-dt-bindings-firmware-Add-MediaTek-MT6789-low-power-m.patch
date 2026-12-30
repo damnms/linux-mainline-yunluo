@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 23:43:38 +0100
 Subject: [PATCH 168/237] dt-bindings: firmware: Add MediaTek MT6789 low power
  management
@@ -9,6 +9,8 @@ Add a binding for its interface. The interrupt of the System Power Manager
 (SPM) belongs to it, because the firmware uses it to signal a wakeup.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../firmware/mediatek,mt6789-lpm.yaml         | 43 +++++++++++++++++++
  1 file changed, 43 insertions(+)

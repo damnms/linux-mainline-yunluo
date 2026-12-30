@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:34:14 +0100
 Subject: [PATCH 191/237] dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480
 
@@ -13,6 +13,8 @@ microphone and the ground of a headset. Describe the GPIO that takes it
 off these pins.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../devicetree/bindings/usb/fcs,fsa4480.yaml   | 18 +++++++++++++++++-
  1 file changed, 17 insertions(+), 1 deletion(-)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:56:29 +0100
 Subject: [PATCH 149/237] power: supply: bq25890: Allow the boost mode of the
  SY6970
@@ -17,6 +17,8 @@ suspend. Refuse a suspend that does not look at wakeup sources.
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
 with simulated chips and registers in memory. A USB sound
 card played on the Redmi Pad of a tester with this patch.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/power/supply/bq25890_charger.c | 144 ++++++++++++++++++++++++-
  1 file changed, 140 insertions(+), 4 deletions(-)

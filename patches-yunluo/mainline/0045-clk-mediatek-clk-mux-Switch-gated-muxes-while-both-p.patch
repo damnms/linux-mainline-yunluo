@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 04:19:45 +0100
 Subject: [PATCH 045/237] clk: mediatek: clk-mux: Switch gated muxes while both
  parents run
@@ -21,6 +21,8 @@ without the flag behave as before.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/clk/mediatek/clk-mux.c | 90 +++++++++++++++++++++++++++-------
  1 file changed, 72 insertions(+), 18 deletions(-)

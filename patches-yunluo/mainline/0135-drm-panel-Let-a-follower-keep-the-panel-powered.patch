@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 10:41:06 +0100
 Subject: [PATCH 135/237] drm/panel: Let a follower keep the panel powered
 
@@ -15,6 +15,8 @@ where the core holds the lock of the list.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781) together with the next patch.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  include/drm/drm_panel.h | 10 ++++++++++
  1 file changed, 10 insertions(+)

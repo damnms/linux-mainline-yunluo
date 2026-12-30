@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:46 +0100
 Subject: [PATCH 116/237] phy: mediatek: mipi-dsi: Support C-PHY on MT6789
 
@@ -18,6 +18,8 @@ MediaTek Inc.
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad, which has a C-PHY panel, with the PLL of the
 bootloader and with a cold start.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../phy/mediatek/phy-mtk-mipi-dsi-mt8183.c    | 94 +++++++++++++++++++
  drivers/phy/mediatek/phy-mtk-mipi-dsi.c       | 16 +++-

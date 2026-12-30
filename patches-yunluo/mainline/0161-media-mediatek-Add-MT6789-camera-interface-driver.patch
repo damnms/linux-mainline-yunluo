@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:57 +0100
 Subject: [PATCH 161/237] media: mediatek: Add MT6789 camera interface driver
 
@@ -31,6 +31,8 @@ was tested on the Xiaomi Redmi Pad (MT8781) with a GC08A3 on four lanes
 and a Hi-846 on two lanes, up to 3264x2448. This version takes photos
 with both there. Streaming across system sleep and lost interrupts are
 tested in QEMU with a stand-in for the hardware only.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/platform/mediatek/Kconfig       |   1 +
  drivers/media/platform/mediatek/Makefile      |   1 +

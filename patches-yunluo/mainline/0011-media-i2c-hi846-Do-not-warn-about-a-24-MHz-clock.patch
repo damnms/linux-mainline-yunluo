@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 03:27:49 +0100
 Subject: [PATCH 011/237] media: i2c: hi846: Do not warn about a 24 MHz clock
 
@@ -11,6 +11,8 @@ Accept both rates without a warning.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/i2c/hi846.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

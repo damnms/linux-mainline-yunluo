@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:44:02 +0100
 Subject: [PATCH 06/24] misc: Add a wakeup timer for suspend tests
 
@@ -10,6 +10,8 @@ Add the option YUNLUO_TEST for this and the following test aids, so that
 the same source gives a kernel for daily use without them.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/misc/Kconfig         | 20 ++++++++++
  drivers/misc/Makefile        |  1 +

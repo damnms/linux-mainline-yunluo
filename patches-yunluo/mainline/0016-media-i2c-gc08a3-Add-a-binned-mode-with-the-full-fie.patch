@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 01:06:49 +0100
 Subject: [PATCH 016/237] media: i2c: gc08a3: Add a binned mode with the full
  field of view
@@ -19,6 +19,8 @@ Claude Code (Anthropic) wrote the code and this text. Tested on
 the Xiaomi Redmi Pad (MT8781): 30 frames per second, the brightness and the
 field of view of the full size, and half the noise per pixel. A 1080p
 recording takes 641 mA instead of 716 mA.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/i2c/gc08a3.c | 148 +++++++++++++++++++++++++++++++++----
  1 file changed, 135 insertions(+), 13 deletions(-)

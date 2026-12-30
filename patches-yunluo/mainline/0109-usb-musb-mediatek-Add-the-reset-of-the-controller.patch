@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Mon, 28 Dec 2026 13:38:12 +0100
 Subject: [PATCH 109/237] usb: musb: mediatek: Add the reset of the controller
 
@@ -13,6 +13,8 @@ driver get the reset, too, and were not tested.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
 registers in memory, not yet on the tablet.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/musb/mediatek.c | 44 ++++++++++++++++++++++++++++---------
  1 file changed, 34 insertions(+), 10 deletions(-)

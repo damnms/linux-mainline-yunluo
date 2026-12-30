@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Tue, 29 Dec 2026 22:31:18 +0100
 Subject: [PATCH 235/237] usb: musb: host: Ask for a short CPU latency during
  isochronous transfers
@@ -17,6 +17,8 @@ This keeps the CPUs out of idle states that take longer to leave. Other
 drivers can look at the limit before they block a CPU.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/musb/musb_core.h |  7 ++++++
  drivers/usb/musb/musb_host.c | 46 +++++++++++++++++++++++++++++++++++-

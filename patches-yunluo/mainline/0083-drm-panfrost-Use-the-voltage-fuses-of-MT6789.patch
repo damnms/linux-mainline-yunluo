@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 06:01:01 +0100
 Subject: [PATCH 083/237] drm/panfrost: Use the voltage fuses of MT6789
 
@@ -20,6 +20,8 @@ exceeds the voltages of the vendor kernel.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on
 the Xiaomi Redmi Pad (MT8781): 743.75 mV instead of 831.25 mV at 962 MHz.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/panfrost/panfrost_devfreq.c | 137 ++++++++++++++++++++
  drivers/gpu/drm/panfrost/panfrost_devfreq.h |   2 +

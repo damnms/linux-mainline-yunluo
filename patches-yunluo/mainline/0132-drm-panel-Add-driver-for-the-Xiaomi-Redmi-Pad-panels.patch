@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:50 +0100
 Subject: [PATCH 132/237] drm/panel: Add driver for the Xiaomi Redmi Pad panels
 
@@ -29,6 +29,8 @@ was tested on a tablet with the panel 0x36, including both rates and 100
 cycles of switching the display off and on. For the panels 0x44 the
 commands were only compared with the tables of the vendor kernel, no such
 tablet was at hand.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/panel/Kconfig                 |  13 +
  drivers/gpu/drm/panel/Makefile                |   1 +

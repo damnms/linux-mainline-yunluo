@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:34:15 +0100
 Subject: [PATCH 197/237] ASoC: dt-bindings: mediatek,mt6789-mt6366: Add the
  accessory detection
@@ -8,6 +8,8 @@ Boards with headphones need a link to the accessory detection of the
 MT6366.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/sound/mediatek,mt6789-mt6366-sound.yaml | 12 +++++++++++-
  1 file changed, 11 insertions(+), 1 deletion(-)

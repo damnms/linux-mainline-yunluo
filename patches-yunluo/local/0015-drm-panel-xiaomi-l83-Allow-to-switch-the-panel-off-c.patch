@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:44:02 +0100
 Subject: [PATCH 15/24] drm/panel: xiaomi-l83: Allow to switch the panel off
  completely
@@ -11,6 +11,8 @@ off. Both are off by default, as the gain is small and the vendor kernel
 does it only when double tap to wake is disabled.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../dts/mediatek/mt8781-xiaomi-yunluo.dts     |  17 ++
  .../gpu/drm/panel/panel-xiaomi-l83-nt36523.c  | 100 ++++++-

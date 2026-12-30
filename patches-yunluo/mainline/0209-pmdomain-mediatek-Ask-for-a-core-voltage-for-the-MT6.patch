@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:46:20 +0100
 Subject: [PATCH 209/237] pmdomain: mediatek: Ask for a core voltage for the
  MT6789 display domain
@@ -14,6 +14,8 @@ ask for the voltage while it is on.
 mt6789.dts) want for 312 MHz.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/pmdomain/mediatek/mt6789-pm-domains.h |  6 ++++
  drivers/pmdomain/mediatek/mtk-pm-domains.c    | 34 +++++++++++++++++--

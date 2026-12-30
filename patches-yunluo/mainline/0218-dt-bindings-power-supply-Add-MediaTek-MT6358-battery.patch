@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:55:29 +0100
 Subject: [PATCH 218/237] dt-bindings: power: supply: Add MediaTek MT6358
  battery limiter
@@ -9,6 +9,8 @@ battery with thresholds. Describe at which values a board has to lower
 the rates of its CPUs and of its GPU.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/mfd/mediatek,mt6397.yaml         |  5 ++
  .../mediatek,mt6358-battery-limiter.yaml      | 76 +++++++++++++++++++

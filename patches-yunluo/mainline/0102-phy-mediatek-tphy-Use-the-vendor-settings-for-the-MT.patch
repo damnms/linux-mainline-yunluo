@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Tue, 29 Dec 2026 19:59:29 +0100
 Subject: [PATCH 102/237] phy: mediatek: tphy: Use the vendor settings for the
  MT6789 USB2 PHY
@@ -13,6 +13,8 @@ not documented.
 
 Claude Code (Anthropic) wrote the code and this text. Only compiled, not
 yet tested on the tablet.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/phy/mediatek/phy-mtk-tphy.c | 13 ++++++++++++-
  1 file changed, 12 insertions(+), 1 deletion(-)

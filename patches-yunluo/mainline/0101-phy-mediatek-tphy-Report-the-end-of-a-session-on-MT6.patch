@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Mon, 28 Dec 2026 13:38:12 +0100
 Subject: [PATCH 101/237] phy: mediatek: tphy: Report the end of a session on
  MT6789
@@ -13,6 +13,8 @@ the same bits between the host and the device role.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
 registers in memory, not yet on the tablet.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/phy/mediatek/phy-mtk-tphy.c | 8 ++++++++
  1 file changed, 8 insertions(+)

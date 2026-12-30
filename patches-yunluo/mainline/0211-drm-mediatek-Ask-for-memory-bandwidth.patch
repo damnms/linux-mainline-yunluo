@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:51:22 +0100
 Subject: [PATCH 211/237] drm/mediatek: Ask for memory bandwidth
 
@@ -15,6 +15,8 @@ vendor kernel asks for a layer (GPL, mtk_layering_rule.c: size x 90 Hz x
 4 bytes x 1.25).
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/mediatek/mtk_crtc.c | 128 ++++++++++++++++++++++++++++
  1 file changed, 128 insertions(+)

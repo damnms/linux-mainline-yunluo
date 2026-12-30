@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:51 +0100
 Subject: [PATCH 134/237] Input: Add driver for the Novatek NT36523 touch
  controller
@@ -16,6 +16,8 @@ Novatek, Inc., Copyright (C) 2022 XiaoMi, Inc.
 Claude Code (Anthropic) wrote the code and this text. An earlier version
 was tested on the Xiaomi Redmi Pad (MT8781). Since then the driver waits
 for the panel and takes the size from the firmware, this is only built.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/input/touchscreen/Kconfig           |  12 +
  drivers/input/touchscreen/Makefile          |   1 +

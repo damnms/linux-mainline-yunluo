@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:54 +0100
 Subject: [PATCH 150/237] dt-bindings: power: supply: Add the Xiaomi Redmi Pad
  battery
@@ -11,6 +11,8 @@ the board, the coulomb counter of the PMIC, the charger and its charge
 enable pin. It can be a thermal sensor.
 
 Claude Code (Anthropic) wrote the binding and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../power/supply/xiaomi,yunluo-battery.yaml   | 104 ++++++++++++++++++
  1 file changed, 104 insertions(+)

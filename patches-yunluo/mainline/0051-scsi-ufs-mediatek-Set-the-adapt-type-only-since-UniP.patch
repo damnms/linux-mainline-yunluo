@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 03:27:53 +0100
 Subject: [PATCH 051/237] scsi: ufs: mediatek: Set the adapt type only since
  UniPro 1.8
@@ -14,6 +14,8 @@ the version is older.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/ufs/host/ufs-mediatek.c | 22 +++++++++++-----------
  1 file changed, 11 insertions(+), 11 deletions(-)

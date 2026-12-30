@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:59 +0100
 Subject: [PATCH 187/237] dt-bindings: arm: mediatek: Add Xiaomi Redmi Pad
 
@@ -7,6 +7,8 @@ The Xiaomi Redmi Pad (yunluo) is a tablet with the MediaTek MT8781. That is
 a variant of MT6789 with the same peripherals.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/arm/mediatek.yaml | 5 +++++
  1 file changed, 5 insertions(+)

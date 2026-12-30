@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:45:55 +0100
 Subject: [PATCH 207/237] soc: mediatek: mtk-dvfsrc: Add support for MT6789
 
@@ -33,6 +33,8 @@ disabled").
 Do all this for the MT6789 only, the others cannot be tested here.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/soc/mediatek/mtk-dvfsrc.c | 92 +++++++++++++++++++++++++++++--
  1 file changed, 87 insertions(+), 5 deletions(-)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:47:05 +0100
 Subject: [PATCH 210/237] clk: mediatek: mt6789: Do not pass the decoder rate
  on to the PLLs
@@ -10,6 +10,8 @@ change its rate with the load, so stop the request at the mux. The
 parents offer all rates that the vendor kernel uses.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/clk/mediatek/clk-mt6789-topckgen.c | 9 +++++++--
  1 file changed, 7 insertions(+), 2 deletions(-)

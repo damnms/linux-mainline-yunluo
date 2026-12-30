@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
 Subject: [PATCH 171/237] watchdog: mtk_wdt: Add the resets of the MT6789
 
@@ -8,6 +8,8 @@ its microcontroller to start.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
 Redmi Pad (MT8781) by starting the CONNSYS.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/watchdog/mtk_wdt.c | 6 ++++++
  1 file changed, 6 insertions(+)

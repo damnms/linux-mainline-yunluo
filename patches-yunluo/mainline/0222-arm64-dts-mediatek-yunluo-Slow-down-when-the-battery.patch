@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:55:30 +0100
 Subject: [PATCH 222/237] arm64: dts: mediatek: yunluo: Slow down when the
  battery is weak
@@ -10,6 +10,8 @@ are from the devicetree of the vendor kernel, the one for the GPU is
 from gpufreq_mt6789.h.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo.dts | 12 ++++++++++++
  1 file changed, 12 insertions(+)

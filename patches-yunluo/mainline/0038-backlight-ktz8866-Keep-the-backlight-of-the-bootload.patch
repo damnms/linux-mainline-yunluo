@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:33 +0100
 Subject: [PATCH 038/237] backlight: ktz8866: Keep the backlight of the
  bootloader on
@@ -10,6 +10,8 @@ brightness change. Read the bit and keep it.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781): the light stays on while the driver loads.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/video/backlight/ktz8866.c | 11 ++++++++---
  1 file changed, 8 insertions(+), 3 deletions(-)

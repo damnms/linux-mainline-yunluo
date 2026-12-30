@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:47 +0100
 Subject: [PATCH 034/237] drm/mediatek: dsi: Register the DSI host last
 
@@ -14,6 +14,7 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781) with the panel driver built in.
 
 Fixes: e4732b590a77 ("drm/mediatek: dsi: Register DSI host after acquiring clocks and PHY")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/mediatek/mtk_dsi.c | 18 +++++++++++-------
  1 file changed, 11 insertions(+), 7 deletions(-)

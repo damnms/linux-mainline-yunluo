@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 02:16:26 +0100
 Subject: [PATCH 03/24] arm64: Take memory and panel over from the bootloader's
  tree
@@ -26,6 +26,8 @@ where Android looks for it, so that one boot image fits both slots.
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU with
 the tree of a tablet with 4 GB and panel 0x36, and with the same tree
 changed to 6 GB, to moved areas, to the other panels and to both slots.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  arch/arm64/Kconfig                    |  10 +
  arch/arm64/include/asm/setup.h        |   4 +-

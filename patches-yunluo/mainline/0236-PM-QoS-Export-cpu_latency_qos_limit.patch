@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Tue, 29 Dec 2026 22:31:18 +0100
 Subject: [PATCH 236/237] PM: QoS: Export cpu_latency_qos_limit()
 
@@ -8,6 +8,8 @@ whether somebody did. The UFS driver of MediaTek needs this: its calls
 into the firmware block a CPU for about half a millisecond.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  kernel/power/qos.c | 1 +
  1 file changed, 1 insertion(+)

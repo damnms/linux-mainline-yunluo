@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 23:58:37 +0100
 Subject: [PATCH 130/237] drm/mediatek: Change the refresh rate without a
  modeset
@@ -19,6 +19,8 @@ Only MT6789 does this, the other SoCs keep the full modeset.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781), 150 times between 60 and 90 Hz.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/mediatek/mtk_crtc.c     | 59 +++++++++++++++++++++++++
  drivers/gpu/drm/mediatek/mtk_ddp_comp.c |  2 +

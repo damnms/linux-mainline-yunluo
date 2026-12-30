@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 15:11:35 +0100
 Subject: [PATCH 021/237] usb: musb: gadget: Keep a packet that came before its
  request
@@ -22,6 +22,7 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
 
 Fixes: 3fc137386c46 ("usb: musb: Fix hardware lockup on first Rx endpoint request")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/musb/Kconfig       |  1 +
  drivers/usb/musb/musb_core.h   |  3 ++

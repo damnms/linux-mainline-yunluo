@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:49:04 +0100
 Subject: [PATCH 146/237] phy: mediatek: tphy: Let a charger use the USB data
  lines
@@ -13,6 +13,8 @@ The kernel of the vendor uses the same bit during the detection.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781) with the charger driver of a later patch.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/phy/mediatek/phy-mtk-tphy.c | 32 +++++++++++++++++++++++++++--
  include/linux/phy/phy.h             | 17 +++++++++++++++

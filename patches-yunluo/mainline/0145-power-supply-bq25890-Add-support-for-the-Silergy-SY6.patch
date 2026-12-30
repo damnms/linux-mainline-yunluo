@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:53 +0100
 Subject: [PATCH 145/237] power: supply: bq25890: Add support for the Silergy
  SY6970
@@ -19,6 +19,8 @@ register cache. The boost mode is untested and returns an error.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/power/supply/bq25890_charger.c | 94 ++++++++++++++++++++++++--
  1 file changed, 90 insertions(+), 4 deletions(-)

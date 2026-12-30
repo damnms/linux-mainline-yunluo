@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:34:14 +0100
 Subject: [PATCH 192/237] usb: typec: fsa4480: Add support for ET7480 and
  DIO4480
@@ -27,6 +27,8 @@ Foundation.
 Claude Code (Anthropic) wrote the code and this text. Tested in QEMU
 with simulated chips. On the Xiaomi Redmi Pad with the ID 0x49 the switch
 goes to audio and back to USB, not tested with headphones.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/typec/mux/fsa4480.c | 166 +++++++++++++++++++++++++++++++-
  1 file changed, 164 insertions(+), 2 deletions(-)

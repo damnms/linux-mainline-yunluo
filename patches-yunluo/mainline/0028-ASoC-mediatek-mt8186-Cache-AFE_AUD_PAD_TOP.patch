@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 03:27:51 +0100
 Subject: [PATCH 028/237] ASoC: mediatek: mt8186: Cache AFE_AUD_PAD_TOP
 
@@ -16,6 +16,8 @@ of volatile ones, as in the driver for MT8192.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  sound/soc/mediatek/mt8186/mt8186-afe-pcm.c | 1 -
  1 file changed, 1 deletion(-)

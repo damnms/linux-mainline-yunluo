@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 21:52:16 +0100
 Subject: [PATCH 224/237] arm64: dts: mediatek: yunluo: Let the SRAM voltage
  follow the GPU
@@ -11,6 +11,8 @@ The spread of 0.2 V is from there, too.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on
 the Xiaomi Redmi Pad (MT8781) up to 1003 MHz and 762.5 mV.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../boot/dts/mediatek/mt8781-xiaomi-yunluo.dts      | 13 +++++++++----
  1 file changed, 9 insertions(+), 4 deletions(-)

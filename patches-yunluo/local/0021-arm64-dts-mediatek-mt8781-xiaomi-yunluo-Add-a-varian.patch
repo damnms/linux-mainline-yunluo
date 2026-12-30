@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:06 +0100
 Subject: [PATCH 21/24] arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add a
  variant with mt76
@@ -13,6 +13,8 @@ pool.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on a Xiaomi
 Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  arch/arm64/boot/dts/mediatek/Makefile         |   1 +
  .../mediatek/mt8781-xiaomi-yunluo-mt76.dts    | 113 ++++++++++++++++++

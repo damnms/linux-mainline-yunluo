@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 20:18:05 +0100
 Subject: [PATCH 232/237] media: mt6789-camif: Add the scaler of the image
  signal processor
@@ -46,6 +46,8 @@ unbinding the receiver with open files have run in QEMU with a stand-in
 for the hardware only.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/platform/mediatek/camif/Kconfig |    5 +-
  .../media/platform/mediatek/camif/Makefile    |    1 +

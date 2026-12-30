@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:57:07 +0100
 Subject: [PATCH 104/237] dt-bindings: usb: mediatek,musb: Allow a connector of
  another device
@@ -10,6 +10,8 @@ only a port in the graph. Also allow the device role as the default for the
 time before the port controller has told one.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../devicetree/bindings/usb/mediatek,musb.yaml   | 16 +++++++++++++++-
  1 file changed, 15 insertions(+), 1 deletion(-)

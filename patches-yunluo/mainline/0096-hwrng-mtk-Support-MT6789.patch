@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:44 +0100
 Subject: [PATCH 096/237] hwrng: mtk - Support MT6789
 
@@ -9,6 +9,8 @@ call to the firmware, as the vendor kernel does.
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781): 256 KiB at 51 KB/s with 7.9993 bits of
 entropy per byte.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/char/hw_random/mtk-rng.c | 50 +++++++++++++++++++++++++++++---
  1 file changed, 46 insertions(+), 4 deletions(-)

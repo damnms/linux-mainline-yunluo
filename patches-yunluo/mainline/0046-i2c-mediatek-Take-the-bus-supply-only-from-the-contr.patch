@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 00:23:31 +0100
 Subject: [PATCH 046/237] i2c: mediatek: Take the bus supply only from the
  controller node
@@ -19,6 +19,8 @@ Ask for the supply only if the controller itself has the property.
 
 Claude Code (Anthropic) wrote the code and this text. With this change
 the WUSB3801 probes on the Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/i2c/busses/i2c-mt65xx.c | 18 ++++++++++++------
  1 file changed, 12 insertions(+), 6 deletions(-)

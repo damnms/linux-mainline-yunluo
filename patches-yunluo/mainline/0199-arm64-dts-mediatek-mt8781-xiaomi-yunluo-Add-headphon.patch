@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:34:16 +0100
 Subject: [PATCH 199/237] arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add
  headphones
@@ -14,6 +14,8 @@ uart_gpio_enable.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 tablet without an adapter: the switch goes to audio and back.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../dts/mediatek/mt8781-xiaomi-yunluo.dts     | 77 ++++++++++++++++++-
  1 file changed, 73 insertions(+), 4 deletions(-)

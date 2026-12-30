@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:44 +0100
 Subject: [PATCH 094/237] dt-bindings: timer: mediatek,timer: Add MT6789
  compatible
@@ -8,6 +8,8 @@ Add the compatible of the MT6789 system timer. It works like the one of
 MT6765, which stays the fallback.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/timer/mediatek,timer.yaml | 1 +
  1 file changed, 1 insertion(+)

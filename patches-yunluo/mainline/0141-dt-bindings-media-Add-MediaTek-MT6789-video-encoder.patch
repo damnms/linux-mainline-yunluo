@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:20:35 +0100
 Subject: [PATCH 141/237] dt-bindings: media: Add MediaTek MT6789 video encoder
 
@@ -10,6 +10,8 @@ the kernel programs the registers. The path to the memory is for bandwidth
 requests.
 
 Claude Code (Anthropic) wrote the binding and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../media/mediatek,mt6789-vcodec-enc.yaml     | 71 +++++++++++++++++++
  1 file changed, 71 insertions(+)

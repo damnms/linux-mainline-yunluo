@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
 Subject: [PATCH 174/237] dt-bindings: soc: mediatek: Add the MT6789 CONNSYS
 
@@ -11,6 +11,8 @@ to get the attention of the CPU, and a register at its end of the serial
 interface ends the request.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../soc/mediatek/mediatek,mt6789-connsys.yaml | 137 ++++++++++++++++++
  1 file changed, 137 insertions(+)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:55 +0100
 Subject: [PATCH 153/237] ASoC: dt-bindings: Add SI-IN SIA8159
 
@@ -7,6 +7,8 @@ The SIA8159 is a mono speaker amplifier with an analog input. The I2C
 interface only sets the operating mode and turns it on and off.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/sound/si-in,sia8159.yaml         | 46 +++++++++++++++++++
  1 file changed, 46 insertions(+)

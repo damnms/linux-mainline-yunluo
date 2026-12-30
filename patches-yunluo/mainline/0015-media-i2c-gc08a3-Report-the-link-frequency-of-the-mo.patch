@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 01:06:37 +0100
 Subject: [PATCH 015/237] media: i2c: gc08a3: Report the link frequency of the
  mode
@@ -11,6 +11,7 @@ that the sensor does not send with. Update the control with the mode.
 Claude Code (Anthropic) wrote the code and this text.
 
 Fixes: 1ad0cd5ed61b ("media: i2c: Add GC08A3 image sensor driver")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/i2c/gc08a3.c | 18 ++++++++++++++++--
  1 file changed, 16 insertions(+), 2 deletions(-)

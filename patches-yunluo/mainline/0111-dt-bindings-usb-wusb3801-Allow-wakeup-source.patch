@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 23:43:17 +0100
 Subject: [PATCH 111/237] dt-bindings: usb: wusb3801: Allow wakeup-source
 
@@ -7,6 +7,8 @@ The interrupt of the controller can wake up the system when somebody plugs
 in a cable.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/usb/willsemi,wusb3801.yaml | 2 ++
  1 file changed, 2 insertions(+)

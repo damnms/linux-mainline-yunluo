@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:31 +0100
 Subject: [PATCH 020/237] cpuidle: psci: Wait for an interrupt when the
  firmware refuses a state
@@ -15,6 +15,8 @@ caller, so that the statistics show the refusal.
 Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781): the CPUs idle from the start, and the deeper
 states work once the firmware allows them.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/cpuidle/cpuidle-psci.c | 16 +++++++++++++++-
  1 file changed, 15 insertions(+), 1 deletion(-)

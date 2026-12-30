@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:45:03 +0100
 Subject: [PATCH 202/237] soc: mediatek: mtk-dvfsrc: Do not read past the OPP
  table
@@ -12,6 +12,8 @@ level zero, like the comment says.
 
 Claude Code (Anthropic) wrote the code and this text. Found by reading
 the code.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/soc/mediatek/mtk-dvfsrc.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

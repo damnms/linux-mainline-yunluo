@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:44:03 +0100
 Subject: [PATCH 17/24] arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add the
  CONNSYS nodes
@@ -12,6 +12,8 @@ Based on "arm64: dts: mediatek: mt6789: Add CONNSYS, BTIF and Wi-Fi" by
 sysretq0, https://github.com/sysretq0/advan-x1-mainline.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../dts/mediatek/mt8781-xiaomi-yunluo.dts     | 95 +++++++++++++++++++
  1 file changed, 95 insertions(+)

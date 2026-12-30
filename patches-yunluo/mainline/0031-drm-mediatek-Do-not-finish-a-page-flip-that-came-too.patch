@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 16:44:31 +0100
 Subject: [PATCH 031/237] drm/mediatek: Do not finish a page flip that came too
  late
@@ -28,6 +28,7 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
 
 Fixes: 119f5173628a ("drm/mediatek: Add DRM Driver for Mediatek SoC MT8173.")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/mediatek/mtk_crtc.c     | 37 +++++++++++++++++++++----
  drivers/gpu/drm/mediatek/mtk_ddp_comp.c |  1 +

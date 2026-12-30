@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 21:52:16 +0100
 Subject: [PATCH 223/237] soc: mediatek: mtk-regulator-coupler: Add support for
  MT6789
@@ -23,6 +23,8 @@ changes for the other SoCs.
 Claude Code (Anthropic) wrote the code and this text. Tested on
 the Xiaomi Redmi Pad (MT8781) up to 1003 MHz and 762.5 mV, the order of the
 voltage steps only in QEMU.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/soc/mediatek/mtk-regulator-coupler.c | 91 +++++++++++++++++++-
  1 file changed, 90 insertions(+), 1 deletion(-)

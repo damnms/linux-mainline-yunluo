@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 20:18:05 +0100
 Subject: [PATCH 231/237] media: mt6789-camif: Separate the receiver from its
  output
@@ -14,6 +14,8 @@ the last one turns them off again. There is still only one source pad, so
 the order of the register writes stays the same.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../mediatek/camif/mt6789-camif-main.c        |   9 +-
  .../platform/mediatek/camif/mt6789-camif.h    |  17 ++-

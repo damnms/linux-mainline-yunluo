@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 10:49:32 +0100
 Subject: [PATCH 13/24] power: supply: xiaomi-yunluo-battery: Add a switch for
  9 V input
@@ -19,6 +19,8 @@ Pad the battery took up to 2.3 A from 78 to 86 percent, the limit of the
 charger driver at that time, the case stayed below 33 degrees Celsius. Its
 present limit and the faults were tested in QEMU with a simulated charger
 only.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/power/supply/xiaomi-yunluo-battery.c | 101 +++++++++++++++++--
  1 file changed, 91 insertions(+), 10 deletions(-)

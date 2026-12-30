@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 02:21:30 +0100
 Subject: [PATCH 214/237] dt-bindings: mmc: mtk-sd: Add a core supply for
  MT6789
@@ -10,6 +10,8 @@ regulator and 650 mV for both MSDC hosts. Describe the supply. It is
 optional, without the DVFSRC the voltage never goes down.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  Documentation/devicetree/bindings/mmc/mtk-sd.yaml | 15 +++++++++++++++
  1 file changed, 15 insertions(+)

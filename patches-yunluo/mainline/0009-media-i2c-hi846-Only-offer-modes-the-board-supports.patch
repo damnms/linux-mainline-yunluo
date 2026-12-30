@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 05:58:33 +0100
 Subject: [PATCH 009/237] media: i2c: hi846: Only offer modes the board
  supports
@@ -22,6 +22,8 @@ Tested on the Xiaomi Redmi Pad (MT8781) with two lanes: all four sizes
 work. Not tested with four lanes.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/media/i2c/hi846.c | 107 ++++++++++++++++++++------------------
  1 file changed, 55 insertions(+), 52 deletions(-)

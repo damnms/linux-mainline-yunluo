@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:48 +0100
 Subject: [PATCH 129/237] drm/mediatek: dsi: Support C-PHY on MT6789
 
@@ -19,6 +19,8 @@ MediaTek Inc.
 
 Claude Code (Anthropic) wrote the code and this text. Tested on the Xiaomi
 Redmi Pad (MT8781), 1200x2000 with 970 Msym/s over three trios.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/mediatek/Makefile       |   1 +
  drivers/gpu/drm/mediatek/mtk_dsi.c      | 164 +++++++++++++++++++++++-

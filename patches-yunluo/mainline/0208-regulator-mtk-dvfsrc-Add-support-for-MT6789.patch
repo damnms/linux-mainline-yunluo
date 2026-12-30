@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:45:55 +0100
 Subject: [PATCH 208/237] regulator: mtk-dvfsrc: Add support for MT6789
 
@@ -38,6 +38,8 @@ drivers/regulator/mtk-dvfsrc-regulator.c).
 Do both for the MT6789 only, the others cannot be tested here.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/regulator/mtk-dvfsrc-regulator.c | 111 ++++++++++++++++++++++-
  1 file changed, 109 insertions(+), 2 deletions(-)

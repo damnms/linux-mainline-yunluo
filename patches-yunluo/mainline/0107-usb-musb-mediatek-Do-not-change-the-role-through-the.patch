@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:58:22 +0100
 Subject: [PATCH 107/237] usb: musb: mediatek: Do not change the role through
  the sysfs file
@@ -18,6 +18,8 @@ MT8516.
 
 Claude Code (Anthropic) wrote the code and this text. Tested in
 QEMU with a simulated controller, not on a board that uses the file.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/musb/mediatek.c | 38 +++++--------------------------------
  1 file changed, 5 insertions(+), 33 deletions(-)

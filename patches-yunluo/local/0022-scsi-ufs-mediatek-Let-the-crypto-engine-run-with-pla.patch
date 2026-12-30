@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:48:41 +0100
 Subject: [PATCH 22/24] scsi: ufs: mediatek: Let the crypto engine run with
  "plain"
@@ -20,6 +20,8 @@ Reading a file of 1 GB rose from 271 to 940 MB/s, writing stayed at
 280 MB/s. With nocrypto=1 the CPU read all files.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/ufs/host/ufs-mediatek.c | 22 ++++++++++++++++++----
  1 file changed, 18 insertions(+), 4 deletions(-)

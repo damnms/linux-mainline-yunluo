@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 06:01:01 +0100
 Subject: [PATCH 081/237] dt-bindings: gpu: mali-bifrost: Add the voltage fuses
  of MT6789
@@ -11,6 +11,8 @@ They are no speed bin: they hold a voltage and a rate each, and do not
 select operating points.
 
 Claude Code (Anthropic) wrote the binding and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/gpu/arm,mali-bifrost.yaml        | 19 ++++++++++++++++++-
  1 file changed, 18 insertions(+), 1 deletion(-)

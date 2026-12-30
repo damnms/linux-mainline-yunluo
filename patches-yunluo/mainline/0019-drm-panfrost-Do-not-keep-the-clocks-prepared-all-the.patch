@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 04:33:59 +0100
 Subject: [PATCH 019/237] drm/panfrost: Do not keep the clocks prepared all the
  time
@@ -19,6 +19,7 @@ Claude Code (Anthropic) wrote the code and this text. Tested on the
 Xiaomi Redmi Pad (MT8781).
 
 Fixes: 8a08fda4cb01 ("drm/panfrost: Consolidate device clock management and reset")
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/gpu/drm/panfrost/panfrost_device.c | 34 ++--------------------
  1 file changed, 3 insertions(+), 31 deletions(-)

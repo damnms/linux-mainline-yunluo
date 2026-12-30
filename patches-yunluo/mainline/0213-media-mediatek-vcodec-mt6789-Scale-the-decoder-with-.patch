@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:51:23 +0100
 Subject: [PATCH 213/237] media: mediatek: vcodec: mt6789: Scale the decoder
  with the load
@@ -16,6 +16,8 @@ Voltage and bandwidth come from the OPP table. Without one nothing
 changes.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../vcodec/mt6789/mtk-vdec-mt6789-drv.c       | 168 +++++++++++++++++-
  .../mediatek/vcodec/mt6789/mtk-vdec-mt6789.h  |  14 ++

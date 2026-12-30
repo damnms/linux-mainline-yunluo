@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:55 +0100
 Subject: [PATCH 157/237] ASoC: mediatek: mt8186: Support the audio front end
  of MT6789
@@ -14,6 +14,8 @@ AFE and MT6366 sound" in https://github.com/sysretq0/advan-x1-mainline.
 
 Claude Code (Anthropic) wrote the code and this text. An earlier
 version was tested on the Xiaomi Redmi Pad (MT8781).
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  sound/soc/mediatek/mt8186/mt8186-afe-clk.c    | 11 ++++++++
  sound/soc/mediatek/mt8186/mt8186-afe-common.h |  1 +

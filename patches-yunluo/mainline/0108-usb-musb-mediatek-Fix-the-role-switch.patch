@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 19:58:22 +0100
 Subject: [PATCH 108/237] usb: musb: mediatek: Fix the role switch
 
@@ -22,6 +22,8 @@ Claude Code (Anthropic) wrote the code and this text. The device role was
 tested on the Xiaomi Redmi Pad (MT8781), the host role in QEMU with
 simulated chips and by a tester with a USB sound card on the same tablet
 model.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  drivers/usb/musb/mediatek.c | 104 ++++++++++++++++++++----------------
  1 file changed, 59 insertions(+), 45 deletions(-)

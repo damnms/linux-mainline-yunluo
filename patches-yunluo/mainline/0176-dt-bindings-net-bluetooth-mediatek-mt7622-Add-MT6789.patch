@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 16:45:05 +0100
 Subject: [PATCH 176/237] dt-bindings: net: bluetooth: mediatek,mt7622: Add
  MT6789
@@ -8,6 +8,8 @@ Bluetooth of the MT6789 is behind a BTIF as on the MT7622. The clock and
 the power domain belong to the CONNSYS, so the node refers to that instead.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bluetooth/mediatek,mt7622-bluetooth.yaml  | 33 ++++++++++++++++---
  1 file changed, 29 insertions(+), 4 deletions(-)

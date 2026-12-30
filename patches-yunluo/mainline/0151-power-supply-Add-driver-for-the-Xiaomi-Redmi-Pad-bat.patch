@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:54 +0100
 Subject: [PATCH 151/237] power: supply: Add driver for the Xiaomi Redmi Pad
  battery
@@ -33,6 +33,8 @@ Inc.
 Claude Code (Anthropic) wrote the code and this text. Tested on that tablet
 at room temperature, on a computer that allows 1500 mA and on a charger
 with 2 A. Cold, heat and a missing thermistor were simulated only.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../testing/sysfs-class-power-xiaomi-yunluo   |   35 +
  drivers/power/supply/Kconfig                  |   12 +

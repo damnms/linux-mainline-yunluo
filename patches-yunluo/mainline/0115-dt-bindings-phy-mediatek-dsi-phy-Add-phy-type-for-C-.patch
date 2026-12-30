@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: damnms <40913090+damnms@users.noreply.github.com>
+From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:46 +0100
 Subject: [PATCH 115/237] dt-bindings: phy: mediatek,dsi-phy: Add phy-type for
  C-PHY
@@ -8,6 +8,8 @@ The MIPI TX of MT6789 drives either D-PHY or C-PHY. Which one is wired
 depends on the board. Describe it with the common phy-type property.
 
 Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
 ---
  .../bindings/phy/mediatek,dsi-phy.yaml           | 16 ++++++++++++++++
  1 file changed, 16 insertions(+)
