@@ -99,7 +99,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current state is TEST11 with the kernel `yunluo-7.4-v38`, the one of the patches here. Tests of older builds were repeated only where something had changed. Tested on 29 December 2026 with TEST11:
+**Which state was tested:** the current release is TEST11 with the kernel `yunluo-7.4-v38`. The patches here are newer (`yunluo-7.4-v39`): the queue for USB sound replaces the correction of TEST11. Tests of older builds were repeated only where something had changed. Tested on 29 December 2026 with TEST11:
 
 | Test | Result |
 |---|---|
@@ -108,6 +108,14 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | The same in normal use, 18 s | 1 of 143360 |
 | 40 files of 1 MB written with pauses, the correction switched on and off meanwhile | all read back right |
 | Deep sleep three times for 6 s | wakes up on time by itself, a computer sees it again after 2 s |
+
+With the kernel `yunluo-7.4-v39` on top of TEST11, 30 December 2026:
+
+| Test | Result |
+|---|---|
+| Missing packets of a simulated USB sound card, high speed, 8000 per second, under load on all CPUs | none of 47360 with the queue, 136 of 47224 with the FIFO |
+| The same with the CPUs asleep, the queue filled every 28 ms, 15 s | none of 119424 |
+| Host mode without a device: start, fill and stop the queue | no error; nothing is sent then, a sound card has not been tried |
 
 With TEST10:
 
@@ -211,7 +219,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-268 patches on v7.4 (`87b69755cfd3`): 237 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+267 patches on v7.4 (`87b69755cfd3`): 236 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
@@ -231,12 +239,12 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | GPU up to 1003 MHz | `0223`–`0227` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
 | Encryption in the UFS controller | `0228` | a fix for every host driver that can lose its crypto engine |
 | Image signal processor | `0229`–`0234` | the scaler of the first stage; no driver for the rest of the ISP |
-| Missing packets of USB sound cards | `0235`–`0237` | the UFS driver blocks a CPU for 450 us; it leaves its clock on while sound plays |
+| USB sound without gaps | `0235`, `0236` | the queue of the controller sends the packets, not the CPU; a sound card has not been tried |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 173, 23 and two in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
-- **`Signed-off-by` of damnms is missing** on all of these patches. The code is GPL-2.0, but nobody can send the patches as they are: whoever does has to understand them and answer for them.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 175, 23 and two in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
+- **`Signed-off-by`:** the patches by damnms carry it, with the name and address damnms signs with. Nothing has been sent; whoever sends a patch has to understand it and answer for it.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
 - **Checked on the PC:** each state builds alone with `W=1`, the [patch list](patches-yunluo/README.md) says how; `dt_binding_check` reports nothing.
 - **Open questions:** in the status line of each group in the patch list, and for the radio in [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth).
