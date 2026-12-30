@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Wed, 30 Dec 2026 12:51:41 +0100
+Subject: [PATCH 237/238] usb: musb: host: Let the glue layer queue isochronous
+ transfers
+
+The FIFO of an endpoint holds one isochronous packet, and the interrupt
+handler loads the next one. At high speed it has 125 us for that. If the
+CPU is late, the controller sends nothing in this microframe and the
+packet of a USB sound card is missing.
+
+Some controllers can work through a list of packets on their own. Add
+three optional operations for them: iso_start() takes over an endpoint
+with all its URBs, iso_enqueue() tells about another URB, and iso_stop()
+ends it. The glue layer reports every packet with musb_host_iso_done(),
+the URBs go back the usual way. If iso_start() returns false, the
+transfer runs with the FIFO as before.
+
+The hardware may know any URB of the endpoint. To unlink one, stop the
+queue and start it again with the rest.
+
+Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ drivers/usb/musb/musb_core.h | 11 ++++++
+ drivers/usb/musb/musb_host.c | 76 +++++++++++++++++++++++++++++++++++-
+ drivers/usb/musb/musb_host.h |  6 +++
+ 3 files changed, 91 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/musb/musb_core.h b/drivers/usb/musb/musb_core.h
+index 313c70470..eb6475a5d 100644
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -193,6 +193,17 @@ struct musb_platform_ops {
+ 	void	(*post_root_reset_end)(struct musb *musb);
+ 	int	(*phy_callback)(enum musb_vbus_id_status status);
+ 	void	(*clear_ep_rxintr)(struct musb *musb, int epnum);
++
++	/*
++	 * Optional queue for isochronous transfers of the host side. The
++	 * controller goes from packet to packet on its own. Without a free
++	 * queue iso_start() returns false. All of them are called with the
++	 * lock of the controller held.
++	 */
++	bool	(*iso_start)(struct musb *musb, struct musb_qh *qh, int is_in);
++	void	(*iso_enqueue)(struct musb *musb, struct musb_qh *qh,
++			       struct urb *urb);
++	void	(*iso_stop)(struct musb *musb, struct musb_qh *qh);
+ };
+ 
+ /*
+diff --git a/drivers/usb/musb/musb_host.c b/drivers/usb/musb/musb_host.c
+index e5c8b1f2e..2a5a79afa 100644
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -212,6 +212,13 @@ musb_start_urb(struct musb *musb, int is_in, struct musb_qh *qh)
+ 
+ 	qh->idle = false;
+ 
++	if (qh->type == USB_ENDPOINT_XFER_ISOC && musb->ops->iso_start) {
++		musb_ep_set_qh(hw_ep, is_in, qh);
++		qh->iso_queued = musb->ops->iso_start(musb, qh, is_in);
++		if (qh->iso_queued)
++			return;
++	}
++
+ 	/* initialize software qh state */
+ 	qh->offset = 0;
+ 	qh->segsize = 0;
+@@ -328,6 +335,9 @@ static void musb_next_urb_or_qh(struct musb *musb, struct musb_qh *qh,
+ 		struct list_head	*head;
+ 		struct dma_controller	*dma = musb->dma_controller;
+ 
++		if (qh->iso_queued)
++			musb->ops->iso_stop(musb, qh);
++
+ 		if (is_in) {
+ 			ep->rx_reinit = 1;
+ 			if (ep->rx_channel) {
+@@ -374,7 +384,8 @@ static void musb_next_urb_or_qh(struct musb *musb, struct musb_qh *qh,
+ 		}
+ 	}
+ 
+-	if (qh && qh->is_ready) {
++	/* A queue knows the next urb already */
++	if (qh && qh->is_ready && !qh->iso_queued) {
+ 		musb_dbg(musb, "... next ep%d %cX urb %p",
+ 			 ep->epnum, is_in ? 'R' : 'T', next_urb(qh));
+ 		musb_start_urb(musb, is_in, qh);
+@@ -410,11 +421,45 @@ static void musb_advance_schedule(struct musb *musb, struct urb *urb,
+ 		break;
+ 	}
+ 
+-	qh->idle = true;
++	/* The next urb starts with its first packet */
++	if (urb == next_urb(qh))
++		qh->iso_idx = 0;
++
++	qh->idle = !qh->iso_queued;
+ 	if (musb_qh_giveback(musb, qh, urb, status))
+ 		musb_next_urb_or_qh(musb, qh, is_in);
+ }
+ 
++/**
++ * musb_host_iso_done - finish one packet of a queued isochronous transfer
++ * @musb: the controller
++ * @hw_ep: hardware endpoint of the queue
++ * @is_in: direction
++ * @len: number of transferred bytes
++ * @status: 0 or a negative error code
++ *
++ * Packets finish in the order they were queued. With the last packet of an
++ * urb this drops the lock of the controller for a moment, the queue may be
++ * stopped or used for something else afterwards.
++ */
++void musb_host_iso_done(struct musb *musb, struct musb_hw_ep *hw_ep, int is_in,
++			u32 len, int status)
++{
++	struct musb_qh *qh = musb_ep_get_qh(hw_ep, is_in);
++	struct urb *urb = next_urb(qh);
++	struct usb_iso_packet_descriptor *d = &urb->iso_frame_desc[qh->iso_idx];
++
++	d->actual_length = min(len, d->length);
++	d->status = status;
++	urb->actual_length += d->actual_length;
++	if (status)
++		urb->error_count++;
++
++	if (++qh->iso_idx == urb->number_of_packets)
++		musb_advance_schedule(musb, urb, hw_ep, is_in);
++}
++EXPORT_SYMBOL_GPL(musb_host_iso_done);
++
+ static u16 musb_h_flush_rxfifo(struct musb_hw_ep *hw_ep, u16 csr)
+ {
+ 	/* we don't want fifo to fill itself again;
+@@ -1235,6 +1280,10 @@ void musb_host_tx(struct musb *musb, u8 epnum)
+ 	struct dma_channel	*dma;
+ 	bool			transfer_pending = false;
+ 
++	/* A new connection turns the interrupts of all endpoints on */
++	if (qh && qh->iso_queued)
++		return;
++
+ 	musb_ep_select(mbase, epnum);
+ 	tx_csr = musb_readw(epio, MUSB_TXCSR);
+ 
+@@ -1769,6 +1818,9 @@ void musb_host_rx(struct musb *musb, u8 epnum)
+ 	struct dma_channel	*dma;
+ 	unsigned int sg_flags = SG_MITER_ATOMIC | SG_MITER_TO_SG;
+ 
++	if (qh && qh->iso_queued)
++		return;
++
+ 	musb_ep_select(mbase, epnum);
+ 
+ 	urb = next_urb(qh);
+@@ -2174,6 +2226,8 @@ static int musb_urb_enqueue(
+ 	qh = ret ? NULL : hep->hcpriv;
+ 	if (qh)
+ 		urb->hcpriv = qh;
++	if (qh && qh->iso_queued)
++		musb->ops->iso_enqueue(musb, qh, urb);
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+ 	/* DMA mapping was already done, if needed, and this urb is on
+@@ -2430,6 +2484,18 @@ static int musb_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+ 	 *
+ 	 * NOTE: qh is invalid unless !list_empty(&hep->urb_list)
+ 	 */
++	if (qh->iso_queued) {
++		/*
++		 * The hardware may know any urb of the queue. It starts again
++		 * without this one after the giveback.
++		 */
++		musb->ops->iso_stop(musb, qh);
++		qh->iso_queued = false;
++		qh->idle = true;
++		if (urb == next_urb(qh))
++			qh->iso_idx = 0;
++	}
++
+ 	if (qh->idle
+ 			|| urb->urb_list.prev != &qh->hep->urb_list
+ 			|| musb_ep_get_qh(qh->hw_ep, is_in) != qh) {
+@@ -2478,6 +2544,12 @@ musb_h_disable(struct usb_hcd *hcd, struct usb_host_endpoint *hep)
+ 	if (musb_ep_get_qh(qh->hw_ep, is_in) == qh) {
+ 		urb = next_urb(qh);
+ 
++		if (qh->iso_queued) {
++			musb->ops->iso_stop(musb, qh);
++			qh->iso_queued = false;
++			qh->idle = true;
++		}
++
+ 		if (urb) {
+ 			/* make software (then hardware) stop ASAP */
+ 			if (!urb->unlinked)
+diff --git a/drivers/usb/musb/musb_host.h b/drivers/usb/musb/musb_host.h
+index 876d8591f..924ed9bbc 100644
+--- a/drivers/usb/musb/musb_host.h
++++ b/drivers/usb/musb/musb_host.h
+@@ -40,6 +40,7 @@ struct musb_qh {
+ 	u16			maxpacket;
+ 	u16			frame;		/* for periodic schedule */
+ 	unsigned		iso_idx;	/* in urb->iso_frame_desc[] */
++	bool			iso_queued;	/* the glue layer has a queue */
+ 	struct sg_mapping_iter sg_miter;	/* for highmem in PIO mode */
+ 	bool			use_sg;		/* to track urb using sglist */
+ };
+@@ -70,6 +71,8 @@ extern void musb_port_reset(struct musb *musb, bool do_reset);
+ extern void musb_host_finish_resume(struct work_struct *work);
+ void musb_enter_host_role(struct musb *musb);
+ void musb_leave_host_role(struct musb *musb);
++void musb_host_iso_done(struct musb *musb, struct musb_hw_ep *hw_ep, int is_in,
++			u32 len, int status);
+ #else
+ static inline struct musb *hcd_to_musb(struct usb_hcd *hcd)
+ {
+@@ -106,6 +109,9 @@ static inline void musb_port_reset(struct musb *musb, bool do_reset) {}
+ static inline void musb_host_finish_resume(struct work_struct *work) {}
+ static inline void musb_enter_host_role(struct musb *musb)	{}
+ static inline void musb_leave_host_role(struct musb *musb)	{}
++static inline void musb_host_iso_done(struct musb *musb,
++				      struct musb_hw_ep *hw_ep, int is_in,
++				      u32 len, int status) {}
+ #endif
+ 
+ struct usb_hcd;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:53 +0100
-Subject: [PATCH 044/236] power: supply: bq25890: Register the charger with its
+Subject: [PATCH 044/238] power: supply: bq25890: Register the charger with its
  firmware node
 
 A battery can refer to its charger with the property power-supplies. The

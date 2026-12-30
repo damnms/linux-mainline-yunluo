@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Thu, 24 Dec 2026 06:02:04 +0100
-Subject: [PATCH 032/236] drm/mediatek: Load the color tables again after a
+Subject: [PATCH 032/238] drm/mediatek: Load the color tables again after a
  modeset
 
 mtk_crtc_ddp_hw_init() configures the gamma and color correction blocks

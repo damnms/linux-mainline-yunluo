@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Sat, 26 Dec 2026 18:45:03 +0100
+Subject: [PATCH 203/238] soc: mediatek: mtk-dvfsrc: Do not read past the OPP
+ table
+
+The current level register of the MT8195 generation has one bit per OPP
+and reads as zero while the DVFSRC is off, for instance between the init
+and the start call to the secure firmware. ffs() then gives zero and the
+function returns num_opp, which is one entry behind the table. Return
+level zero, like the comment says.
+
+Claude Code (Anthropic) wrote the code and this text. Found by reading
+the code.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ drivers/soc/mediatek/mtk-dvfsrc.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+index c691a895c..2a44f74f5 100644
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -305,8 +305,8 @@ static u32 dvfsrc_get_current_level_v2(struct mtk_dvfsrc *dvfsrc)
+ 	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+ 	u32 level = ffs(val);
+ 
+-	/* Valid levels */
+-	if (level < dvfsrc->curr_opps->num_opp)
++	/* No bit is set while the DVFSRC is off */
++	if (level && level < dvfsrc->curr_opps->num_opp)
+ 		return dvfsrc->curr_opps->num_opp - level;
+ 
+ 	/* Zero for level 0 or invalid level */

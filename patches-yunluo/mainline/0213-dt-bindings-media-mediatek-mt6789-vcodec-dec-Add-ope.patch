@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Sat, 26 Dec 2026 18:51:22 +0100
+Subject: [PATCH 213/238] dt-bindings: media: mediatek,mt6789-vcodec-dec: Add
+ operating points
+
+The decoder can run at several rates. The faster ones need more core
+voltage and more memory bandwidth.
+
+Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ .../media/mediatek,mt6789-vcodec-dec.yaml     | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/mediatek,mt6789-vcodec-dec.yaml b/Documentation/devicetree/bindings/media/mediatek,mt6789-vcodec-dec.yaml
+index a9a4676c8..5110c586a 100644
+--- a/Documentation/devicetree/bindings/media/mediatek,mt6789-vcodec-dec.yaml
++++ b/Documentation/devicetree/bindings/media/mediatek,mt6789-vcodec-dec.yaml
+@@ -56,6 +56,23 @@ properties:
+       Phandles to the MediaTek M4U IOMMU ports on SMI LARB4 used by the VDEC
+       DMA engines.
+ 
++  operating-points-v2: true
++
++  opp-table:
++    type: object
++
++  vcore-supply:
++    description:
++      Supply of the SoC core. Rates above 312 MHz need more voltage than the
++      power domain asks for.
++
++  interconnects:
++    maxItems: 1
++
++  interconnect-names:
++    items:
++      - const: srt-mem
++
+ required:
+   - compatible
+   - reg
+@@ -67,6 +84,9 @@ required:
+   - mediatek,vdecsys
+   - iommus
+ 
++dependentRequired:
++  operating-points-v2: [ vcore-supply ]
++
+ additionalProperties: false
+ 
+ examples:

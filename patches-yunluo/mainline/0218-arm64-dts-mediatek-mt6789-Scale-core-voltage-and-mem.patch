@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Sat, 26 Dec 2026 18:51:24 +0100
+Subject: [PATCH 218/238] arm64: dts: mediatek: mt6789: Scale core voltage and
+ memory rate
+
+Add the DVFSRC with the regulator for the core voltage and the paths to
+the memory. Add the requests of the display, the cameras, the video
+codecs and the CPUs.
+
+The voltages for the clocks are the operating points of the vendor
+devicetree (GPL, mt6789.dts). The multimedia muxes start with rates that
+fit to 600 mV, which the display power domain asks for. The display goes
+from 546 MHz to 312 MHz. The vendor kernel does the same: the panels
+of the Xiaomi Redmi Pad need 252 or 277 MHz by its formula (pixel clock
+with blanking plus 5 %).
+
+The bandwidth of the decoder is the sum of its ports in the vendor
+devicetree, scaled with the rate. The bandwidth steps are those of the
+memory there. Which CPU rate asks for which step is new. With the third
+step for the highest rate of the little cores, a random access took
+195 ns instead of 135 ns, so ask for the highest one there.
+
+Measured on the Redmi Pad against the maximum of both, which is what the
+bootloader leaves: 49 instead of 67 mA with the screen off and the system
+awake, 158 instead of 179 mA with the home screen at the lowest
+brightness. The memory is as fast as before under load.
+
+Claude Code (Anthropic) wrote the code and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ arch/arm64/boot/dts/mediatek/mt6789.dtsi | 168 +++++++++++++++++++++++
+ 1 file changed, 168 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6789.dtsi b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+index 84a667733..d318956d1 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6789.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6789.dtsi
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <dt-bindings/clock/mt6789-clk.h>
++#include <dt-bindings/interconnect/mediatek,mt8195.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/memory/mediatek,mt6789-memory-port.h>
+@@ -177,6 +178,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
++			operating-points-v2 = <&cpu_little_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -190,6 +193,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
++			operating-points-v2 = <&cpu_little_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -203,6 +208,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
++			operating-points-v2 = <&cpu_little_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -216,6 +223,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
++			operating-points-v2 = <&cpu_little_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -229,6 +238,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
++			operating-points-v2 = <&cpu_little_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -242,6 +253,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <383>;
+ 			performance-domains = <&performance 0>;
++			operating-points-v2 = <&cpu_little_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -255,6 +268,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <1024>;
+ 			performance-domains = <&performance 1>;
++			operating-points-v2 = <&cpu_big_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -268,6 +283,8 @@ &system_mem &system_pll &system_bus
+ 					   &system_suspend>;
+ 			capacity-dmips-mhz = <1024>;
+ 			performance-domains = <&performance 1>;
++			operating-points-v2 = <&cpu_big_opp_table>;
++			interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ 			#cooling-cells = <2>;
+ 		};
+ 	};
+@@ -314,6 +331,65 @@ low-power {
+ 		};
+ 	};
+ 
++	/*
++	 * The firmware knows the rates and voltages of the CPUs. These tables
++	 * only say how much memory bandwidth a CPU asks for from which rate on.
++	 * The values are the steps of the memory in the vendor kernel, except
++	 * for the lowest one, which needs no request.
++	 */
++	cpu_little_opp_table: opp-table-cpu0 {
++		compatible = "operating-points-v2";
++
++		opp-500000000 {
++			opp-hz = /bits/ 64 <500000000>;
++			opp-peak-kBps = <0>;
++		};
++
++		opp-1000000000 {
++			opp-hz = /bits/ 64 <1000000000>;
++			opp-peak-kBps = <2500000>;
++		};
++
++		opp-1500000000 {
++			opp-hz = /bits/ 64 <1500000000>;
++			opp-peak-kBps = <3800000>;
++		};
++
++		opp-2000000000 {
++			opp-hz = /bits/ 64 <2000000000>;
++			opp-peak-kBps = <10200000>;
++		};
++	};
++
++	cpu_big_opp_table: opp-table-cpu6 {
++		compatible = "operating-points-v2";
++
++		opp-725000000 {
++			opp-hz = /bits/ 64 <725000000>;
++			opp-peak-kBps = <0>;
++		};
++
++		opp-1000000000 {
++			opp-hz = /bits/ 64 <1000000000>;
++			opp-peak-kBps = <3800000>;
++		};
++
++		opp-1400000000 {
++			opp-hz = /bits/ 64 <1400000000>;
++			opp-peak-kBps = <5900000>;
++		};
++
++		opp-1800000000 {
++			opp-hz = /bits/ 64 <1800000000>;
++			opp-peak-kBps = <7600000>;
++		};
++
++		opp-2200000000 {
++			opp-hz = /bits/ 64 <2200000000>;
++			opp-peak-kBps = <10200000>;
++		};
++	};
++
+ 	/*
+ 	 * Seven of the 45 operating points of the vendor kernel. Up to 700 MHz
+ 	 * the voltages are enough for every chip. The faster ones get what the
+@@ -481,6 +557,7 @@ power-domain@5 {
+ 
+ 				power-domain@10 {
+ 					reg = <MT6789_POWER_DOMAIN_DISP>;
++					domain-supply = <&dvfsrc_vcore>;
+ 					clocks = <&topckgen CLK_TOP_DISP_SEL>,
+ 						 <&topckgen CLK_TOP_MDP_SEL>,
+ 						 <&mdpsys CLK_MDP_SMI0>,
+@@ -574,6 +651,48 @@ keypad: keypad@10010000 {
+ 			status = "disabled";
+ 		};
+ 
++		system-controller@10012000 {
++			compatible = "mediatek,mt6789-dvfsrc";
++			reg = <0x0 0x10012000 0x0 0x1000>;
++			clocks = <&topckgen CLK_TOP_DVFSRC_SEL>;
++			/*
++			 * Before the core voltage goes down, no clock may be
++			 * faster than its users ask voltage for. The display
++			 * power domain asks for 600 mV, enough for 312 MHz.
++			 * The display itself needs 277 MHz at most.
++			 */
++			assigned-clocks = <&topckgen CLK_TOP_DISP_SEL>,
++					  <&topckgen CLK_TOP_MDP_SEL>,
++					  <&topckgen CLK_TOP_IMG1_SEL>,
++					  <&topckgen CLK_TOP_IPE_SEL>,
++					  <&topckgen CLK_TOP_CAM_SEL>,
++					  <&topckgen CLK_TOP_VENC_SEL>,
++					  <&topckgen CLK_TOP_VDEC_SEL>;
++			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
++						 <&topckgen CLK_TOP_MAINPLL_D5_D2>,
++						 <&topckgen CLK_TOP_MAINPLL_D4_D2>,
++						 <&topckgen CLK_TOP_MAINPLL_D4_D2>,
++						 <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
++						 <&topckgen CLK_TOP_UNIVPLL_D5_D2>,
++						 <&topckgen CLK_TOP_MAINPLL_D5_D2>;
++
++			regulators {
++				compatible = "mediatek,mt6789-dvfsrc-regulator";
++
++				dvfsrc_vcore: dvfsrc-vcore {
++					regulator-name = "dvfsrc-vcore";
++					regulator-min-microvolt = <550000>;
++					regulator-max-microvolt = <725000>;
++					regulator-always-on;
++				};
++			};
++
++			emi_icc: interconnect {
++				compatible = "mediatek,mt6789-emi", "mediatek,mt8195-emi";
++				#interconnect-cells = <1>;
++			};
++		};
++
+ 		/* Wakes CPUs whose own timer stops in idle. */
+ 		timer@10017000 {
+ 			compatible = "mediatek,mt6789-timer", "mediatek,mt6765-timer";
+@@ -771,6 +890,7 @@ mmc1: mmc@11240000 {
+ 			clock-names = "source", "hclk", "source_cg";
+ 			assigned-clocks = <&topckgen CLK_TOP_MSDC30_1_SEL>;
+ 			assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
++			vcore-supply = <&dvfsrc_vcore>;
+ 
+ 			status = "disabled";
+ 		};
+@@ -1037,6 +1157,9 @@ ovl0: ovl@14005000 {
+ 			interrupts = <GIC_SPI 287 IRQ_TYPE_LEVEL_HIGH>;
+ 			iommus = <&disp_iommu M4U_PORT_L0_OVL_RDMA0_HDR>,
+ 				 <&disp_iommu M4U_PORT_L0_OVL_RDMA0>;
++			interconnects = <&emi_icc MASTER_MM_DISP &emi_icc SLAVE_DDR_EMI>,
++					<&emi_icc MASTER_HRT_MM_DISP &emi_icc SLAVE_HRT_DDR_EMI>;
++			interconnect-names = "srt-mem", "hrt-mem";
+ 			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+ 			resets = <&mmsys MT6789_MMSYS_RST0_DISP_OVL0>;
+ 
+@@ -1362,6 +1485,46 @@ vdec: video-codec@16000000 {
+ 				 <&disp_iommu M4U_PORT_L4_VDEC_UFO_ENC_EXT>,
+ 				 <&disp_iommu M4U_PORT_L4_VDEC_RG_CTRL_DMA_EXT>;
+ 			mediatek,vdecsys = <&vdecsys>;
++			vcore-supply = <&dvfsrc_vcore>;
++			interconnects = <&emi_icc MASTER_MM_VDEC &emi_icc SLAVE_DDR_EMI>;
++			interconnect-names = "srt-mem";
++			operating-points-v2 = <&vdec_opp_table>;
++
++			/*
++			 * Rates, voltages and bandwidth of the vendor kernel.
++			 * It asks for no bandwidth at the lowest rate, either.
++			 */
++			vdec_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-218400000 {
++					opp-hz = /bits/ 64 <218400000>;
++					opp-microvolt = <550000 550000 725000>;
++					opp-peak-kBps = <0>;
++					opp-avg-kBps = <0>;
++				};
++
++				opp-312000000 {
++					opp-hz = /bits/ 64 <312000000>;
++					opp-microvolt = <600000 600000 725000>;
++					opp-peak-kBps = <2502000>;
++					opp-avg-kBps = <2502000>;
++				};
++
++				opp-416000000 {
++					opp-hz = /bits/ 64 <416000000>;
++					opp-microvolt = <650000 650000 725000>;
++					opp-peak-kBps = <3336000>;
++					opp-avg-kBps = <3336000>;
++				};
++
++				opp-546000000 {
++					opp-hz = /bits/ 64 <546000000>;
++					opp-microvolt = <725000 725000 725000>;
++					opp-peak-kBps = <4378000>;
++					opp-avg-kBps = <4378000>;
++				};
++			};
+ 		};
+ 
+ 		larb4: smi@1602e000 {
+@@ -1407,6 +1570,8 @@ venc: video-codec@17020000 {
+ 			assigned-clocks = <&topckgen CLK_TOP_VENC_SEL>;
+ 			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D5_D2>;
+ 			power-domains = <&spm MT6789_POWER_DOMAIN_VENC>;
++			interconnects = <&emi_icc MASTER_MM_VENC &emi_icc SLAVE_DDR_EMI>;
++			interconnect-names = "srt-mem";
+ 			iommus = <&disp_iommu M4U_PORT_L7_VENC_RCPU>,
+ 				 <&disp_iommu M4U_PORT_L7_VENC_REC>,
+ 				 <&disp_iommu M4U_PORT_L7_VENC_BSDMA>,
+@@ -1482,6 +1647,9 @@ camif: camera-interface@1a004000 {
+ 						 <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
+ 						 <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
+ 						 <&topckgen CLK_TOP_UNIVPLL_D4_D2>;
++			interconnects = <&emi_icc MASTER_MM_CAM &emi_icc SLAVE_DDR_EMI>,
++					<&emi_icc MASTER_HRT_MM_CAM &emi_icc SLAVE_HRT_DDR_EMI>;
++			interconnect-names = "srt-mem", "hrt-mem";
+ 			iommus = <&disp_iommu MTK_M4U_ID(13, 6)>,
+ 				 <&disp_iommu MTK_M4U_ID(13, 7)>;
+ 			power-domains = <&spm MT6789_POWER_DOMAIN_CAM>;
