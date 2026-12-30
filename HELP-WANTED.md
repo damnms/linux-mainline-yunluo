@@ -19,7 +19,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 | Part | Today | Way into Linux | Effort | What it would bring |
 |---|---|---|---|---|
-| WiFi | `mt76/mt7615` works and is the default, `mainline/0178` to `0186` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
+| WiFi | `mt76/mt7615` works and is the default, `mainline/0178` to `0187` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
 | Bluetooth | `btmtkuart` works with a headset and a mouse, `mainline/0176` and `0177` | test a keyboard, voice for calls, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
 | Power and start of the radio | `mtk-connsys`, `mainline/0170` to `0175` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
 | Drivers and MT6789 support in `patches-yunluo/mainline` | 236 patches, nothing sent | review, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
@@ -33,8 +33,8 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Command queue (GCE) | missing | MT6789 data for `mtk-cmdq-mailbox` | small | nothing alone, only the scaler needs it |
 | Scaler (MDP) | missing. The CPU turns the tiled pictures of the video decoder into lines, 4 % of a big core or 7 to 10 % of a small one at 1080p60 | `mtk-mdp3` needs the GCE and gets its settings for each picture from a firmware in the SCP that exists for Chromebooks only; for this tablet the driver has to compute them itself | large | a little less CPU load when playing video |
 | JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | less CPU time, only while a photo is stored |
-| Analog headphones at USB-C, `mainline/0191` to `0199` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | certainty that such headphones work |
-| Proximity sensor at the antennas, `mainline/0200` and `0201` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | less transmit power near a body |
+| Analog headphones at USB-C, `mainline/0192` to `0200` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | certainty that such headphones work |
+| Proximity sensor at the antennas, `mainline/0201` and `0202` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | less transmit power near a body |
 | Step counter | missing | a program that counts from the acceleration, or a file of Bosch with a license if the sensor can count at all, see [below](#step-counter) | small to medium | counts steps |
 | Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | certainty that 18 W charging works as in the original system |
 
@@ -44,7 +44,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 The radio is a block in the SoC, `soc2_2` in MediaTek's names, with an MT6631 as the analog part: 802.11ac with one antenna, and Bluetooth. It belongs to the first CONNAC generation.
 
-Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0170` to `0186`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
+Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0170` to `0187`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
 
 | Part | What is known |
 |---|---|
@@ -125,7 +125,7 @@ If USB does not come back: unplug everything and hold the power key until the ta
 
 | | |
 |---|---|
-| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0200` and `0201` |
+| Chip | Semtech SX9325, I2C 1, address 0x28, ID register `0xfa` reads `0x22`. The registers are those of the SX9324, so its mainline driver runs it, `mainline/0201` and `0202` |
 | Purpose | sensors of this kind (SAR) tell the radio to send with less power near a body. That Xiaomi's system does this here was not observed; its firmware for the SCP reads the chip |
 | Works | the three electrodes measure, each with values of its own in the registers. The settings of the electrodes are those of the vendor firmware |
 | How to read it | `in_proximity0_raw` to `2_raw` hold the difference to a running average, not a distance. A single read gives 0, because the driver lets the chip sleep between two reads and the average starts anew. Write 1 to `events/in_proximity0_thresh_either_en` and the same for `1` and `2`, as root in the folder of the device under `/sys/bus/iio/devices/`: the chip then stays awake and the values move, between -5 and 27 on a tablet that nobody touched. Channel 3 has no electrode |
@@ -327,7 +327,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Files | `lib3a.ccu` in `/vendor/firmware`, 2.6 MB, and many libraries in `/vendor/lib64` (`libcamalgo.*`, `libmtkisp_metadata.so`, tuning per sensor) |
 | Processor | the file is an ELF for ARCv2; the libraries are arm64 |
 | Signed | the vendor driver copies the parts of the ELF file into the memory of the CCU by itself, without a check and without a call into the secure firmware |
-| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0161`, and the scaler of the first ISP stage, `mainline/0232` |
+| Known | the vendor kernel has GPL drivers for the ISP and the CCU, but user space fills in most of the registers. The receiver works in mainline, `mainline/0161`, and the scaler of the first ISP stage, `mainline/0233` |
 | Open | the statistics of the first stage, and the second stage (DIP) with colours and noise reduction |
 | First step | the statistics for exposure and white balance (AAO) of the first stage: its control registers and the format in memory |
 | Today | libcamera's software ISP on the CPU takes about a quarter of all cores while recording 1080p30. In low light it merges 8 raw pictures to one photo and smooths videos over time |

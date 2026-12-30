@@ -99,14 +99,23 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current release is TEST12 with the kernel `yunluo-7.4-v39`, the one of the patches here. It differs from TEST11 only in the USB sound. Tests of older builds were repeated only where something had changed. Tested on 30 December 2026 with TEST12:
+**Which state was tested:** the current release is TEST13 with the kernel `yunluo-7.4-v42`, the one of the patches here. It differs from TEST12 only in WiFi and the USB host driver. Tests of older builds were repeated only where something had changed. Tested on 30 December 2026 with the kernel of TEST13:
+
+| Test | Result |
+|---|---|
+| Seven downloads at once for 40 s, twice | 220 Mbit/s, no gap; before, the memory of the WiFi core ran full and the throughput fell to 15 Mbit/s |
+| Hotspot on 5 GHz beside a WiFi connection, WiFi after sleep | good |
+| USB host, transfers cancelled from two CPUs at once, 122000 rounds | no error; the kernel of TEST12 restarts within seconds |
+| Update package from TEST12 | written in 100 s, Android starts, data stayed |
+
+With TEST12:
 
 | Test | Result |
 |---|---|
 | Update package from TEST11 | written in 97 s, Android starts, data stayed |
 | Missing packets of a simulated USB sound card, high speed, 8000 per second, under load on all CPUs | none of 47360 with the queue, 151 of 47209 with the FIFO |
 | The same with the CPUs asleep, the queue filled every 28 ms, 15 s | none of 119360 |
-| Host mode without a device, three times: start, fill and stop the queue, then back to the device role | no error, the computer sees the tablet again; nothing is sent without a device, a sound card has not been tried |
+| Host mode without a device, three times: start, fill and stop the queue, then back to the device role | no error, the computer sees the tablet again; nothing is sent without a device |
 | WiFi, Bluetooth, sound, a file of 20 MB over USB, installing an app | all good |
 | Deep sleep three times for 6 s | wakes up on time by itself, a computer sees it again after 2 s |
 
@@ -212,7 +221,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-267 patches on v7.4 (`87b69755cfd3`): 236 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+269 patches on v7.4 (`87b69755cfd3`): 238 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
@@ -222,17 +231,18 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | Display and touch | `0113`–`0136` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
 | Video decoder and encoder | `0137`–`0142` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
 | Charger, battery, sound, cameras, sensors, clock | `0143`–`0167` | one driver or property each |
-| Deep sleep of the SoC | `0168`, `0169` | needs the idle states `0189` |
-| WiFi and Bluetooth | `0170`–`0186` | start of the radio `0170`–`0175`, Bluetooth `0176`, `0177`, WiFi `0178`–`0186`. Each works only with those before it |
-| Devicetree | `0187`–`0190` | needs all bindings before it |
-| Headphones at USB-C | `0191`–`0199` | not tested with an adapter; `0191` to `0193`, the switch at the port, are useful for other devices, too |
-| Proximity sensor | `0200`, `0201` | one ID for an existing driver, and its node |
-| Core voltage and memory rate follow the load | `0202`–`0217` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0202` and `0203` are fixes that help other SoCs, too |
-| Weak battery | `0218`–`0222` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
-| GPU up to 1003 MHz | `0223`–`0227` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
-| Encryption in the UFS controller | `0228` | a fix for every host driver that can lose its crypto engine |
-| Image signal processor | `0229`–`0234` | the scaler of the first stage; no driver for the rest of the ISP |
-| USB sound without gaps | `0235`, `0236` | the queue of the controller sends the packets, not the CPU; a sound card has not been tried |
+| Deep sleep of the SoC | `0168`, `0169` | needs the idle states `0190` |
+| WiFi and Bluetooth | `0170`–`0187` | start of the radio `0170`–`0175`, Bluetooth `0176`, `0177`, WiFi `0178`–`0187`. Each works only with those before it |
+| Devicetree | `0188`–`0191` | needs all bindings before it |
+| Headphones at USB-C | `0192`–`0200` | not tested with an adapter; `0192` to `0194`, the switch at the port, are useful for other devices, too |
+| Proximity sensor | `0201`, `0202` | one ID for an existing driver, and its node |
+| Core voltage and memory rate follow the load | `0203`–`0218` | DVFSRC, interconnect and the requests of display, codecs, cameras, microSD and CPU. `0203` and `0204` are fixes that help other SoCs, too |
+| Weak battery | `0219`–`0223` | the PMIC reports a low voltage or a high current, CPU and GPU slow down |
+| GPU up to 1003 MHz | `0224`–`0228` | the SRAM voltage follows the GPU, each rate asks for memory bandwidth |
+| Encryption in the UFS controller | `0229` | a fix for every host driver that can lose its crypto engine |
+| Image signal processor | `0230`–`0235` | the scaler of the first stage; no driver for the rest of the ISP |
+| USB host fix | `0236` | a bug of `musb` in Linux 7.4: use after free and a crash when a sound card stops |
+| USB sound without gaps | `0237`, `0238` | the queue of the controller sends the packets, not the CPU; a tester plays 192 kHz with it |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
