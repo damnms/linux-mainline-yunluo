@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:46:20 +0100
-Subject: [PATCH 209/237] pmdomain: mediatek: Ask for a core voltage for the
+Subject: [PATCH 209/236] pmdomain: mediatek: Ask for a core voltage for the
  MT6789 display domain
 
 The clocks of the multimedia blocks need more core voltage the faster

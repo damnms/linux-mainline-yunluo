@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 20:18:05 +0100
-Subject: [PATCH 233/237] arm64: dts: mediatek: mt6789: Add image signal
+Subject: [PATCH 233/236] arm64: dts: mediatek: mt6789: Add image signal
  processor
 
 Add CAM A, the first stage of the image signal processor, and connect it

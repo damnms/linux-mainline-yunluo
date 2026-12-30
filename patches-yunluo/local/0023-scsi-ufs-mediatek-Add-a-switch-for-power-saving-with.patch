@@ -24,10 +24,10 @@ Signed-off-by: Oli Z. <damnms@trustserv.de>
  1 file changed, 12 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
-index 99e54c833..1b579a023 100644
+index 8478259fe..d2c3d5b05 100644
 --- a/drivers/ufs/host/ufs-mediatek.c
 +++ b/drivers/ufs/host/ufs-mediatek.c
-@@ -65,6 +65,10 @@ static bool writebooster;
+@@ -64,6 +64,10 @@ static bool writebooster;
  module_param(writebooster, bool, 0444);
  MODULE_PARM_DESC(writebooster, "Use WriteBooster in spite of plain");
  
@@ -38,7 +38,7 @@ index 99e54c833..1b579a023 100644
  static const struct of_device_id ufs_mtk_of_match[] = {
  	{ .compatible = "mediatek,mt8183-ufshci" },
  	{ .compatible = "mediatek,mt8195-ufshci" },
-@@ -1338,11 +1342,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+@@ -1322,11 +1326,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
  	 * the plain link and device init, and keep the device powered.
  	 */
  	if (bringup_ro || plain) {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:45:54 +0100
-Subject: [PATCH 205/237] dt-bindings: regulator:
+Subject: [PATCH 205/236] dt-bindings: regulator:
  mediatek,mt6873-dvfsrc-regulator: Add MT6789
 
 Add the regulators behind the DVFSRC of the MT6789. The voltages differ

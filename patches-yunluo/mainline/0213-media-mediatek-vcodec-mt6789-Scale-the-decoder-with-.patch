@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:51:23 +0100
-Subject: [PATCH 213/237] media: mediatek: vcodec: mt6789: Scale the decoder
+Subject: [PATCH 213/236] media: mediatek: vcodec: mt6789: Scale the decoder
  with the load
 
 The decoder runs at 546 MHz for every video, which takes the highest

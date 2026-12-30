@@ -1,10 +1,10 @@
 # Kernel patches for the Xiaomi Redmi Pad (yunluo)
 
-268 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
+267 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
 
 | Series | Patches | Content |
 |---|---|---|
-| `mainline/` | 237 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
+| `mainline/` | 236 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
 | `local/` | 24 | workarounds and test aids that make sense only here |
 | `android/` | 7 | five patches of the Android common kernel and two of our own for Android |
 
@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v38-mainline`, `yunluo-7.4-v38-local` and `yunluo-7.4-v38` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v39-mainline`, `yunluo-7.4-v39-local` and `yunluo-7.4-v39` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -30,19 +30,19 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
   git am 0031-* 0033-* 0034-* 0035-* 0125-* 0126-* 0127-* 0129-* 0130-*
   ```
 
-- 0001–0051, 0202–0203, 0228 and 0235–0237 do not need the MT6789. Each of these groups applies to v7.4 alone.
+- 0001–0051, 0202–0203 and 0228 do not need the MT6789. Each of these groups applies to v7.4 alone.
 - Inside a group keep the order. Bindings come before the driver that uses them.
 - `Works only with` names patches which the group does not need to build, but to do something useful on this tablet.
 - A corrected fault is corrected in the patch that brought it in. No patch of `mainline/` repairs an earlier one.
 
 ## Checks
 
-- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0101` to `0110`, `0235` to `0237` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
+- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0101` to `0110`, `0235`, `0236` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
 - Every group of `mainline/` was applied to v7.4 with nothing but the patches under `Apply first`; an earlier state of the series was also built that way, for the devicetree with the `dtb`.
 - In `qemu/` the driver tests passed with this series, except `hotspot-test.py`, which passed with an earlier state. The tests cover drivers with modelled hardware, not the tablet itself. No test there covers the video decoder. The open WiFi driver is covered by `hotspot-test.py` only, and the source of its simulated radio, `funk-emu`, is not in this repository.
 - On the tablet this series ran start, sleep, charging at a computer, WiFi scan, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9. Hotspot and Bluetooth ran, too. After the start the USB PHY holds the values of 0102 and the fuse value of the MT6789 devicetree.
 - `dt_binding_check` for all changed bindings and `dtbs_check` for both trees of the tablet report nothing.
-- `checkpatch.pl --strict` for `mainline/` and `local/`: the own patches lack the `Signed-off-by`, only a human can give it. New drivers lack an entry in `MAINTAINERS` for the same reason (`FILE_PATH_CHANGES`). What else is left is on purpose or wrong:
+- `checkpatch.pl --strict` for `mainline/` and `local/`: new drivers lack an entry in `MAINTAINERS` (`FILE_PATH_CHANGES`), only a human can take that on. What else is left is on purpose or wrong:
   - `mainline/0051`, `PARENTHESIS_ALIGNMENT`: the lines only move, they keep their indentation.
   - `mainline/0062`, `BIT_MACRO`: the new flag is written like the twelve above it.
   - `mainline/0195`, `EMBEDDED_FILENAME`: the path names the file of the vendor kernel.
@@ -57,14 +57,14 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
 
 - Patches of sysretq0 come from <https://github.com/sysretq0/advan-x1-mainline> and keep author, date and `Signed-off-by`. sysretq0 signed the original only. Lines in brackets behind the `Signed-off-by` say what was squashed, split, corrected or written anew, and what of it was tested. Corrections are folded in, because a patch that is known to be wrong cannot be sent. New functions, such as C-PHY, HEVC and VP9, are patches of their own.
 - To see what was changed, compare with the repository of sysretq0. The largest changes are in 0138 (video decoder), 0126 (DSI) and 0053 (clocks).
-- The other patches are by damnms. Claude Code (Anthropic) wrote their code and texts; every patch says that in its description, as `Documentation/process/generated-content.rst` asks for. They have no `Signed-off-by`: only a human can give it.
+- The other patches are by damnms and carry the author and the `Signed-off-by` with the name damnms signs with. Claude Code (Anthropic) wrote their code and texts; every patch says that in its description, as `Documentation/process/generated-content.rst` asks for.
 - Code or values from the kernel sources of Xiaomi and MediaTek (GPL-2.0) are named with file and copyright in the patch or in the file.
 
 ## Before sending anything
 
 A human has to do these steps:
 
-1. Read and understand every line, and be able to answer questions about it without the tool. Then add the own `Signed-off-by` with a real name and a working mail address. The identity `damnms` with a noreply address is not enough, also not as maintainer in the bindings.
+1. Read and understand every line, and be able to answer questions about it without the tool. The `Signed-off-by` stands for the origin and the licence, it does not replace this. The bindings still name `damnms` with a noreply address as maintainer, that needs a working one.
 2. Ask sysretq0 before sending their patches, or leave the sending to them. They have to agree to the changed versions, too. A patch sent for somebody else needs the `Signed-off-by` of the sender below theirs.
 3. Rebase on the tree of the subsystem or linux-next, look for newer postings, and test again on the tablet.
 4. Send small postings of at most 15 patches, one per section below, fixes first. A driver needs an entry in `MAINTAINERS`.
@@ -1098,17 +1098,18 @@ Lists: `devicetree@vger.kernel.org`, `linux-media@vger.kernel.org`
 | 0233 | arm64: dts: mediatek: mt6789: Add image signal processor | damnms |
 | 0234 | arm64: dts: mediatek: yunluo: Enable image signal processor | damnms |
 
-### 0235–0237 missing packets of USB sound cards
+### 0235–0236 queues for isochronous transfers
 
-Status: **ready for a human review**. The FIFO of the USB controller holds one packet. If the CPU of its interrupt is blocked for longer than 125 us, packets are missing and the sound crackles. The calls of the UFS driver into the firmware block it for about 450 us. Measured on the tablet as a USB gadget with `android/tablet/usbton/`: with all work of the kernel on that CPU, 360 to 1370 of 47360 packets are missing without the limit and 0 to 3 with it. In normal use 1 of 143360 was missing. In host mode only the request itself was checked, without a sound card. The queue of the controller would solve it for good, no driver in mainline uses it.
+Status: **ready for a human review**. The FIFO of the USB controller holds one packet, and the CPU has to load the next one within 125 us. If it is late, a packet is missing and a sound card crackles. The queue management unit of the controller (QMU) works through a list of 32 ms on its own; the kernel of Xiaomi uses it, too. 0235 adds the hooks to the host side of musb, 0236 the queue for the MT6789. Measured on the tablet as a USB gadget with `android/tablet/usbton/`, which runs the same registers and descriptors, under load on all CPUs: 136 of 47224 packets missing with the FIFO, none of 47360 with the queue, also when it is filled every 28 ms only. In host mode the queue only started, filled and stopped there without a device; a sound card has not been tried. `qemu/usb-host-test.py` checks order, long URBs, unlinking and errors with a model of the queue. Endpoints with several packets per microframe, such as those of most webcams, keep the FIFO.
 
-Lists: `linux-pm@vger.kernel.org`, `linux-scsi@vger.kernel.org`, `linux-usb@vger.kernel.org`
+Lists: `linux-usb@vger.kernel.org`
+
+Apply first: 0104–0109
 
 | Patch | Subject | Author |
 |---|---|---|
-| 0235 | usb: musb: host: Ask for a short CPU latency during isochronous transfers | damnms |
-| 0236 | PM: QoS: Export cpu_latency_qos_limit() | damnms |
-| 0237 | scsi: ufs: mediatek: Keep the reference clock for short CPU latencies | damnms |
+| 0235 | usb: musb: host: Let the glue layer queue isochronous transfers | damnms |
+| 0236 | usb: musb: mediatek: Use the queues of the MT6789 for isochronous URBs | damnms |
 
 ## Series local
 

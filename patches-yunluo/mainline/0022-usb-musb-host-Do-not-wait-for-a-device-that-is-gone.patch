@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Tue, 29 Dec 2026 20:33:41 +0100
-Subject: [PATCH 022/237] usb: musb: host: Do not wait for a device that is
+Subject: [PATCH 022/236] usb: musb: host: Do not wait for a device that is
  gone
 
 musb_h_tx_flush_fifo() waits up to a second for the fifo to become empty,

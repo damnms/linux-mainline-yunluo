@@ -27,10 +27,10 @@ Signed-off-by: Oli Z. <damnms@trustserv.de>
  1 file changed, 18 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
-index f20dff73d..99e54c833 100644
+index 7106af994..8478259fe 100644
 --- a/drivers/ufs/host/ufs-mediatek.c
 +++ b/drivers/ufs/host/ufs-mediatek.c
-@@ -55,7 +55,15 @@ MODULE_PARM_DESC(bringup_ro, "Bring-up: disable WriteBooster, crypto, clock scal
+@@ -54,7 +54,15 @@ MODULE_PARM_DESC(bringup_ro, "Bring-up: disable WriteBooster, crypto, clock scal
  
  static bool plain;
  module_param(plain, bool, 0444);
@@ -47,7 +47,7 @@ index f20dff73d..99e54c833 100644
  
  static const struct of_device_id ufs_mtk_of_match[] = {
  	{ .compatible = "mediatek,mt8183-ufshci" },
-@@ -1330,10 +1338,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+@@ -1314,10 +1322,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
  	 * the plain link and device init, and keep the device powered.
  	 */
  	if (bringup_ro || plain) {
