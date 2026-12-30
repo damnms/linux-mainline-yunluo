@@ -5,8 +5,8 @@ die Chips bilden i2c-sy6970-test.c, i2c-ktz8866-test.c und pwrap-test.c aus bau/
 import os, re, subprocess, sys, tempfile, time
 os.environ['TMPDIR'] = tempfile.tempdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tmp'); os.makedirs(tempfile.tempdir, exist_ok=True)
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-b = open('../bau/out-qemu/arch/arm64/boot/Image', 'rb').read(); assert b.count(b'mediatek,aus-musb') == 1
-t = tempfile.NamedTemporaryFile(suffix='-Image'); t.write(b.replace(b'mediatek,aus-musb', b'mediatek,mtk-musb')); t.flush()
+b = open('../bau/out-qemu/arch/arm64/boot/Image', 'rb').read(); assert b.count(b'mediatek,aus789-musb') == 1
+t = tempfile.NamedTemporaryFile(suffix='-Image'); t.write(b.replace(b'mediatek,aus789-musb', b'mediatek,mt6789-musb')); t.flush()
 LT, K, P = (f'/sys/module/{m}/parameters' for m in ('i2c_sy6970_test', 'i2c_ktz8866_test', 'pwrap_test'))
 def partner(n): return f'echo {n} >{LT}/partner'
 def stecker(n, l): return f'echo {n} >{K}/stecker; echo {l} >{P}/leitung'

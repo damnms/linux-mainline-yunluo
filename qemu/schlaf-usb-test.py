@@ -6,8 +6,8 @@ Ohne Stufe a bleibt der PHY im Schlaf an. Prueft auch schlafmess.ko mit Attrappe
 import os, re, socket, subprocess, sys, tempfile, time
 os.environ['TMPDIR'] = tempfile.tempdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tmp'); os.makedirs(tempfile.tempdir, exist_ok=True)
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-b = open('../bau/out-qemu/arch/arm64/boot/Image', 'rb').read(); assert b.count(b'mediatek,aus-musb') == 1
-t = tempfile.NamedTemporaryFile(suffix='-Image'); t.write(b.replace(b'mediatek,aus-musb', b'mediatek,mtk-musb')); t.flush()
+b = open('../bau/out-qemu/arch/arm64/boot/Image', 'rb').read(); assert b.count(b'mediatek,aus789-musb') == 1
+t = tempfile.NamedTemporaryFile(suffix='-Image'); t.write(b.replace(b'mediatek,aus789-musb', b'mediatek,mt6789-musb')); t.flush()
 S = tempfile.mktemp(suffix='-mon')
 q = subprocess.Popen(['qemu-system-aarch64', '-machine', 'virt,gic-version=3', '-cpu', 'cortex-a76', '-smp', '4', '-m', '4G',
     '-display', 'none', '-serial', 'pty', '-monitor', f'unix:{S},server,nowait', '-no-reboot', '-nic', 'none', '-kernel', t.name,

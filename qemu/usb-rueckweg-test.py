@@ -8,8 +8,8 @@ import os, re, subprocess, sys, tempfile, time
 KERN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
 os.environ['TMPDIR'] = tempfile.tempdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tmp'); os.makedirs(tempfile.tempdir, exist_ok=True)
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-b = open(KERN or '../bau/out-qemu/arch/arm64/boot/Image', 'rb').read(); assert b.count(b'mediatek,aus-musb') == 1
-t = tempfile.NamedTemporaryFile(suffix='-Image'); t.write(b.replace(b'mediatek,aus-musb', b'mediatek,mtk-musb')); t.flush()
+b = open(KERN or '../bau/out-qemu/arch/arm64/boot/Image', 'rb').read(); assert b.count(b'mediatek,aus789-musb') == 1
+t = tempfile.NamedTemporaryFile(suffix='-Image'); t.write(b.replace(b'mediatek,aus789-musb', b'mediatek,mt6789-musb')); t.flush()
 LT = '/sys/module/i2c_sy6970_test/parameters'; T = '/sys/kernel/tracing'
 # INTRUSB, USB_L1INTS, dann SPI 127 im GIC
 IRQ = 'irq() { devmem 0x9001000a 8 $1; devmem 0x900100a0 32 4; devmem 0x08000210 32 0x80000000; }'
@@ -69,7 +69,7 @@ pruef = {
     'ab: PHY meldet Ende der Sitzung, dann Reset, dann Geraet': folge,
     'ab: 32 ms zwischen Reset und Geraet, 5 ms bis zum Pullup': folge and geraet - reset >= .032 and an is not None and an - geraet >= .005,
     'ab: FIFO-Tabelle nach dem Reset neu, 16 Eintraege': len(fifo) == 16,
-    'ab: Interrupts und Toggle-Register wieder da': z('ab')[4:] == (0xf, 0xffff, 0xffff),
+    'ab: Interrupts und Toggle-Register wieder da': z('ab')[4:] == (0x2f, 0xffff, 0xffff),
     'ab: wieder Geraet, Pullup an': z('ab')[0:2] == ('device', 'b_idle') and z('ab')[3] & 0x40 != 0,
     'PC danach: Busreset kommt an': z('pc')[:3] == ('device', 'b_peripheral', 'high-speed'),
     'Geraet weckt und ist gleich weg: PC danach geht': z('wecken')[1] == 'b_idle' and z('pcdanach')[:3] == ('device', 'b_peripheral', 'high-speed'),

@@ -55,8 +55,8 @@ STUFEN = 0x90000000
 def lage(t, n): return re.sub(r'reg = <[^>]*>', f'reg = <0x00 {STUFEN + n:#x} 0x00 0x1000>', t, count=1)
 gpu = block(yun, 'gpu@13000000 {')
 # USB-Controller und PHY mit den echten Treibern, Register im RAM. usb-host-test.py schaltet den Controller ein
-# (aus-musb -> mtk-musb), die anderen Tests brauchen nur dummy_hcd.
-usb = re.sub(r'compatible = [^;]*;', 'compatible = "mediatek,aus-musb";', lage(block(yun, 'usb@11200000 {'), 0x10000).replace('0x00 0x1000>', '0x00 0x10000>', 1), count=1)
+# (aus789-musb -> mt6789-musb), die anderen Tests brauchen nur dummy_hcd.
+usb = re.sub(r'compatible = [^;]*;', 'compatible = "mediatek,aus789-musb";', lage(block(yun, 'usb@11200000 {'), 0x10000).replace('0x00 0x1000>', '0x00 0x10000>', 1), count=1)
 usb = re.sub(r'interrupts = <[^>]*>', 'interrupts = <0x00 127 0x04>', usb, count=1)
 tphy = re.sub(r'ranges = <[^>]*>', f'ranges = <0x00 0x00 {STUFEN + 0x6000:#x} 0x1000>', block(yun, 't-phy@11f40000 {'), count=1)
 def zeile(p): return re.search(r'\n\s*' + p + r' = <[^;]*;', gpu).group()
