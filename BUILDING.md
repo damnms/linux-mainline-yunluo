@@ -328,7 +328,7 @@ microG needs no package for the recovery. Install its two files, microG Services
 
 Tested with Magisk 31.1:
 
-1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST11 it is `magisk-boot-TEST11.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
+1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST12 it is `magisk-boot-TEST12.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
 2. In the bootloader: `fastboot flash boot PATCHED_IMAGE`, it goes to the running slot
 3. Start, open the app and let it finish its setup. Apps get root in the tab "Superuser", since version 31 there is no question on the screen
 

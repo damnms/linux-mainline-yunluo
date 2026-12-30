@@ -99,23 +99,16 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current release is TEST11 with the kernel `yunluo-7.4-v38`. The patches here are newer (`yunluo-7.4-v39`): the queue for USB sound replaces the correction of TEST11. Tests of older builds were repeated only where something had changed. Tested on 29 December 2026 with TEST11:
+**Which state was tested:** the current release is TEST12 with the kernel `yunluo-7.4-v39`, the one of the patches here. It differs from TEST11 only in the USB sound. Tests of older builds were repeated only where something had changed. Tested on 30 December 2026 with TEST12:
 
 | Test | Result |
 |---|---|
-| Update package from TEST10 | written in 98 s, Android starts, data stayed |
-| Missing packets of a simulated USB sound card, high speed, 8000 per second, while the tablet reads from its storage and all work of the kernel runs on the CPU of the USB interrupt | 1 and 3 of 47360; 363 and 1372 without the correction |
-| The same in normal use, 18 s | 1 of 143360 |
-| 40 files of 1 MB written with pauses, the correction switched on and off meanwhile | all read back right |
+| Update package from TEST11 | written in 97 s, Android starts, data stayed |
+| Missing packets of a simulated USB sound card, high speed, 8000 per second, under load on all CPUs | none of 47360 with the queue, 151 of 47209 with the FIFO |
+| The same with the CPUs asleep, the queue filled every 28 ms, 15 s | none of 119360 |
+| Host mode without a device, three times: start, fill and stop the queue, then back to the device role | no error, the computer sees the tablet again; nothing is sent without a device, a sound card has not been tried |
+| WiFi, Bluetooth, sound, a file of 20 MB over USB, installing an app | all good |
 | Deep sleep three times for 6 s | wakes up on time by itself, a computer sees it again after 2 s |
-
-With the kernel `yunluo-7.4-v39` on top of TEST11, 30 December 2026:
-
-| Test | Result |
-|---|---|
-| Missing packets of a simulated USB sound card, high speed, 8000 per second, under load on all CPUs | none of 47360 with the queue, 136 of 47224 with the FIFO |
-| The same with the CPUs asleep, the queue filled every 28 ms, 15 s | none of 119424 |
-| Host mode without a device: start, fill and stop the queue | no error; nothing is sent then, a sound card has not been tried |
 
 With TEST10:
 
