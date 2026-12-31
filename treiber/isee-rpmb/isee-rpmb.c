@@ -12,20 +12,14 @@
  *
  * The authentication key of the RPMB can be written once in the life of the
  * device. A request to do so is always refused. Data writes are refused unless
- * the module is loaded with allow_write=1 and the blocks of the TEE.
- *
- * The TEE may need several writes for one change. A gate that closes between
- * them would leave its data half written. So the budget for writes is only
- * enforced at the start of a sequence, that is after WRITE_QUIET without a
- * write. A sequence that has begun always runs to its end, only slower once
- * the budget is used up.
+ * the module is loaded with allow_write=1. Then all blocks are open, as with the
+ * vendor kernel: which ones the TEE uses differs between devices, and the RPMB
+ * itself only takes frames signed with the key that the TEE holds.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/bsg.h>
-#include <linux/delay.h>
 #include <linux/fs.h>
-#include <linux/jiffies.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -40,25 +34,10 @@
 #define UFS_RPMB_REGION0	0x0001
 #define FRAME			sizeof(struct rpmb_frame)
 #define MAX_FRAMES		64
-/* jiffies stand still during suspend, a suspended sequence does not count as over */
-#define WRITE_QUIET		(5 * HZ)
-#define WRITE_SLOW_MS		200
 
 static bool allow_write;
 module_param(allow_write, bool, 0444);
 MODULE_PARM_DESC(allow_write, "Pass authenticated data writes on to the RPMB (default: refuse)");
-
-static ushort write_first = 1, write_last;
-module_param(write_first, ushort, 0444);
-MODULE_PARM_DESC(write_first, "First block that may be written (default: none)");
-module_param(write_last, ushort, 0444);
-MODULE_PARM_DESC(write_last, "Last block that may be written");
-
-static uint write_budget = 500, write_refill = 30;
-module_param(write_budget, uint, 0444);
-MODULE_PARM_DESC(write_budget, "Writes that may be done at once (default: 500)");
-module_param(write_refill, uint, 0444);
-MODULE_PARM_DESC(write_refill, "Seconds until the budget grows by one write (default: 30)");
 
 static unsigned int writes, writes_refused, key_refused;
 module_param(writes, uint, 0444);
@@ -70,9 +49,6 @@ MODULE_PARM_DESC(key_refused, "Attempts to program the authentication key, all r
 
 /* All below is protected by gate_lock: one exchange at a time, for all users */
 static DEFINE_MUTEX(gate_lock);
-static unsigned int budget;
-static unsigned long budget_time, last_write;
-static bool written;
 
 struct gate {
 	struct rpmb_dev *rdev;
@@ -86,32 +62,12 @@ static int gate_match(struct device *dev, const void *data)
 	return to_rpmb_dev(dev)->descr.type == RPMB_TYPE_UFS;
 }
 
-static bool write_in_range(const struct rpmb_frame *f, unsigned int n)
+/* No other request, above all none for the key, may ride along behind a write */
+static bool only_writes(const struct rpmb_frame *f, unsigned int n)
 {
-	unsigned int i, first, count;
-
-	for (i = 0; i < n; i++) {
-		first = get_unaligned_be16(&f[i].addr);
-		count = max_t(unsigned int, n, get_unaligned_be16(&f[i].block_count));
-		if (get_unaligned_be16(&f[i].req_resp) != RPMB_WRITE_DATA ||
-		    first < write_first || first + count - 1 > write_last)
+	while (n--)
+		if (get_unaligned_be16(&f[n].req_resp) != RPMB_WRITE_DATA)
 			return false;
-	}
-	return true;
-}
-
-static bool write_in_budget(void)
-{
-	unsigned long step = max(write_refill, 1U) * HZ;
-	unsigned long n = (jiffies - budget_time) / step;
-
-	budget_time += n * step;
-	budget = min_t(unsigned long, budget + n, write_budget);
-	if (budget)
-		return true;
-	if (!written || time_after(jiffies, last_write + WRITE_QUIET))
-		return false;
-	msleep(WRITE_SLOW_MS);
 	return true;
 }
 
@@ -156,10 +112,10 @@ static int gate_request(struct gate *g, const void __user *from, unsigned int le
 				 get_unaligned_be16(&f->addr));
 		break;
 	case RPMB_WRITE_DATA:
-		if (!allow_write || !write_in_range(f, len / FRAME) || !write_in_budget()) {
+		if (!allow_write || !only_writes(f, len / FRAME)) {
 			writes_refused++;
-			pr_notice_ratelimited("write to block %u refused, budget %u\n",
-					      get_unaligned_be16(&f->addr), budget);
+			pr_notice_ratelimited("write to block %u refused\n",
+					      get_unaligned_be16(&f->addr));
 			return -EPERM;
 		}
 		break;
@@ -195,9 +151,6 @@ static int gate_response(struct gate *g, void __user *to, unsigned int len)
 	ret = rpmb_route_frames(g->rdev, g->req, g->req_len, resp, len);
 	if (write) {
 		writes++;
-		budget -= !!budget;
-		last_write = jiffies;
-		written = true;
 		pr_info("write of %u frames at block %u: %d, result 0x%04x\n",
 			(unsigned int)(g->req_len / FRAME),
 			get_unaligned_be16(&f->addr), ret,
@@ -287,8 +240,6 @@ static struct miscdevice gate_dev = {
 
 static int __init gate_init(void)
 {
-	budget = write_budget;
-	budget_time = jiffies;
 	return misc_register(&gate_dev);
 }
 module_init(gate_init);

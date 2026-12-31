@@ -10,7 +10,7 @@
 #   ohne-widevine  Widevine L3 aus
 #   tee            Schluesselspeicher und Gatekeeper im TEE statt der Software-Dienste. Braucht ein leeres /data, zurueck ebenso: intern-schreiben.sh leeren.
 #                  Das Tor zum RPMB bleibt fuers Schreiben zu, eine PIN laesst sich so nicht setzen
-#   tee-schreiben  wie tee, dazu darf Gatekeeper seine zwei Bloecke im RPMB schreiben. Der RPMB laesst sich nicht zurueckspielen
+#   tee-schreiben  wie tee, dazu darf das TEE in den RPMB schreiben. Der RPMB laesst sich nicht zurueckspielen
 #   schlaf-a, -c, -d, -e       Stufen des tiefen Schlafs, einzeln: USB im Schlaf aus und Kabel weckt; MCUSYS aus; 26 MHz aus; tiefer Leerlauf.
 #                  Stehen als yunluo_sleep.stages in der Befehlszeile, im Betrieb umschaltbar in /sys/module/yunluo_sleep/parameters/stages
 #   schlaf-b1, -b2, -b3        unbenutzte Regler, Takte, Domaenen nach dem Start abschalten, schlaf-b ist alles drei. Nur im Startbild

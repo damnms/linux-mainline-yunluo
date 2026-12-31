@@ -87,10 +87,10 @@ for m in kfifo_buf industrialio-triggered-buffer bma4xx rohm-bu27030; do lade $m
 for m in sx_common sx9324; do lade $m; done
 # Durch das Deckglas kommt nur ein kleiner Teil des Lichts. Faktor geschaetzt
 for n in /sys/bus/iio/devices/iio:device*/in_illuminance_calibscale; do echo 6500 >$n; done
-# TEE (Schluesselspeicher), nur mit Schalter "tee" im Startbild. Das Tor zum RPMB liest nur. Mit "tee-schreiben" oeffnet es
-# die zwei Bloecke von Gatekeeper, gemessen am Tablet. Der Bootloader aendert keinen Datenblock, die uebrigen bleiben zu
+# TEE (Schluesselspeicher), nur mit Schalter "tee" im Startbild. Das Tor zum RPMB liest nur. Mit "tee-schreiben" darf
+# das TEE auch schreiben, in alle Bloecke wie bei Xiaomi: welche es nimmt, ist je Geraet verschieden
 if [ "$(getprop ro.boot.yunluo.tee)" = 1 ]; then
-	w=; [ "$(getprop ro.boot.yunluo.rpmb)" != 1 ] || w="allow_write=1 write_first=14011 write_last=14012"
+	w=; [ "$(getprop ro.boot.yunluo.rpmb)" != 1 ] || w=allow_write=1
 	lade isee-rpmb $w; lade isee
 fi
 # Der Thermal-Dienst stuerzt ab, wenn eine Zone aus seiner Datei fehlt, und Android wartet beim Start auf ihn.
