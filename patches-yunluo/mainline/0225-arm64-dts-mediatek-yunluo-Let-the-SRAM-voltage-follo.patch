@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 21:52:16 +0100
-Subject: [PATCH 225/238] arm64: dts: mediatek: yunluo: Let the SRAM voltage
+Subject: [PATCH 225/240] arm64: dts: mediatek: yunluo: Let the SRAM voltage
  follow the GPU
 
 The SRAM of the GPU is fixed at 0.75 V, so the GPU cannot get more either

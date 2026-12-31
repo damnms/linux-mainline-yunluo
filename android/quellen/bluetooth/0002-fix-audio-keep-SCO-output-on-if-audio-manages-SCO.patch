@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:20:00 +0100
+Subject: [PATCH] fix(audio): keep SCO output on if audio manages SCO
+
+With bluetooth.sco.managed_by_audio the framework starts and stops SCO
+with the streams and never sends BT_SCO=on. The module takes SCO as off
+then: as soon as the name of the headset arrives, it suspends the output,
+and the headset plays silence. Leave the stream alone in this mode.
+---
+ audio/aidl/default/bluetooth/StreamBluetooth.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/audio/aidl/default/bluetooth/StreamBluetooth.cpp b/audio/aidl/default/bluetooth/StreamBluetooth.cpp
+index 782c51c..f54e9fb 100644
+--- a/audio/aidl/default/bluetooth/StreamBluetooth.cpp
++++ b/audio/aidl/default/bluetooth/StreamBluetooth.cpp
+@@ -20,6 +20,7 @@
+ #define LOG_TAG "AHAL_StreamBluetooth"
+ #include <Log.h>
+ #include <Utils.h>
++#include <android-base/properties.h>
+ #include <audio_utils/clock.h>
+ 
+ #include "core-impl/StreamBluetooth.h"
+@@ -300,8 +301,11 @@ ndk::ScopedAStatus StreamBluetooth::bluetoothParametersUpdated() {
+     Bluetooth::ScoConfig scoConfig;
+     auto btHfp = mBluetoothHfp.lock();
+     hasScoParam = btHfp != nullptr && btHfp->setScoConfig({}, &scoConfig).isOk();
++    // If set, the framework starts and stops SCO with the streams and never enables it here.
++    static const bool scoManagedByAudio =
++            ::android::base::GetBoolProperty("bluetooth.sco.managed_by_audio", false);
+     std::lock_guard guard(mLock);
+-    if (mBtDeviceProxy != nullptr) {
++    if (mBtDeviceProxy != nullptr && !(mBtDeviceProxy->isHfp() && scoManagedByAudio)) {
+         if ((hasA2dpParam && mBtDeviceProxy->isA2dp() && !applyParam(mBtDeviceProxy, enableA2dp)) ||
+             (hasLeParam && mBtDeviceProxy->isLeAudio() && !applyParam(mBtDeviceProxy, enableLe)) ||
+             (hasScoParam && mBtDeviceProxy->isHfp() &&

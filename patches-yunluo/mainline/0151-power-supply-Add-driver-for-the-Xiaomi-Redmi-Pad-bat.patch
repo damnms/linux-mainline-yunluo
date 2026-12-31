@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 23 Dec 2026 13:43:54 +0100
-Subject: [PATCH 151/238] power: supply: Add driver for the Xiaomi Redmi Pad
+Subject: [PATCH 151/240] power: supply: Add driver for the Xiaomi Redmi Pad
  battery
 
 The charger of the tablet does not see the temperature of the battery. This

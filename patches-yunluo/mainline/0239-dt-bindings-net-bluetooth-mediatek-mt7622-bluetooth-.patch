@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Thu, 31 Dec 2026 11:18:11 +0100
+Subject: [PATCH 239/240] dt-bindings: net: bluetooth:
+ mediatek,mt7622-bluetooth: Add voice memory
+
+The firmware of the MT6789 does not send the packets of SCO and eSCO links
+over the serial interface. It exchanges them with the CPU over a memory,
+which mediatek,mtk-btcvsd-snd.yaml describes already. Add a reference to
+this node.
+
+Claude Code (Anthropic) wrote the binding and this text.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ .../bindings/net/bluetooth/mediatek,mt7622-bluetooth.yaml  | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt7622-bluetooth.yaml b/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt7622-bluetooth.yaml
+index 0ba6b9b01..120d84063 100644
+--- a/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt7622-bluetooth.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt7622-bluetooth.yaml
+@@ -38,6 +38,12 @@ properties:
+       The CONNSYS, which runs the firmware and has the clock and the power
+       domain. Only for the MT6789.
+ 
++  mediatek,btcvsd:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The memory which the firmware uses for the voice of SCO and eSCO links,
++      a node of mediatek,mtk-btcvsd-snd.yaml. Only for the MT6789.
++
+ required:
+   - compatible
+ 
+@@ -55,6 +61,7 @@ then:
+ else:
+   properties:
+     mediatek,connsys: false
++    mediatek,btcvsd: false
+   required:
+     - clocks
+     - clock-names

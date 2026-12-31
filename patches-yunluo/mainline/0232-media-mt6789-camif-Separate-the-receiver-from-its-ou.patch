@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 20:18:05 +0100
-Subject: [PATCH 232/238] media: mt6789-camif: Separate the receiver from its
+Subject: [PATCH 232/240] media: mt6789-camif: Separate the receiver from its
  output
 
 SENINF sends one image to several consumers when each has a SENINF mux

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:34:15 +0100
-Subject: [PATCH 196/238] ASoC: codecs: Add a driver for the MT6358 accessory
+Subject: [PATCH 196/240] ASoC: codecs: Add a driver for the MT6358 accessory
  detection
 
 The unit in the MT6358 and MT6366 looks at the microphone line of a

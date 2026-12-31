@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 18:45:55 +0100
-Subject: [PATCH 208/238] soc: mediatek: mtk-dvfsrc: Add support for MT6789
+Subject: [PATCH 208/240] soc: mediatek: mtk-dvfsrc: Add support for MT6789
 
 The registers and the operating points are those of the MT8195. The
 vendor kernel uses the MT6873 data for the chip, with the same content.

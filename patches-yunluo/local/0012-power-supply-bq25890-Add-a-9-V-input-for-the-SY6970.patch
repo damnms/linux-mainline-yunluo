@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 10:49:32 +0100
-Subject: [PATCH 12/24] power: supply: bq25890: Add a 9 V input for the SY6970
+Subject: [PATCH 12/25] power: supply: bq25890: Add a 9 V input for the SY6970
 
 Not for mainline: only one power supply has been tried with it. Nothing asks
 for 9 V unless the battery driver does.

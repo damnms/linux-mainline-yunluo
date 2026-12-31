@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 30 Dec 2026 16:08:51 +0100
-Subject: [PATCH 236/238] usb: musb: host: Fix use after free when URBs go back
+Subject: [PATCH 236/240] usb: musb: host: Fix use after free when URBs go back
  at the same time
 
 musb_giveback() drops the lock for the completion handler. Meanwhile

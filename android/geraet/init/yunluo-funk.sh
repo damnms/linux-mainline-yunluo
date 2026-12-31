@@ -12,7 +12,7 @@ lade() { for m; do [ -d "/sys/module/$(echo "$m" | tr - _)" ] || insmod "$M/$m.k
 offen() {
 	# Fuer Pakete, die nicht die Hardware verschluesselt
 	lade ccm libarc4
-	lade rfkill mtk-connsys ecc kpp ecdh_generic bluetooth btmtk serial_mctrl_gpio 8250_base 8250 8250_fsl 8250_of hci_uart btmtkuart
+	lade rfkill mtk-connsys ecc kpp ecdh_generic bluetooth btmtk btmtksco serial_mctrl_gpio 8250_base 8250 8250_fsl 8250_of hci_uart btmtkuart
 	lade mac80211 mt76 mt76-connac-lib mt7615-common mt7615e
 	i=0; while [ $i -lt 100 ] && { [ ! -d /sys/class/net/wlan0 ] || [ ! -d /sys/class/bluetooth/hci0 ]; }; do sleep 0.1; i=$((i + 1)); done
 	# Zweite Schnittstelle fuer den Hotspot neben dem WLAN. Die Adressen des Treibers braucht Wi-Fi Direct, deshalb bei jedem Start eine zufaellige

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 02:21:30 +0100
-Subject: [PATCH 215/238] dt-bindings: mmc: mtk-sd: Add a core supply for
+Subject: [PATCH 215/240] dt-bindings: mmc: mtk-sd: Add a core supply for
  MT6789
 
 On MT6789 the DVFSRC lowers the voltage of the SoC core when nobody asks

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Mon, 28 Dec 2026 13:31:22 +0100
-Subject: [PATCH 23/24] scsi: ufs: mediatek: Add a switch for power saving with
+Subject: [PATCH 23/25] scsi: ufs: mediatek: Add a switch for power saving with
  "plain"
 
 Not for mainline: ufs_mediatek.plain=1 leaves out all power saving of the

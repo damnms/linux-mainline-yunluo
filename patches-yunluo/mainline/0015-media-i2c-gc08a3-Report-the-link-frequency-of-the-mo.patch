@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 01:06:37 +0100
-Subject: [PATCH 015/238] media: i2c: gc08a3: Report the link frequency of the
+Subject: [PATCH 015/240] media: i2c: gc08a3: Report the link frequency of the
  mode
 
 V4L2_CID_LINK_FREQ stays at 336 MHz when the sensor runs in 1920x1080,

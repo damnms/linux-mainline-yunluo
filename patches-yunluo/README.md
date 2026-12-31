@@ -1,11 +1,11 @@
 # Kernel patches for the Xiaomi Redmi Pad (yunluo)
 
-269 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
+272 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
 
 | Series | Patches | Content |
 |---|---|---|
-| `mainline/` | 236 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
-| `local/` | 24 | workarounds and test aids that make sense only here |
+| `mainline/` | 240 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
+| `local/` | 25 | workarounds and test aids that make sense only here |
 | `android/` | 7 | five patches of the Android common kernel and two of our own for Android |
 
 Nothing of this has been sent to anybody. `BUILDING.md` tells how to build and start the kernel.
@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v39-mainline`, `yunluo-7.4-v39-local` and `yunluo-7.4-v39` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v43-mainline`, `yunluo-7.4-v43-local` and `yunluo-7.4-v43` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -37,7 +37,7 @@ The patches of `mainline/` are sorted into groups, first the fixes, then the sup
 
 ## Checks
 
-- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0101` to `0110`, `0236`, `0237` and `local/0023`, `0024` are younger: built with Clang and the Android configuration, only the folders they touch.
+- Every state builds on its own, with `W=1` and without a new warning in the files it changes, except for a wrong comment in `xt_quota2.c` of the Android common kernel (GCC, `bau/yunluo.config` with the drivers of all patches switched on). `mainline/0101` to `0110`, `0236` to `0240` and `local/0023` to `0025` are younger: built with Clang and the Android configuration, only the folders they touch.
 - Every group of `mainline/` was applied to v7.4 with nothing but the patches under `Apply first`; an earlier state of the series was also built that way, for the devicetree with the `dtb`.
 - In `qemu/` the driver tests passed with this series, except `hotspot-test.py`, which passed with an earlier state. The tests cover drivers with modelled hardware, not the tablet itself. No test there covers the video decoder. The open WiFi driver is covered by `hotspot-test.py` only, and the source of its simulated radio, `funk-emu`, is not in this repository.
 - On the tablet this series ran start, sleep, charging at a computer, WiFi scan, both cameras, H.264 recording and the decoders for H.264, HEVC and VP9. Hotspot and Bluetooth ran, too. After the start the USB PHY holds the values of 0102 and the fuse value of the MT6789 devicetree.
@@ -1124,6 +1124,19 @@ Apply first: 0104–0109, 0236
 | 0237 | usb: musb: host: Let the glue layer queue isochronous transfers | damnms |
 | 0238 | usb: musb: mediatek: Use the queues of the MT6789 for isochronous URBs | damnms |
 
+### 0239–0240 voice over Bluetooth
+
+Status: **gaps, see text**. The firmware exchanges the packets of SCO and eSCO links with the CPU over a memory and not over the serial interface. The driver turns them into SCO packets of the HCI and codes CVSD, which the host expects from the controller. Tested on the tablet with a Sony WH-1000XM3: microphone and output with mSBC and with CVSD, 30 s each without a loss. Not tested: LC3 and links that the headset starts. `sound/soc/mediatek/common/mtk-btcvsd.c` uses the same memory as a sound card; expect the question why this driver does not.
+
+Apply first: 0170–0177
+
+Lists: `devicetree@vger.kernel.org`, `linux-bluetooth@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0239 | dt-bindings: net: bluetooth: mediatek,mt7622-bluetooth: Add voice memory | damnms |
+| 0240 | Bluetooth: btmtkuart: Support voice on the MT6789 | damnms |
+
 ## Series local
 
 Not for mainline.
@@ -1154,6 +1167,7 @@ Not for mainline.
 | 0022 | scsi: ufs: mediatek: Let the crypto engine run with "plain" | damnms | `ufs_mediatek.plain=1`, which the systems here use, leaves out the power saving of the host driver and left out the crypto engine, too. |
 | 0023 | scsi: ufs: mediatek: Add a switch for power saving with "plain" | damnms | `ufs_mediatek.powersave`: 1 gates the clocks, which the boot image sets: awake with the display off the tablet draws 46 instead of 58 mA, files written with many pauses were right. 2 shall also put the storage to sleep, but it stayed active on the tablet. |
 | 0024 | arm64: Pass on that the bootloader wants the recovery | damnms | Belongs to 0003. For the recovery in the partition `boot`. |
+| 0025 | arm64: dts: mediatek: yunluo: Add the voice memory of Bluetooth | damnms | Belongs to 0021. |
 
 ## Series android
 

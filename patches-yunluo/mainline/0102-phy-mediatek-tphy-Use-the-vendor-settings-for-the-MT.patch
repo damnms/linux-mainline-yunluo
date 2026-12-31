@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Tue, 29 Dec 2026 19:59:29 +0100
-Subject: [PATCH 102/238] phy: mediatek: tphy: Use the vendor settings for the
+Subject: [PATCH 102/240] phy: mediatek: tphy: Use the vendor settings for the
  MT6789 USB2 PHY
 
 The vendor device tree of MT6789 raises the squelch threshold of the

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Wed, 30 Dec 2026 12:51:41 +0100
-Subject: [PATCH 237/238] usb: musb: host: Let the glue layer queue isochronous
+Subject: [PATCH 237/240] usb: musb: host: Let the glue layer queue isochronous
  transfers
 
 The FIFO of an endpoint holds one isochronous packet, and the interrupt

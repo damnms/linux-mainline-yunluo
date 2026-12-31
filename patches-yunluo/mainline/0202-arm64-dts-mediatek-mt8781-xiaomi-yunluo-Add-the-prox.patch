@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:53:45 +0100
-Subject: [PATCH 202/238] arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add the
+Subject: [PATCH 202/240] arm64: dts: mediatek: mt8781-xiaomi-yunluo: Add the
  proximity sensor
 
 An SX9325 with three electrodes sits next to the antennas, its ID register

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Thu, 31 Dec 2026 11:18:12 +0100
+Subject: [PATCH 25/25] arm64: dts: mediatek: yunluo: Add the voice memory of
+ Bluetooth
+
+The variant with the open drivers has no voice in Bluetooth calls, since
+the firmware exchanges the packets of SCO links over a memory. Add its
+node and refer to it in the node of Bluetooth.
+
+Claude Code (Anthropic) wrote the change and this text. Tested on a Xiaomi
+Redmi Pad with a Sony WH-1000XM3.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ .../boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts   | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts
+index 0388baff6..a6e82b4cb 100644
+--- a/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8781-xiaomi-yunluo-mt76.dts
+@@ -73,6 +73,7 @@ btif: serial@1100c000 {
+ 		bluetooth {
+ 			compatible = "mediatek,mt6789-bluetooth";
+ 			mediatek,connsys = <&connsys>;
++			mediatek,btcvsd = <&btcvsd>;
+ 		};
+ 	};
+ 
+@@ -84,6 +85,16 @@ wifi@18000000 {
+ 		mediatek,connsys = <&connsys>;
+ 	};
+ 
++	/* Voice of Bluetooth, the driver of Bluetooth uses it */
++	btcvsd: mtk-btcvsd-snd@18050000 {
++		compatible = "mediatek,mtk-btcvsd-snd";
++		reg = <0x0 0x18050000 0x0 0x1000>,
++		      <0x0 0x18080000 0x0 0x10000>;
++		interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH>;
++		mediatek,infracfg = <&infracfg_ao>;
++		mediatek,offset = <0xf00 0x800 0x140 0x144 0x148>;
++	};
++
+ 	connsys: connectivity@18002000 {
+ 		compatible = "mediatek,mt6789-connsys";
+ 		reg = <0x0 0x18002000 0x0 0x1000>,

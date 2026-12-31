@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:00:00 +0100
+Subject: [PATCH] feat(audio): offer SCO devices in the Bluetooth module
+
+The Bluetooth module can stream over the software data paths of HFP, but
+its configuration has no SCO ports. The audio policy then finds no
+device for calls and takes the speaker and the microphone of the tablet.
+
+Add the ports for headsets and car kits and the microphone of a headset.
+The module works with 32 kHz, stereo for output and mono for input, and
+converts to the format of the codec.
+---
+ audio/aidl/default/Configuration.cpp | 59 ++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+diff --git a/audio/aidl/default/Configuration.cpp b/audio/aidl/default/Configuration.cpp
+index 30c528c66a..9f40e5b715 100644
+--- a/audio/aidl/default/Configuration.cpp
++++ b/audio/aidl/default/Configuration.cpp
+@@ -626,6 +626,10 @@ std::unique_ptr<Configuration> getStubConfiguration() {
+ //  "hearing aid output" -> "BT Hearing Aid Out"
+ //  "le audio output" -> "BLE Headset Out"
+ //  "BLE Headset In" -> "le audio input"
++//  "sco output" -> "BT SCO Out"
++//  "sco output" -> "BT SCO Headset Out"
++//  "sco output" -> "BT SCO Carkit Out"
++//  "BT SCO Headset In" -> "sco input"
+ //
+ // Profiles for device port connected state (when simulating connections):
+ //  * "BT A2DP Out", "BT A2DP Headphones", "BT A2DP Speaker":
+@@ -634,6 +638,10 @@ std::unique_ptr<Configuration> getStubConfiguration() {
+ //    - profile PCM 16-bit; STEREO; 16000, 24000
+ //  * "BLE Headset Out", "BLE Headset In"
+ //    - profile PCM 16-bit; STEREO; 44100, 48000
++//  * "BT SCO Out", "BT SCO Headset Out", "BT SCO Carkit Out"
++//    - profile PCM 16-bit; STEREO; 32000 (resampled to the rate of the SCO codec)
++//  * "BT SCO Headset In"
++//    - profile PCM 16-bit; MONO; 32000 (resampled from the rate of the SCO codec)
+ //
+ std::unique_ptr<Configuration> getBluetoothConfiguration() {
+     static const Configuration configuration = []() {
+@@ -644,6 +652,11 @@ std::unique_ptr<Configuration> getBluetoothConfiguration() {
+                 PcmType::INT_16_BIT, {AudioChannelLayout::LAYOUT_STEREO}, {16000, 24000})};
+         const std::vector<AudioProfile> leAudioProfiles = {createProfile(
+                 PcmType::INT_16_BIT, {AudioChannelLayout::LAYOUT_STEREO}, {44100, 48000})};
++        // The proxy of the BT stack takes stereo for output and mixes it down to mono.
++        const std::vector<AudioProfile> scoOutAudioProfiles = {createProfile(
++                PcmType::INT_16_BIT, {AudioChannelLayout::LAYOUT_STEREO}, {32000})};
++        const std::vector<AudioProfile> scoInAudioProfiles = {createProfile(
++                PcmType::INT_16_BIT, {AudioChannelLayout::LAYOUT_MONO}, {32000})};
+         Configuration c;
+ 
+         // Device ports
+@@ -697,6 +710,38 @@ std::unique_ptr<Configuration> getBluetoothConfiguration() {
+         c.ports.push_back(btLeInHeadset);
+         c.connectedProfiles[btLeInHeadset.id] = leAudioProfiles;
+ 
++        AudioPort btScoOutDevice =
++                createPort(c.nextPortId++, "BT SCO Out", 0, false,
++                           createDeviceExt(AudioDeviceType::OUT_DEVICE, 0,
++                                           AudioDeviceDescription::CONNECTION_BT_SCO));
++        btScoOutDevice.profiles = scoOutAudioProfiles;
++        c.ports.push_back(btScoOutDevice);
++        c.connectedProfiles[btScoOutDevice.id] = scoOutAudioProfiles;
++
++        AudioPort btScoOutHeadset =
++                createPort(c.nextPortId++, "BT SCO Headset Out", 0, false,
++                           createDeviceExt(AudioDeviceType::OUT_HEADSET, 0,
++                                           AudioDeviceDescription::CONNECTION_BT_SCO));
++        btScoOutHeadset.profiles = scoOutAudioProfiles;
++        c.ports.push_back(btScoOutHeadset);
++        c.connectedProfiles[btScoOutHeadset.id] = scoOutAudioProfiles;
++
++        AudioPort btScoOutCarkit =
++                createPort(c.nextPortId++, "BT SCO Carkit Out", 0, false,
++                           createDeviceExt(AudioDeviceType::OUT_CARKIT, 0,
++                                           AudioDeviceDescription::CONNECTION_BT_SCO));
++        btScoOutCarkit.profiles = scoOutAudioProfiles;
++        c.ports.push_back(btScoOutCarkit);
++        c.connectedProfiles[btScoOutCarkit.id] = scoOutAudioProfiles;
++
++        AudioPort btScoInHeadset =
++                createPort(c.nextPortId++, "BT SCO Headset In", 0, true,
++                           createDeviceExt(AudioDeviceType::IN_HEADSET, 0,
++                                           AudioDeviceDescription::CONNECTION_BT_SCO));
++        btScoInHeadset.profiles = scoInAudioProfiles;
++        c.ports.push_back(btScoInHeadset);
++        c.connectedProfiles[btScoInHeadset.id] = scoInAudioProfiles;
++
+         // Mix ports
+         AudioPort btOutMix =
+                 createPort(c.nextPortId++, "a2dp output", 0, false, createPortMixExt(1, 1));
+@@ -715,12 +760,26 @@ std::unique_ptr<Configuration> getBluetoothConfiguration() {
+                 createPort(c.nextPortId++, "le audio input", 0, true, createPortMixExt(1, 1));
+         c.ports.push_back(btLeInMix);
+ 
++        AudioPort btScoOutMix =
++                createPort(c.nextPortId++, "sco output", 0, false, createPortMixExt(1, 1));
++        btScoOutMix.profiles = scoOutAudioProfiles;
++        c.ports.push_back(btScoOutMix);
++
++        AudioPort btScoInMix =
++                createPort(c.nextPortId++, "sco input", 0, true, createPortMixExt(1, 1));
++        btScoInMix.profiles = scoInAudioProfiles;
++        c.ports.push_back(btScoInMix);
++
+         c.routes.push_back(createRoute({btOutMix}, btOutDevice));
+         c.routes.push_back(createRoute({btOutMix}, btOutHeadphone));
+         c.routes.push_back(createRoute({btOutMix}, btOutSpeaker));
+         c.routes.push_back(createRoute({btHearingOutMix}, btOutHearingAid));
+         c.routes.push_back(createRoute({btLeOutMix}, btLeOutHeadset));
+         c.routes.push_back(createRoute({btLeInHeadset}, btLeInMix));
++        c.routes.push_back(createRoute({btScoOutMix}, btScoOutDevice));
++        c.routes.push_back(createRoute({btScoOutMix}, btScoOutHeadset));
++        c.routes.push_back(createRoute({btScoOutMix}, btScoOutCarkit));
++        c.routes.push_back(createRoute({btScoInHeadset}, btScoInMix));
+ 
+         return c;
+     }();
