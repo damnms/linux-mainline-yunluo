@@ -20,9 +20,9 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | Part | Today | Way into Linux | Effort | What it would bring |
 |---|---|---|---|---|
 | WiFi | `mt76/mt7615` works and is the default, `mainline/0178` to `0187` | tests with a second device, close the gaps, review, see [below](#wifi-and-bluetooth) | medium | WiFi works with a plain Linux kernel and stays maintained there |
-| Bluetooth | `btmtkuart` works with a headset and a mouse, `mainline/0176` and `0177` | test a keyboard, voice for calls, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
+| Bluetooth | `btmtkuart` works with a headset, also for calls, and a mouse, `mainline/0176`, `0177`, `0239` and `0240` | test a keyboard and calls with other headsets and cars, review, see [below](#wifi-and-bluetooth) | small to medium | the same for Bluetooth |
 | Power and start of the radio | `mtk-connsys`, `mainline/0170` to `0175` | an agreement about the interface to the Bluetooth driver, see [below](#wifi-and-bluetooth) | medium | WiFi and Bluetooth both need it |
-| Drivers and MT6789 support in `patches-yunluo/mainline` | 236 patches, nothing sent | review, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
+| Drivers and MT6789 support in `patches-yunluo/mainline` | 240 patches, nothing sent | review, posting; the [README](patches-yunluo/README.md) names the gaps of each series | small to medium for each series | the tablet, and others with this SoC, run without a patched kernel |
 | Devicetree of the bootloader, `local/0001` | our devicetree is built into the kernel image | a bootloader that loads ours, see [LK](#bootloader-lk) | medium | one kernel image for several devices instead of one for this tablet only |
 | Memory and panel of the tablet, `local/0003` | taken over from the bootloader's devicetree. 6 GB and the two panels `0x44` ran only in QEMU | **a tester** with such a tablet; goes away together with `local/0001` | small | certainty that 6 GB and the other panels work |
 | Panel power, `local/0014` and `0015` | private interface between the panel and the KTZ8866 | regulators for the bias supply of the KTZ8866 | small | cleaner code, no change in use |
@@ -35,7 +35,7 @@ The source code is there, GPL or better. No reverse engineering is needed.
 | JPEG encoder | missing, `libjpeg-turbo` encodes photos | the registers are those of `mtk_jpeg` (`mediatek,mtk-jpgenc`), so a devicetree node may be enough; then libcamera's Android HAL needs an encoder for V4L2 | medium | less CPU time, only while a photo is stored |
 | Analog headphones at USB-C, `mainline/0192` to `0200` | built in, tested without an adapter | **a tester** with an analog adapter, see [below](#analog-headphones-at-usb-c) | small | certainty that such headphones work |
 | Proximity sensor at the antennas, `mainline/0201` and `0202` | measures, nothing uses it | a test with a hand, then less transmit power near a body, see [below](#proximity-sensor-at-the-antennas) | medium | less transmit power near a body |
-| Step counter | missing | a program that counts from the acceleration, or a file of Bosch with a license if the sensor can count at all, see [below](#step-counter) | small to medium | counts steps |
+| Step counter | missing | a program that counts from the acceleration, best on the SCP, see [below](#step-counter) | small to medium | counts steps |
 | Fast charging with 9 V | Quick Charge 2.0 with up to 2.05 A: `local/0012`, `0013`; tested on the tablet with 1.5 A and one charger | **a tester** with a charger with Quick Charge 2.0 or 3.0 and 18 W or more: current, voltage and temperature from below 50 %; then `bq25890` | medium | certainty that 18 W charging works as in the original system |
 
 `local/0002`, `0004`, `0006` to `0009`, `0011` and `0018` are test aids or belong to this one tablet and stay out. `local/0016` and `0017` describe the radio for MediaTek's driver and go away with it; the nodes of `local/0021` then move into the devicetree of the board.
@@ -44,22 +44,22 @@ The source code is there, GPL or better. No reverse engineering is needed.
 
 The radio is a block in the SoC, `soc2_2` in MediaTek's names, with an MT6631 as the analog part: 802.11ac with one antenna, and Bluetooth. It belongs to the first CONNAC generation.
 
-Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0170` to `0187`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
+Both work with mainline drivers, `mt76/mt7615` and `btmtkuart`, and with the firmware as it is. The patches are `mainline/0170` to `0187`, `0239` and `0240`; nothing of it has been sent. These drivers are the default, [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth) says how to change to MediaTek's.
 
 | Part | What is known |
 |---|---|
 | Power and start | `mtk-connsys` switches on the supplies, copies the firmware of the radio's processor to reserved memory and releases its reset. The firmware needs a few WMT commands before a radio starts, and these go through the serial port of Bluetooth. WiFi therefore waits for `btmtkuart` |
 | WiFi | a variant of `mt7615`, a relative of the MT7663 with one stream. The CPU copies two regions of the firmware to memory, there is no ROM patch, data goes through ring 0 and commands through ring 15. The firmware owns the registers of MAC and PHY |
-| Bluetooth | `btmtkuart` over the BTIF, a serial port with extra registers |
+| Bluetooth | `btmtkuart` over the BTIF, a serial port with extra registers. The firmware exchanges the voice of calls over a memory, `btmtksco` turns it into SCO packets of the HCI |
 | Sleep | the radio's processor sleeps only after a WMT command from Linux, else it keeps the 26 MHz oscillator running, even with both radios off. The driver sends it after 100 ms without traffic and before suspend, and wakes the processor with a line of the BTIF |
-| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices, music to a Bluetooth headset; with a tester also a Bluetooth mouse and a DAC |
+| Tested on the tablet | scan, connection on 2.4 and 5 GHz, 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, reconnecting with the screen off, a suspend with the connection kept, three minutes of suspend with both radios on at 9.9 mA, start and stop of an access point on 2.4 and 5 GHz, an access point beside a connection on the same and on another channel, a Wi-Fi Direct group on 2.4 and 5 GHz, scan for Bluetooth devices, music to a Bluetooth headset and a call with it; with a tester also a Bluetooth mouse and a DAC |
 | Transmit power | the driver sends the tables and commands of the vendor driver. For Switzerland they were compared in QEMU and are identical. The channels and limits of all 232 countries were compared with the tables of the vendor driver |
 
 What is missing:
 
 | Gap | Kind of work |
 |---|---|
-| A second device: a client at the hotspot, a peer with Wi-Fi Direct, a Bluetooth keyboard | test on the tablet |
+| A second device: a client at the hotspot, a peer with Wi-Fi Direct, a Bluetooth keyboard, calls with other headsets and cars | test on the tablet |
 | [The cut off answer](#the-cut-off-answer-of-the-radios-processor) to the sleep command | find the cause |
 | Power limits | they are a table in the driver. Upstream will probably ask for the regulatory database and limits in the devicetree |
 | Radar detection | missing, these channels are closed for hotspot and Wi-Fi Direct |
@@ -137,17 +137,17 @@ If USB does not come back: unplug everything and hold the power key until the ta
 
 ### Step counter
 
-Nothing counts steps here yet. There are two ways: a program that computes them from the acceleration, or the sensor itself. Related Bosch sensors count steps by themselves, also while the CPU sleeps, but only after a configuration file of Bosch was loaded. **No such file with a license is known for this chip**, and whether it can count steps at all is unknown.
+Nothing counts steps here yet. Related Bosch sensors count them by themselves after a configuration file of Bosch was loaded. **The sensor of this tablet refuses these files**, so a program has to compute the steps from the acceleration, as in Xiaomi's system.
 
 | | |
 |---|---|
 | Chip | Bosch, SPI 2, ID register `0x00` reads `0x10`, 16 bit samples, registers like the BMA422. The exact model is unknown and no data sheet is public. The driver is `bma4xx`, `mainline/0163` |
-| Bosch's own code | on 25 December 2026 [Bosch's GitHub](https://github.com/boschsensortec) has, of the BMA4 series, only the BMA400 and the [BMA456](https://github.com/boschsensortec/BMA456_SensorAPI). The files of the BMA456 are under BSD-3-Clause and two of its variants count steps, but its ID is `0x16`. Whether such a file runs on this chip is unknown and was not tried |
+| Bosch's own code | on 25 December 2026 [Bosch's GitHub](https://github.com/boschsensortec) has, of the BMA4 series, only the BMA400 and the [BMA456](https://github.com/boschsensortec/BMA456_SensorAPI). The files of the BMA456 are under BSD-3-Clause and two of its variants count steps, but its ID is `0x16` |
+| Tried on the tablet | the files with a step counter for the BMA421, BMA422, BMA423 and BMA425, from public drivers. Each was loaded and read back without an error, then the sensor reports status 3 in register `0x2A` instead of 1 and does not start it. With Xiaomi's file it reports 1 |
 | linux-firmware | has nothing for the BMA4 series. It does have the file for another Bosch sensor, the BMI260, under BSD-3-Clause, taken from ChromiumOS. So the way is open once a license is clear |
 | Xiaomi's system | a program on the SCP counts the steps (`step_recognition_algo`), from the acceleration and the motion detection of the sensor. Its driver (`bma4xy`) loads a file of Bosch, too, the same one for the IDs `0x10` and `0x12`. **That file does not count steps:** it is 1254 bytes long and offers only "any motion" and "no motion", like the variant `BMA456_AN` of Bosch's public code. This was found by disassembling the driver and by comparing the settings in the file with Bosch's code; the program inside the file was not disassembled. It has no license, do not add it here |
-| Without the file | a program on the CPU can count from the acceleration. With the display off the tablet has to wake up for it again and again. An open program for the [SCP](#scp-sensor-hub) would avoid that |
-| With the file | `bma4xx` has to load it and offer a channel for the steps. Android's sensor service here already turns such a channel into a step counter |
-| First step | ask Bosch which model has the ID `0x10` and whether a configuration file with a step counter exists for it, under the license of the BMA456, best for linux-firmware |
+| On the CPU | a program can count from the acceleration. With the display off the tablet has to wake up for it again and again. An open program for the [SCP](#scp-sensor-hub) would avoid that |
+| First step | an open program for the SCP. Android's sensor service here already turns a channel for steps into a step counter |
 
 ### What the compiler reports
 
@@ -394,7 +394,7 @@ Not needed, because the tablet works without them: the video processor VCP (swit
 | Where | partition `tee`, image `tee`, 3.2 MB, by MICROTRUST; in `/vendor`: `teei_daemon`, the KeyMint service, `gatekeeper.beanpod.so`, 15 programs in `thh/ta` |
 | Processor | the arm64 CPU, in the secure state |
 | Signed | the image yes; the programs unknown. Eleven of the 15 are plain ELF files for arm64; the other four have no ELF header and are probably encrypted |
-| Known | the driver is GPL (`treiber/isee`), with shared memory, interrupt and calls. Android starts with KeyMint and Gatekeeper from there. A PIN works once the driver may write two blocks of the RPMB, which is off by default. `treiber/isee-rpmb` shows every access to the RPMB |
+| Known | the driver is GPL (`treiber/isee`), with shared memory, interrupt and calls. Android starts with KeyMint and Gatekeeper from there. A PIN works once the driver lets the TEE write to the RPMB, which is off by default. `treiber/isee-rpmb` shows every access to the RPMB |
 | Open | the protocol between `teei_daemon`, KeyMint and their programs |
 | First step | an open replacement for `teei_daemon`: record what it reads and writes at the driver. **Keep the RPMB closed**: what is written there cannot be undone |
 | Estimate | `teei_daemon` large, everything very large. OP-TEE cannot replace the signed image |
@@ -409,7 +409,6 @@ A simpler way to protect the data today is a long password. See `YUNLUO_TEE` in 
 | WiFi drivers | review of the MT6789 variant of `mt7615`, removal after a long sleep |
 | Serial ports or MediaTek's WMT | [the cut off answer](#the-cut-off-answer-of-the-radios-processor) |
 | The same tablet | hotspot, Wi-Fi Direct, Bluetooth keyboard, USB sticks and mice; [headphones at USB-C](#analog-headphones-at-usb-c) with an adapter |
-| Bosch sensors | [the model and its configuration file](#step-counter) |
 | Kernel process | one of the series marked "ready for a human review" in the [patch list](patches-yunluo/README.md) |
 | Bootloaders | U-Boot as a second stage |
 | Microcontrollers | SCP |

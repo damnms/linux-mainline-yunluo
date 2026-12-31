@@ -19,7 +19,7 @@ This repository is for three groups:
 - Make your own backup of the partitions named in [BUILDING.md](BUILDING.md#save-first) before the first write, and keep it on another computer. The calibration partitions exist only once, nobody can replace them.
 - The scripts write only to slot B, slot A keeps the original system. The install ZIP writes to the slot that does not run. The other one is the way back until the first [update](BUILDING.md#updates) with the Updater app overwrites it.
 - Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) keeps it, and only that of an older LineageOS 24 of ours; the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
-- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only the switch `tee-schreiben` allows some. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system in the other slot. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
+- **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only with the switch `tee-schreiben` the TEE may write. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system in the other slot. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
 ## What you have to add yourself
 
@@ -54,7 +54,7 @@ The hardware can do this, the software here cannot:
 | What | Today |
 |---|---|
 | Camera ISP | its first stage works and can scale pictures; the CPU computes the colours of all pictures and reduces their noise. Videos in very low light stay dark, see [HELP-WANTED.md](HELP-WANTED.md#camera-processor-ccu-and-image-processing) |
-| Step counter | the accelerometer works, but nothing counts the steps: neither a program nor the sensor, which would need a file of Bosch, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
+| Step counter | the accelerometer works, but nothing counts the steps, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Less transmit power near a body | the sensor at the antennas measures, but nothing uses it yet, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
 More, with the details: [known problems](BUILDING.md#known-problems).
@@ -69,6 +69,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Cover switch | built in |
 | Waking up by cover or charger | the power key and the USB cable of a computer wake the tablet up |
 | USB sticks, mice | tested in QEMU only |
+| USB network adapters | built in: Realtek, ASIX, Aquantia and adapters that follow the CDC standard |
 | Analog headphones and headsets at USB-C | built in; needs somebody with an adapter, see [the instructions](HELP-WANTED.md#analog-headphones-at-usb-c) |
 | Playback with Widevine L3 | the service starts |
 | Charging with the full 2.05 A at 9 V | tested with a simulated charger; on the tablet 1.5 A with one charger |
@@ -85,7 +86,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | Storage | internal storage (UFS), microSD, `/data` and its metadata encrypted by the UFS controller: 1 GB is read at 940 MB/s and written at 280 MB/s |
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
-| Bluetooth | a headset connects by itself and gets music with LDAC at 990 kbit/s, no packet lost. A mouse and a DAC work for a tester. Calls use the speaker and the microphone of the tablet, see [HARDWARE.md](HARDWARE.md) |
+| Bluetooth | a headset connects by itself and gets music with LDAC at 990 kbit/s, no packet lost. A mouse and a DAC work for a tester. Calls use the microphone and the sound of the headset, see [HARDWARE.md](HARDWARE.md) |
 | Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
 | Installation | one ZIP for the recovery, whatever system was there before; the data of an older LineageOS 24 of ours stays |
 | Updates | with the Updater app to the other slot, back by itself if the new system does not start |
@@ -99,7 +100,18 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current release is TEST13 with the kernel `yunluo-7.4-v42`, the one of the patches here. It differs from TEST12 only in WiFi and the USB host driver. Tests of older builds were repeated only where something had changed. Tested on 30 December 2026 with the kernel of TEST13:
+**Which state was tested:** the current release is TEST14 with the kernel `yunluo-7.4-v43`, the one of the patches here. It differs from TEST13 in the voice of Bluetooth, the writes of the TEE and the drivers for USB network adapters. Tests of older builds were repeated only where something had changed. Tested on 31 December 2026 with TEST14:
+
+| Test | Result |
+|---|---|
+| Call through a Bluetooth headset (Sony WH-1000XM3), 25 s, microphone and sound | both directions without a gap, afterwards music plays again |
+| The same with CVSD, 30 s, with the same driver before the release build | no gap |
+| Switching Bluetooth off during a call, also before the release build | speaker and microphone of the tablet take over without a gap |
+| PIN and pattern, right and wrong, the PIN also after two restarts | right ones open the lock screen, wrong ones are refused; the TEE wrote 124 times, no write refused |
+| Update package from TEST13 | written in 98 s, Android starts, data and PIN stayed |
+| WiFi, Bluetooth, sound, USB roles, installing an app | all good, 213 Mbit/s to the tablet at -71 dBm |
+
+With the kernel of TEST13:
 
 | Test | Result |
 |---|---|
@@ -221,7 +233,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-269 patches on v7.4 (`87b69755cfd3`): 238 in `mainline/`, 24 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+272 patches on v7.4 (`87b69755cfd3`): 240 in `mainline/`, 25 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
@@ -232,7 +244,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | Video decoder and encoder | `0137`–`0142` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
 | Charger, battery, sound, cameras, sensors, clock | `0143`–`0167` | one driver or property each |
 | Deep sleep of the SoC | `0168`, `0169` | needs the idle states `0190` |
-| WiFi and Bluetooth | `0170`–`0187` | start of the radio `0170`–`0175`, Bluetooth `0176`, `0177`, WiFi `0178`–`0187`. Each works only with those before it |
+| WiFi and Bluetooth | `0170`–`0187`, `0239`, `0240` | start of the radio `0170`–`0175`, Bluetooth `0176`, `0177`, its voice `0239`, `0240`, WiFi `0178`–`0187`. Each works only with those before it |
 | Devicetree | `0188`–`0191` | needs all bindings before it |
 | Headphones at USB-C | `0192`–`0200` | not tested with an adapter; `0192` to `0194`, the switch at the port, are useful for other devices, too |
 | Proximity sensor | `0201`, `0202` | one ID for an existing driver, and its node |

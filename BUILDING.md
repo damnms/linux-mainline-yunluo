@@ -229,13 +229,13 @@ bau/android-start.sh $LINEAGE/out-mainline/target/product/yunluo_mainline/ramdis
 | Switch | Effect |
 |---|---|
 | `tee` | Android starts with KeyMint and Gatekeeper of the TEE. The gate in `treiber/isee-rpmb` refuses every write to the RPMB, so a PIN cannot be set |
-| `tee-schreiben` | the same, and Gatekeeper may write the blocks 14011 and 14012: 500 writes at once, then one more every 30 s. A PIN works, also after a restart, as does the waiting time after wrong PINs. Tested on one tablet |
+| `tee-schreiben` | the same, and the TEE may write to the RPMB, to any block, as with Xiaomi's kernel. A PIN or pattern works, also after a restart, as does the waiting time after wrong ones |
 
 **Read this before you use `tee-schreiben`:**
 
 - The RPMB is a protected part of the storage chip. **It can be neither saved nor restored**, and every write counts up a counter that never goes back.
 - With an empty `/data`, Android deletes all PIN entries before it sets the first PIN, **also those of the system in the other slot**, which shares the RPMB. With the data of that system it keeps them.
-- The two blocks were found on one tablet. Whether other tablets use the same ones is unknown. On a tablet with other blocks the PIN does not work, or the writes hit something else.
+- Which blocks Gatekeeper uses differs between tablets: 14011 and 14012 on ours, apparently others on that of a tester. The RPMB only takes writes that the TEE has signed.
 - Never write the key of the RPMB. The gate refuses that in every mode.
 - Use only the programs of the TEE from your own tablet, never newer ones.
 - Every change between images with and without `tee` needs `android/intern-schreiben.sh leeren`. This deletes all data of Android and its key in `metadata`.
@@ -328,7 +328,7 @@ microG needs no package for the recovery. Install its two files, microG Services
 
 Tested with Magisk 31.1:
 
-1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST13 it is `magisk-boot-TEST13.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
+1. Install the Magisk app, copy the boot image of **exactly the installed release** to the tablet and let the app patch it there. A phone may put in the wrong Magisk, this system runs only 64-bit programs. For TEST14 it is `magisk-boot-TEST14.img`, not `recovery-boot.img`, which belongs to the normal build with another kernel
 2. In the bootloader: `fastboot flash boot PATCHED_IMAGE`, it goes to the running slot
 3. Start, open the app and let it finish its setup. Apps get root in the tab "Superuser", since version 31 there is no question on the screen
 
@@ -433,7 +433,7 @@ The internal storage (UFS) also holds the preloader and the calibration data. A 
 
 **The two parameters are off by default.** If you load the driver without the scripts, set one of them and check it in `/sys/module/ufshcd_core/parameters/` before any disk is added.
 
-The RPMB of the storage is a special case: writes to it cannot be undone. `treiber/isee-rpmb` refuses them by default, only `tee-schreiben` opens two blocks. Read [Key store in the TEE](#key-store-in-the-tee) first.
+The RPMB of the storage is a special case: writes to it cannot be undone. `treiber/isee-rpmb` refuses them by default, only `tee-schreiben` lets the TEE write. Read [Key store in the TEE](#key-store-in-the-tee) first.
 
 ## Tests
 
@@ -454,7 +454,7 @@ The scripts write their logs to `logs/` and temporary files to `tmp/` in the pro
 ## Known problems
 
 - With the deep sleep, the oscillator with 26 MHz is off in system sleep and the tablet draws about 10 mA. The power key, a double tap and the USB cable of a computer wake it up. The volume keys, the cover, a charger and a USB stick were not tested during this sleep.
-- WiFi on 2.4 GHz is slow while a USB cable is connected.
+- WiFi on 2.4 GHz is slow while a USB cable to a computer is connected. The cable disturbs the radio, it is the same with the normal build. Use 5 GHz or pull the cable.
 - After an app was killed while it drew a heavy WebGL picture, the GPU driver once reported a page fault and a timeout. Only that app was affected.
 - After a long sleep the open WiFi driver could not be removed cleanly, the radio then needed a reboot. Android never removes it.
 - Shortly after boot Bluetooth sometimes pauses for about 1 s, and the log shows `MCU does not sleep`. The driver repeats the command, see [HELP-WANTED.md](HELP-WANTED.md#the-cut-off-answer-of-the-radios-processor).

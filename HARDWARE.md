@@ -78,7 +78,7 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Volume keys | `mt6366keys/home`, `kp@10010000` | works | used in the recovery |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
 | Accelerometer, Bosch, ID `0x10` | `spi2@11012000` | works | registers like the BMA422, the exact model is unknown |
-| Step counter | same | missing | Xiaomi's system counts on the SCP, its file for the sensor only detects motion. Whether the sensor can count by itself is unknown; it would need a configuration file of Bosch, and none with a license is known for this ID, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
+| Step counter | same | missing | Xiaomi's system counts in a program that always runs on the SCP. The sensor refuses the files of Bosch that count steps, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Light sensor BU27030 | I2C 1, 0x38 | works | the factor for the cover glass is an estimate |
 | Proximity sensor SX9325 at the antennas | I2C 1, 0x28 | partly | all three electrodes measure, the effect of a hand was not tested. It is not at the screen, so it is hidden from Android on purpose, and nothing lowers the transmit power with it, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
@@ -105,17 +105,17 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | 4 amplifiers SIA8159 | `i2c@11015000/sipa_i2c@28` … | works | |
 | 2 microphones | `sound` | works | several apps can record at the same time |
 | Analog headphones at USB-C | `i2c@1101a000/et7480@42`, `accdet` | untested | sound, microphone and three buttons are built in. On the tablet the switch goes to audio and back, and Android changes the output. No adapter was here, see [HELP-WANTED.md](HELP-WANTED.md#analog-headphones-at-usb-c) |
-| Voice over Bluetooth (CVSD) | `mtk-btcvsd-snd@18050000` | missing | calls use the speaker and the microphone of the tablet |
+| Voice over Bluetooth | `mtk-btcvsd-snd@18050000` | works | microphone and output of a headset in calls, with mSBC and CVSD, `mainline/0240`; only with the open drivers. LC3 and older headsets were not tried, CVSD was forced with a headset that also knows mSBC |
 
 ## Radio
 
-There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0170` to `0187`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
+There are two sets of drivers: the open ones, `mt7615e` and `btmtkuart` with `mainline/0170` to `0187`, `0239` and `0240`, and MediaTek's as modules, see `treiber/`. The boot image picks one of them, the open ones are the default, see [BUILDING.md](BUILDING.md#open-drivers-for-wifi-and-bluetooth). Both need the same closed firmware from the own tablet. [HELP-WANTED.md](HELP-WANTED.md#wifi-and-bluetooth) says what the open ones lack.
 
 The column "State" holds for both sets unless the notes say something else.
 
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
-| WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable is connected. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; Android sets the country, with the limits of 232 countries and never above those of `regulatory.db` |
+| WiFi | `wifi@18000000`, `consys@18002000` | works | 5 GHz with WPA3 at 433 Mbit/s; 2.4 GHz is slow while a USB cable to a computer is connected, as with the normal build. Open driver: 240 to 322 Mbit/s to the tablet and 182 to 220 from it, 114 and 164 at -66 dBm, 10 minutes in each direction without a pause, MediaTek's 239 to the tablet; reconnects with the screen off, the connection survives a short sleep; Android sets the country, with the limits of 232 countries and never above those of `regulatory.db` |
 | Bluetooth | `btif@1100c000` | works | a headset connects and gets music with LDAC at 990 kbit/s, no packet lost. A mouse and a DAC work for a tester, a keyboard was not tried. Voice is a block of its own, see "Voice over Bluetooth" |
 | Hotspot | – | partly | starts on 2.4 GHz with WPA2 and WPA3, with the open driver also on 5 GHz with 80 MHz; another device sees it. No device has joined it yet. With the open driver it runs beside the WiFi connection, on the same channel or, if that one needs radar detection, on another; tested beside channel 100. With MediaTek's driver the WiFi connection ends while it runs |
 | Wi-Fi Direct | – | partly | open driver only: search, and a group on 2.4 and 5 GHz beside a WiFi connection. No second device has joined yet |
@@ -127,7 +127,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | USB device | `usb0@11200000` | works | adb, MTP; without DMA |
-| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; it has played with every cable since, the cause is open. A DAC crackled quietly up to TEST11, because the CPU has to load every packet within 125 us and was late at times. `mainline/0237` and `0238` use the queue of the controller instead since TEST12, as the stock system does. As a gadget the tablet lost no packet with it, under load on all CPUs. A tester plays 192 kHz without a crackle. Up to TEST12 the tablet could restart when a sound card stopped, for example with Poweramp; `mainline/0236` corrects this. Unplugging a sound card while it plays was tested with emulated transfers. Sticks and mice were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0106` and `0109` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
+| USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; it has played with every cable since, the cause is open. A DAC crackled quietly up to TEST11, because the CPU has to load every packet within 125 us and was late at times. `mainline/0237` and `0238` use the queue of the controller instead since TEST12, as the stock system does. As a gadget the tablet lost no packet with it, under load on all CPUs. A tester plays 192 kHz without a crackle. Up to TEST12 the tablet could restart when a sound card stopped, for example with Poweramp; `mainline/0236` corrects this. Unplugging a sound card while it plays was tested with emulated transfers. Sticks, mice and network adapters were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0106` and `0109` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role with a USB sound card |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | the clocks stop when it has nothing to do: awake with the display off the tablet draws 46 instead of 58 mA, measured three times in turns. The storage itself does not sleep while the system is awake |
 | Encryption in the UFS controller | same | works | 280 MB/s when writing, 940 MB/s when reading. The CPU gives 280 and 271 MB/s and takes over when the engine is missing at the start; the format is the same |
@@ -138,7 +138,7 @@ The column "State" holds for both sets unless the notes say something else.
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Secure world (MICROTRUST) | `/utos` | partly | off by default. Android starts with its KeyMint and Gatekeeper. With `tee-schreiben` a PIN works, also after a restart and after deep sleep, as does the waiting time after wrong PINs. Without it a PIN cannot be set |
-| RPMB | in the UFS | partly | reads work. The driver refuses all writes by default; the switch `tee-schreiben` opens two blocks. On the tablet only one of them changed. **Writes cannot be undone**, and both slots share the RPMB, see [BUILDING.md](BUILDING.md#key-store-in-the-tee) |
+| RPMB | in the UFS | partly | reads work. The driver refuses all writes by default; with the switch `tee-schreiben` the TEE may write, only the key of the RPMB stays locked. **Writes cannot be undone**, and both slots share the RPMB, see [BUILDING.md](BUILDING.md#key-store-in-the-tee) |
 | Widevine | – | partly | L3 starts, playback not tested |
 | Crypto blocks of the SoC | `dxcc_sec@10210000` … | not needed | belong to the secure world |
 
