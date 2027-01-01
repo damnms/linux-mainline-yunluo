@@ -100,7 +100,19 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current release is TEST14 with the kernel `yunluo-7.4-v43`, the one of the patches here. It differs from TEST13 in the voice of Bluetooth, the writes of the TEE and the drivers for USB network adapters. Tests of older builds were repeated only where something had changed. Tested on 31 December 2026 with TEST14:
+**Which state was tested:** the current release is TEST15 with the kernel `yunluo-7.4-v43`, the one of the patches here. It differs from TEST14 only in the cameras. Tests of older builds were repeated only where something had changed. Tested on 1 January 2027 with TEST15:
+
+| Test | Result |
+|---|---|
+| Install ZIP from the normal build 20261220-3, with its data | written in 3 min, Android starts, data and PIN stayed |
+| Old camera API, both cameras: preview, autofocus, photo | all right, the rear camera always has the number 0 |
+| QR code scanner in the WiFi settings | live picture of the rear camera; a real code was read before the release build, with the same library |
+| Camera app, photo | saved |
+| Camera in Google Translate with the Google app, also before the release build | opens with a live picture; translating a text was not tried |
+| PIN and pattern, right and wrong | right ones open the lock screen, wrong ones are refused |
+| Update package, written over the running TEST15 | written in 108 s, Android starts from the other slot, data and PIN stayed |
+
+With TEST14:
 
 | Test | Result |
 |---|---|
