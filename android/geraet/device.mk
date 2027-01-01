@@ -100,6 +100,7 @@ PRODUCT_PACKAGES += \
     libc2plugin_store.vendor
 
 PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.camera.autofocus.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.camera.autofocus.xml \
     frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
     $(DEVICE_PATH)/kein-kompass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/yunluo-kein-kompass.xml \
     $(DEVICE_PATH)/sensors.conf:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/sensors.conf \
