@@ -1,4 +1,4 @@
-From 72d45f5e0080699a138b140b49fd251325f15ca4 Mon Sep 17 00:00:00 2001
+From ed168af3d3f311fc9c76048192b8fcf5b635cb62 Mon Sep 17 00:00:00 2001
 From: yunluo <yunluo@localhost>
 Date: Tue, 22 Dec 2026 16:03:45 +0100
 Subject: [PATCH 15/19] feat(android): offer autofocus and exposure states
@@ -11,14 +11,14 @@ Subject: [PATCH 15/19] feat(android): offer autofocus and exposure states
 - Keep the last settings while the camera is running, repeated requests
   come without any.
 ---
- src/android/camera_capabilities.cpp |  29 +++++-
+ src/android/camera_capabilities.cpp |  34 ++++++-
  src/android/camera_capabilities.h   |   1 +
  src/android/camera_device.cpp       | 153 ++++++++++++++++++++++++++--
  src/android/camera_device.h         |   3 +
- 4 files changed, 175 insertions(+), 11 deletions(-)
+ 4 files changed, 179 insertions(+), 12 deletions(-)
 
 diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
-index 734ff57..fcc09b3 100644
+index 734ff57..43cb095 100644
 --- a/src/android/camera_capabilities.cpp
 +++ b/src/android/camera_capabilities.cpp
 @@ -798,6 +798,9 @@ int CameraCapabilities::initializeStaticMetadata()
@@ -57,7 +57,7 @@ index 734ff57..fcc09b3 100644
  	staticMetadata_->addEntry(ANDROID_CONTROL_AF_AVAILABLE_MODES,
  				  availableAfModes);
  
-@@ -1005,8 +1020,9 @@ int CameraCapabilities::initializeStaticMetadata()
+@@ -1005,16 +1020,20 @@ int CameraCapabilities::initializeStaticMetadata()
  	staticMetadata_->addEntry(ANDROID_CONTROL_AWB_AVAILABLE_MODES,
  				  availableAwbModes);
  
@@ -68,7 +68,19 @@ index 734ff57..fcc09b3 100644
  	};
  	staticMetadata_->addEntry(ANDROID_CONTROL_MAX_REGIONS,
  				  availableMaxRegions);
-@@ -1293,7 +1309,10 @@ int CameraCapabilities::initializeStaticMetadata()
+ 
++	/* The Camera1 API refuses a movable lens without focus here */
++	uint8_t sceneAfMode = autoFocusSupported_ ? ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE
++						  : ANDROID_CONTROL_AF_MODE_OFF;
+ 	std::vector<uint8_t> sceneModesOverride = {
+ 		ANDROID_CONTROL_AE_MODE_ON,
+ 		ANDROID_CONTROL_AWB_MODE_AUTO,
+-		ANDROID_CONTROL_AF_MODE_OFF,
++		sceneAfMode,
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_SCENE_MODE_OVERRIDES,
+ 				  sceneModesOverride);
+@@ -1293,7 +1312,10 @@ int CameraCapabilities::initializeStaticMetadata()
  	staticMetadata_->addEntry(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
  				  hypeFocalDistance);
  
@@ -79,7 +91,7 @@ index 734ff57..fcc09b3 100644
  	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
  				  minFocusDistance);
  
-@@ -1576,7 +1595,8 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+@@ -1576,7 +1598,8 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
  	requestTemplate->addEntry(ANDROID_CONTROL_AE_ANTIBANDING_MODE,
  				  aeAntibandingMode);
  
@@ -89,7 +101,7 @@ index 734ff57..fcc09b3 100644
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
  
  	uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
-@@ -1650,5 +1670,10 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplateVideo() const
+@@ -1650,5 +1673,10 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplateVideo() const
  	previewTemplate->updateEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
  				     entry.data.i32 + 2, 2);
  

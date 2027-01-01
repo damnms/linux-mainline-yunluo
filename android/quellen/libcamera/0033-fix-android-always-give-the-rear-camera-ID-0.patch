@@ -1,0 +1,63 @@
+From 3fadf4c6eb6bb2a95b558163ae5123a723dfc84d Mon Sep 17 00:00:00 2001
+From: yunluo <yunluo@localhost>
+Date: Fri, 1 Jan 2027 15:37:03 +0100
+Subject: [PATCH 33/33] fix(android): always give the rear camera ID 0
+
+The simple pipeline sorts the sensors by their address in memory, so the
+IDs changed from start to start. Applications expect a rear camera at
+ID 0. Add the cameras after the start of the camera manager, those at the
+rear first.
+---
+ src/android/camera_hal_manager.cpp | 22 ++++++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/src/android/camera_hal_manager.cpp b/src/android/camera_hal_manager.cpp
+index a7a2571..6ca09c6 100644
+--- a/src/android/camera_hal_manager.cpp
++++ b/src/android/camera_hal_manager.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "camera_hal_manager.h"
+ 
++#include <algorithm>
++
+ #include <libcamera/base/log.h>
+ 
+ #include <libcamera/camera.h>
+@@ -57,10 +59,6 @@ int CameraHalManager::init()
+ 		return -EINVAL;
+ 	}
+ 
+-	/* Support camera hotplug. */
+-	cameraManager_->cameraAdded.connect(this, &CameraHalManager::cameraAdded);
+-	cameraManager_->cameraRemoved.connect(this, &CameraHalManager::cameraRemoved);
+-
+ 	int ret = cameraManager_->start();
+ 	if (ret) {
+ 		LOG(HAL, Error) << "Failed to start camera manager: "
+@@ -69,6 +67,22 @@ int CameraHalManager::init()
+ 		return ret;
+ 	}
+ 
++	/*
++	 * The order of the cameras differs from start to start. Applications
++	 * expect a rear camera at ID 0, so add those first.
++	 */
++	std::vector<std::shared_ptr<Camera>> cameras = cameraManager_->cameras();
++	std::stable_partition(cameras.begin(), cameras.end(), [](const auto &camera) {
++		return camera->properties().get(properties::Location) ==
++		       properties::CameraLocationBack;
++	});
++	for (std::shared_ptr<Camera> &camera : cameras)
++		cameraAdded(std::move(camera));
++
++	/* Support camera hotplug. */
++	cameraManager_->cameraAdded.connect(this, &CameraHalManager::cameraAdded);
++	cameraManager_->cameraRemoved.connect(this, &CameraHalManager::cameraRemoved);
++
+ 	return 0;
+ }
+ 
+-- 
+2.47.3
+
