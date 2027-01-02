@@ -29,7 +29,7 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Board sensors 1 to 4 | `/thermal-ntc1` to `4` | works | battery, case and charger; the sensor in the PMIC is missing |
 | Limits when hot | `/charger-cooler`, `/backlight-cooler` | partly | battery, case and board slow down CPU, GPU and charging in steps, tested with a simulated temperature. The backlight takes at most 80, 50 and 32 % of the brightness when the case reaches 41, 43 and 46 °C, 1 % every 5 s, `mainline/0042`, tested by lowering the first temperature. 15 minutes of video at full brightness brought the case to 32 °C. Xiaomi does this in its own Android with values that are not known: these come from another Xiaomi device |
 | Limits when the battery is weak | `/low_battery_throttling`, `/pbm`, `/bp_thl` | works | below 3250 mV the CPU slows down to 900 MHz; below 3100 mV or above 7 A the GPU slows down to 467 MHz as well. Tested with raised thresholds |
-| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 1003 MHz with the voltages of the vendor kernel, throttles at 75 °C; OpenGL ES 3.1, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan (PanVK) is off by default, the switch is in the display settings and needs a restart. With it on, the settings and the clock draw through Vulkan, WebGL and WebGPU run. 1650 of the 1654 Vulkan tests that apply passed; it is not certified |
+| GPU Mali-G57 MC2 | `mali@13000000` | works | `panfrost`, 390 to 1003 MHz with the voltages of the vendor kernel, throttles at 75 °C; OpenGL ES 3.2 with the Android Extension Pack, WebGL 1 and 2. One page fault after an app was killed, see [known problems](BUILDING.md#known-problems). Vulkan (PanVK) is off by default, the switch is in the display settings and needs a restart. With it on, the settings and the clock draw through Vulkan, WebGL and WebGPU run. 1650 of the 1654 Vulkan tests that apply passed; it is not certified |
 | Helper processors SSPM, MCUPM | `/sspm@10400000`, `/mcupm@0c540000` | not needed | the firmware of the bootloader runs, Linux does not talk to it |
 | Memory and core voltage scaling (DVFSRC) | `dvfsrc@10012000` | works | follows the requests of display, GPU, decoder, encoder, camera and microSD. Current of the whole tablet before and after: awake with the display off 66.7 and 48.7 mA, home screen 178.7 and 158.0 mA, video 1080p60 383 and 371 mA, 1440p60 364 and 359 mA |
 | Bandwidth control | `interconnect`, `/mmdvfs` | works | part of the scaling above, the display had no underrun |
@@ -64,7 +64,7 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Panels `0x44`, two versions | `panel2@0`, `panel3@0` | untested | built in with the values of Xiaomi's kernel. The kernel picks the panel, its supply voltage and the touch firmware by the name the bootloader passes. The commands were compared in QEMU, no such tablet was here |
 | Memory size, 4 or 6 GB | `/memory` | partly | taken from the bootloader, with all areas it has reserved. 4 GB works, 6 GB ran only in QEMU |
 | Display path OVL0 to DITHER | `disp_ovl0@14005000` … | works | |
-| Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | missing | the blocks pass the picture through |
+| Picture improvement (AAL, COLOR) | `disp_aal0@1400c000` | works | colours with the register values of Xiaomi's system. Dark areas get brighter from 8000 lx on, by a model of 45 pictures measured on Xiaomi's system, on average 8 of 255 steps away from it. Tested with simulated light, not in the sun |
 | OVL0_2L, RSZ0, WDMA0 | `disp_ovl0_2l@14006000` … | not needed | the GPU does this work |
 | Backlight KTZ8866 | `i2c@1101a000/gate_ic@11` | works | also the panel supply, off in standby. Brightness table and full current of Xiaomi's kernel, `mainline/0040`: 2048 steps, the slider reaches the last one |
 
@@ -78,16 +78,16 @@ State: 29 December 2026, one tablet with 4 GB of memory and panel `0x36`. Some t
 | Volume keys | `mt6366keys/home`, `kp@10010000` | works | used in the recovery |
 | Cover switch | `/gpio-keys/hall_key` | untested | |
 | Accelerometer, Bosch, ID `0x10` | `spi2@11012000` | works | registers like the BMA422, the exact model is unknown |
-| Step counter | same | missing | Xiaomi's system counts in a program that always runs on the SCP. The sensor refuses the files of Bosch that count steps, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
+| Step counter | same | partly | Android's sensor service counts from the acceleration, only while an app asks; it does not wake the tablet for it. Tested with computed data, not by walking. The sensor refuses the files of Bosch that count steps, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
 | Light sensor BU27030 | I2C 1, 0x38 | works | the factor for the cover glass is an estimate |
-| Proximity sensor SX9325 at the antennas | I2C 1, 0x28 | partly | all three electrodes measure, the effect of a hand was not tested. It is not at the screen, so it is hidden from Android on purpose, and nothing lowers the transmit power with it, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
+| Proximity sensor SX9325 at the antennas | I2C 1, 0x28 | partly | all three electrodes measure, the effect of a hand was not tested. Android shows it as the sensor `mainline.sensor.sar` with three values, not as a proximity sensor, because it is not at the screen. It sleeps until an app uses it. Nothing lowers the transmit power with it, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
 ## Video and cameras
 
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
 | Video decoder | `vdec@16000000` | works | H.264, HEVC, VP9 up to 2560 × 1440, HEVC and VP9 also with 10 bit; 63 clips bit-exact against software. AV1 in software |
-| Video encoder | `venc@17000000` | works | H.264 up to 1080p at 30 fps. At low bit rates worse than the software encoder, about 6 dB in a 640 × 360 call |
+| Video encoder | `venc@17000000` | works | H.264 and HEVC up to 1080p at 30 fps, HEVC also with constant quality for HEIC pictures. At low bit rates H.264 is worse than the software encoder, about 6 dB in a 640 × 360 call |
 | JPEG encoder, scaler (MDP) | `jpgenc@17030000`, `mdp@1f000000` | missing | nothing in this Android would use them, see [HELP-WANTED.md](HELP-WANTED.md) |
 | Rear camera GC08A3 | `i2c@11eb2000/camera_main@20` | works | 8 MP photos, 1080p video at 30 fps with the full field of view, from 1632x1224 binned in the sensor. In low light 8 raw images are merged to one photo, and videos are smoothed over time |
 | Front camera HI846 | `i2c@11eb1000/camera_sub@40` | works | same, four sizes up to 3264 × 2448 |
@@ -126,7 +126,7 @@ The column "State" holds for both sets unless the notes say something else.
 
 | Part | Vendor node | State | Notes |
 |---|---|---|---|
-| USB device | `usb0@11200000` | works | adb, MTP; without DMA |
+| USB device | `usb0@11200000` | works | adb, MTP, accessory mode (Android Open Accessory 2); without DMA |
 | USB host, 5 V output | same | works | USB sound cards played for a tester. A TempoTec March III (high speed, 192 kHz) was silent although the tablet sent the music, until its cable was plugged in again; it has played with every cable since, the cause is open. A DAC crackled quietly up to TEST11, because the CPU has to load every packet within 125 us and was late at times. `mainline/0237` and `0238` use the queue of the controller instead since TEST12, as the stock system does. As a gadget the tablet lost no packet with it, under load on all CPUs. A tester plays 192 kHz without a crackle. Up to TEST12 the tablet could restart when a sound card stopped, for example with Poweramp; `mainline/0236` corrects this. Unplugging a sound card while it plays was tested with emulated transfers. Sticks, mice and network adapters were not tried. With TEST6 a PC did not see the tablet after a sound card until a restart; `mainline/0106` and `0109` are meant to correct this, tested in QEMU only. Do not connect a hub with a power supply of its own: a voltage from outside below 5.3 V is not recognized |
 | USB-C port controller WUSB3801 | `i2c@11e00000/wusb3801@60` | works | tested at a PC, the other role with a USB sound card |
 | Internal storage UFS 2.2 | `ufshci@11270000` | works | the clocks stop when it has nothing to do: awake with the display off the tablet draws 46 instead of 58 mA, measured three times in turns. The storage itself does not sleep while the system is awake |

@@ -173,7 +173,7 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
    repo sync
    ```
 
-2. Fetch and patch ffmpeg, libcamera and the video and graphics services. This **changes the LineageOS tree**: `external/ffmpeg`, `external/ffmpeg_codec2` and `external/libcamera` are replaced, the old ones go to `ERSETZT`:
+2. Fetch and patch ffmpeg, libcamera and the video and graphics services. `android/bauen.sh` repeats this step before every build and stops if a clone does not have all patches. This **changes the LineageOS tree**: `external/ffmpeg`, `external/ffmpeg_codec2` and `external/libcamera` are replaced, the old ones go to `ERSETZT`:
 
    ```
    android/quellen/holen.sh
@@ -186,7 +186,7 @@ Set `LINEAGE` to the source tree first, also if you built the rescue system with
    PATH=$LINEAGE/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH treiber/bauen.sh out-android-alltag LLVM=1
    ```
 
-4. Build Android and the boot images. The result is in `images/android-6-alltag*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too), `hardware/mainline/common` (`android/quellen/audio/`: apps share the microphone) and, for Widevine, `hardware/interfaces`:
+4. Build Android and the boot images. The result is in `images/android-6-alltag*`. This **changes the LineageOS tree** again: it adds the device tree, and patches `packages/modules/Wifi` (`android/quellen/wifi/`: WiFi comes back after the hotspot, hotspot on 5 GHz and beside a WiFi connection), `external/wpa_supplicant_8` (`android/quellen/hostapd/`), `external/mesa` (`android/quellen/mesa/`: reports GPU hangs, WebView blocks WebGL without it; OpenGL ES 3.2 with geometry and tessellation shaders), `packages/apps/Updater` (`android/quellen/updater/`: notifies about the first update, too), `hardware/mainline/common` (`android/quellen/audio/`: apps share the microphone, `sensors/`: step counter and the sensor at the antennas, `usb/`: accessory mode), `vendor/lineage` (`android/quellen/lineage/`: accessory mode) and, for Widevine, `hardware/interfaces`:
 
    ```
    android/tablet/bauen-alles.sh

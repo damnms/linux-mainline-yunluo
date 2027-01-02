@@ -21,6 +21,23 @@ This repository is for three groups:
 - Both slots share `/data`. Only the [install ZIP](BUILDING.md#install-zip-for-the-recovery) keeps it, and only that of an older LineageOS 24 of ours; the scripts delete it. Without the key store in the TEE a system that starts on slot A can make the data of slot B unreadable, and the bootloader changes to slot A by itself after seven failed starts.
 - **Writes to the RPMB cannot be undone and cannot be backed up.** This kernel refuses all of them by default. Only with the switch `tee-schreiben` the TEE may write. **The ZIP in the releases has it on**, without it the data of LineageOS could not be used. On an empty `/data` they also delete the PIN entries of the system in the other slot. See [BUILDING.md](BUILDING.md#key-store-in-the-tee).
 
+## Compared with the normal build
+
+There are two LineageOS 24 builds for this tablet, both on the [releases page](https://github.com/damnms/android_releases_yunluo/releases). The normal one uses Xiaomi's kernel and drivers, this one Linux 7.4.
+
+| | Normal build | This build |
+|---|---|---|
+| Meant for | daily use | testing |
+| Kernel | Xiaomi's 5.10 | Linux 7.4 |
+| Drivers for GPU, WiFi, Bluetooth, cameras, video | mostly closed, made for Android 14 | open source, only firmware is closed |
+| HEVC and VP9 in hardware | 8 bit | 8 and 10 bit |
+| Recording in hardware | H.264 and HEVC | H.264 and HEVC, up to 1080p at 30 fps |
+| Vulkan | 1.1 | 1.4, off by default, not certified |
+| Cameras | Xiaomi's image processing | computed by the CPU, photos lose detail and videos stay dark in low light |
+| Step counter | yes | only while an app asks and the tablet is awake, not tested by walking |
+
+**Change if** you want a current kernel, open drivers or 10 bit video in hardware. **Stay if** the tablet has to be reliable or if you take pictures in low light. Battery life and speed of the two were not compared.
+
 ## What you have to add yourself
 
 **A clone of this repository does not build a complete system on its own.** The patches apply to Linux 7.4 as they are and the kernel builds without anything else, but the running tablet needs files that are not here:
@@ -54,8 +71,7 @@ The hardware can do this, the software here cannot:
 | What | Today |
 |---|---|
 | Camera ISP | its first stage works and can scale pictures; the CPU computes the colours of all pictures and reduces their noise. Videos in very low light stay dark, see [HELP-WANTED.md](HELP-WANTED.md#camera-processor-ccu-and-image-processing) |
-| Step counter | the accelerometer works, but nothing counts the steps, see [HELP-WANTED.md](HELP-WANTED.md#step-counter) |
-| Less transmit power near a body | the sensor at the antennas measures, but nothing uses it yet, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
+| Less transmit power near a body | the sensor at the antennas measures and Android shows its values, but nothing lowers the power with it, see [HELP-WANTED.md](HELP-WANTED.md#proximity-sensor-at-the-antennas) |
 
 More, with the details: [known problems](BUILDING.md#known-problems).
 
@@ -87,7 +103,7 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 | WiFi | 5 GHz with WPA3, with the open driver or MediaTek's; with the open one the connection stays while the hotspot runs |
 | Sound | speakers, both microphones |
 | Bluetooth | a headset connects by itself and gets music with LDAC at 990 kbit/s, no packet lost. A mouse and a DAC work for a tester. Calls use the microphone and the sound of the headset, see [HARDWARE.md](HARDWARE.md) |
-| Video | decoder for H.264, HEVC and VP9, encoder for H.264 up to 1080p30, both in hardware |
+| Video | decoder for H.264, HEVC and VP9, encoder for H.264 and HEVC up to 1080p30 and for HEIC pictures, all in hardware |
 | Installation | one ZIP for the recovery, whatever system was there before; the data of an older LineageOS 24 of ours stays |
 | Updates | with the Updater app to the other slot, back by itself if the new system does not start |
 | Cameras | both, autofocus on the rear, videos with 1080p30, 20 Mbit/s and stereo sound; in low light 8 pictures are merged to one photo |
@@ -100,7 +116,26 @@ More, with the details: [known problems](BUILDING.md#known-problems).
 
 ### Tests
 
-**Which state was tested:** the current release is TEST15 with the kernel `yunluo-7.4-v43`, the one of the patches here. It differs from TEST14 only in the cameras. Tests of older builds were repeated only where something had changed. Tested on 1 January 2027 with TEST15:
+**Which state was tested:** the current release is TEST16 with the kernel `yunluo-7.4-v45`, the one of the patches here. Tests of older builds were repeated only where something had changed. Tested on 2 January 2027 with TEST16. GPU, display, hotspot and sleep ran on a build of the same night before the release, the changes between them are the accessory mode and the codecs:
+
+| Test | Result |
+|---|---|
+| Every codec, decoding a file or encoding 45 pictures; those without a test file only started and stopped | all right, also ALAC, AC-3, MP2, ADPCM, MPEG-2 and the HEVC encoder |
+| HEVC encoder, 1080p with 12 Mbit/s, test pattern | about 50 dB |
+| HEIC picture with 2448 × 1836 through the HEVC encoder | 0.25 s; 45 dB with quality 50, 56 dB with quality 90 |
+| Camera app, both cameras, photos and a video of 36 s | 30.00 pictures per second, none lost |
+| OpenGL ES, 2894 ordinary cases against the driver of TEST15 | the same results, the speed within about 4 % |
+| Geometry and tessellation shaders, extension pack | of 1653 cases 1609 passed, 40 are not supported, 4 failed: `layer_provoking_vertex` |
+| Display off and on, 20 times | no error |
+| Brighter dark areas, simulated light | off at 7999 lx, on at 11000 lx |
+| Accessory mode, a PC as the accessory | Android shows its question for the accessory |
+| WiFi and Bluetooth off and on, MTP, rotation, charging, installing an app | all right |
+| Hotspot on 2.4 and 5 GHz beside a WiFi connection | the WiFi stayed connected |
+| Sleep | 58.9 of 60 s asleep |
+| Install ZIP, written over a build of the same night, with its data | written in 4 min, Android starts, data and PIN stayed |
+| Update package, written over the running TEST16 | written in 112 s, Android starts from the other slot, data and PIN stayed |
+
+With TEST15:
 
 | Test | Result |
 |---|---|
@@ -245,7 +280,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 
 ## For kernel developers
 
-272 patches on v7.4 (`87b69755cfd3`): 240 in `mainline/`, 25 in `local/` with workarounds that stay out, 7 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
+276 patches on v7.4 (`87b69755cfd3`): 243 in `mainline/`, 25 in `local/` with workarounds that stay out, 8 in `android/`. The [patch list](patches-yunluo/README.md) names author, status, mailing lists and open questions of every group.
 
 | Group | Patches in `mainline/` | State |
 |---|---|---|
@@ -253,7 +288,7 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | Base of the MT6789: clocks, pins, power domains, PMIC wrapper, buses, IOMMU, GPU, fuses, thermal, timer, random numbers | `0052`–`0097` | mostly by sysretq0; clocks, PMIC wrapper and SPI overlap with posted work |
 | USB: PHY, host mode, sleep | `0098`–`0112` | host mode works with a USB sound card of a tester; the way back to the device role ran only with simulated chips |
 | Display and touch | `0113`–`0136` | the pipeline is by sysretq0; C-PHY, panel and touch are new |
-| Video decoder and encoder | `0137`–`0142` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
+| Video decoder and encoder | `0137`–`0142`, `0241` | stateless V4L2 drivers, need reports of `v4l2-compliance` and `fluster` |
 | Charger, battery, sound, cameras, sensors, clock | `0143`–`0167` | one driver or property each |
 | Deep sleep of the SoC | `0168`, `0169` | needs the idle states `0190` |
 | WiFi and Bluetooth | `0170`–`0187`, `0239`, `0240` | start of the radio `0170`–`0175`, Bluetooth `0176`, `0177`, its voice `0239`, `0240`, WiFi `0178`–`0187`. Each works only with those before it |
@@ -267,10 +302,11 @@ Photo, video, playback, browser and settings bring no warning. The start brings 
 | Image signal processor | `0230`–`0235` | the scaler of the first stage; no driver for the rest of the ISP |
 | USB host fix | `0236` | a bug of `musb` in Linux 7.4: use after free and a crash when a sound card stops |
 | USB sound without gaps | `0237`, `0238` | the queue of the controller sends the packets, not the CPU; a tester plays 192 kHz with it |
+| Picture improvement of the display | `0242`, `0243` | colours and brighter dark areas, the values come from measurements on the stock system |
 
 **To take only some of them:** every group applies to v7.4 and builds there without the rest. If it needs patches of another group, the patch list names them under `Apply first`. A fault is corrected in the patch that brought it in, so no patch of `mainline/` repairs an earlier one.
 
-- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 175, 23 and two in `android/` are by damnms, written with Claude Code. The other five in `android/` are from the Android common kernel.
+- **Authors:** 61 patches in `mainline/` and one in `local/` are by sysretq0 and carry their `Signed-off-by`. Our corrections to them are folded in and named behind it. 182, 24 and two in `android/` are by damnms, written with Claude Code. The other six in `android/` are from the Android common kernel.
 - **`Signed-off-by`:** the patches by damnms carry it, with the name and address damnms signs with. Nothing has been sent; whoever sends a patch has to understand it and answer for it.
 - **Tested on the tablet:** every own patch with code says in its description what ran on the tablet, and whether it changed afterwards. "Only built" and "tested in QEMU" are named as such.
 - **Checked on the PC:** each state builds alone with `W=1`, the [patch list](patches-yunluo/README.md) says how; `dt_binding_check` reports nothing.
