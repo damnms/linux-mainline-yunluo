@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 19:04:01 +0100
-Subject: [PATCH 204/240] interconnect: mediatek: Use the bandwidth that the
+Subject: [PATCH 204/243] interconnect: mediatek: Use the bandwidth that the
  core works out
 
 The driver keeps its own sums of the requests. But until all consumers

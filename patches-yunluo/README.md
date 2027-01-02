@@ -1,12 +1,12 @@
 # Kernel patches for the Xiaomi Redmi Pad (yunluo)
 
-272 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
+276 patches on top of Linux 7.4 (`87b69755cfd3`), in three series that apply one after the other:
 
 | Series | Patches | Content |
 |---|---|---|
-| `mainline/` | 240 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
+| `mainline/` | 243 | fixes, MT6789 support, new drivers, devicetree; in the form the kernel asks for |
 | `local/` | 25 | workarounds and test aids that make sense only here |
-| `android/` | 7 | five patches of the Android common kernel and two of our own for Android |
+| `android/` | 8 | six patches of the Android common kernel and two of our own for Android |
 
 Nothing of this has been sent to anybody. `BUILDING.md` tells how to build and start the kernel.
 
@@ -17,7 +17,7 @@ git switch -c yunluo v7.4
 git am patches-yunluo/mainline/*.patch patches-yunluo/local/*.patch patches-yunluo/android/*.patch
 ```
 
-`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v43-mainline`, `yunluo-7.4-v43-local` and `yunluo-7.4-v43` (everything) of the kernel repository.
+`werkzeuge/serie.py` checks that the series result in `bau/linux`, `serie.py holen` brings `bau/linux` to the state of the series, `serie.py schreiben` writes the files here from the branches `yunluo-7.4-v45-mainline`, `yunluo-7.4-v45-local` and `yunluo-7.4-v45` (everything) of the kernel repository.
 
 ## Taking only some of them
 
@@ -1137,6 +1137,31 @@ Lists: `devicetree@vger.kernel.org`, `linux-bluetooth@vger.kernel.org`
 | 0239 | dt-bindings: net: bluetooth: mediatek,mt7622-bluetooth: Add voice memory | damnms |
 | 0240 | Bluetooth: btmtkuart: Support voice on the MT6789 | damnms |
 
+### 0241 HEVC encoder
+
+Status: **gaps, see text**. Works on the tablet up to 2000x1200, 44 pictures of 1080p per second at the lowest rate. The register values come from recordings of the encoder library of the vendor.
+
+Apply first: 0138–0142
+
+Lists: `linux-media@vger.kernel.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0241 | media: mediatek: mt6789-venc: Add HEVC | damnms |
+
+### 0242–0243 picture improvement
+
+Status: **gaps, see text**. The colour values are the registers of the vendor system, read on the running tablet. The curve for dark areas is a model of 45 pictures measured there. Tested on the tablet: registers, interrupts only above 8000 lx, on and off with the screen. Not tested in the sun. The values belong to this tablet and sit in the driver; expect the question for a devicetree binding or a DRM property.
+
+Apply first: 0031–0036, 0052, 0117–0130
+
+Lists: `dri-devel@lists.freedesktop.org`, `linux-mediatek@lists.infradead.org`
+
+| Patch | Subject | Author |
+|---|---|---|
+| 0242 | drm/mediatek: Tune the colours of the Redmi Pad | damnms |
+| 0243 | drm/mediatek: aal: Brighten dark areas in sunlight | damnms |
+
 ## Series local
 
 Not for mainline.
@@ -1171,7 +1196,7 @@ Not for mainline.
 
 ## Series android
 
-Not for mainline. 0001 to 0003, 0005 and 0006 come from the Android common kernel. 0004 passes the encryption on to the storage controller like its dm-default-key and gives `/data` the format that dm-default-key of the Android common kernel has, its marks for the block layer, fscrypt and f2fs follow the ones there.
+Not for mainline. 0001 to 0003, 0005, 0006 and 0008 come from the Android common kernel. 0004 passes the encryption on to the storage controller like its dm-default-key and gives `/data` the format that dm-default-key of the Android common kernel has, its marks for the block layer, fscrypt and f2fs follow the ones there.
 
 | Patch | Subject | Author |
 |---|---|---|
@@ -1182,3 +1207,4 @@ Not for mainline. 0001 to 0003, 0005 and 0006 come from the Android common kerne
 | 0005 | ANDROID: netfilter: xt_quota2: Add the quota match of Android | JP Abgrall |
 | 0006 | ANDROID: cgroups: Relax permissions on moving tasks between cgroups | Lee Jones |
 | 0007 | netfilter: xt_IDLETIMER: Send a uevent when the state changes | damnms |
+| 0008 | ANDROID: uid_sys_stats: Count CPU time and I/O per app | Jin Qian |

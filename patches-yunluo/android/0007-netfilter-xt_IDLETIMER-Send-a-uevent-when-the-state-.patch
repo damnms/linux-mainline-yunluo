@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Mon, 28 Dec 2026 17:54:59 +0100
-Subject: [PATCH 7/7] netfilter: xt_IDLETIMER: Send a uevent when the state
+Subject: [PATCH 7/8] netfilter: xt_IDLETIMER: Send a uevent when the state
  changes
 
 Revision 1 of the target has a field send_nl_msg for Android, but refuses

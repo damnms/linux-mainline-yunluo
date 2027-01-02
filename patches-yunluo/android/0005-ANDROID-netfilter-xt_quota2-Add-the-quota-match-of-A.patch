@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JP Abgrall <jpa@google.com>
 Date: Tue, 21 Jun 2011 18:14:49 +0000
-Subject: [PATCH 5/7] ANDROID: netfilter: xt_quota2: Add the quota match of
+Subject: [PATCH 5/8] ANDROID: netfilter: xt_quota2: Add the quota match of
  Android
 
 The original xt_quota in the kernel is plain broken:

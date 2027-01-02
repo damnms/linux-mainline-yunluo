@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Fri, 1 Jan 2027 21:55:50 +0100
+Subject: [PATCH 242/243] drm/mediatek: Tune the colours of the Redmi Pad
+
+DISP_COLOR passes the picture through. The vendor software turns it on
+and changes hue and saturation by hue, mostly skin tones, grass and sky.
+
+Set the same values. They were read from the registers of the running
+vendor system and are the same at any brightness and for any picture. The
+vendor's tables for the three panels of the tablet do not differ in them.
+
+The module parameter color_tuning turns it off, for a comparison.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ drivers/gpu/drm/mediatek/mtk_disp_color.c | 78 +++++++++++++++++++++++
+ 1 file changed, 78 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_color.c b/drivers/gpu/drm/mediatek/mtk_disp_color.c
+index a13e49b39..287dcf46e 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_color.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_color.c
+@@ -22,6 +22,7 @@
+ #define DISP_COLOR_START(comp)			((comp)->data->color_offset)
+ #define DISP_COLOR_WIDTH(comp)			(DISP_COLOR_START(comp) + 0x50)
+ #define DISP_COLOR_HEIGHT(comp)			(DISP_COLOR_START(comp) + 0x54)
++#define DISP_COLOR_OUT_SEL(comp)		(DISP_COLOR_START(comp) + 0x0c)
+ #define DISP_COLOR_CM1_EN(comp)			(DISP_COLOR_START(comp) + 0x60)
+ #define DISP_COLOR_CM2_EN(comp)			(DISP_COLOR_START(comp) + 0xa0)
+ #define DISP_COLOR_SHADOW_CTRL			0x0cb0
+@@ -31,6 +32,63 @@
+ #define COLOR_OUT_SEL				BIT(1)
+ #define COLOR_BYPASS_ALL			BIT(7)
+ #define COLOR_SEQ_SEL				BIT(13)
++#define COLOR_VERSION_21			BIT(21)
++#define COLOR_OUT_ROUNDING			0x333
++#define COLOR_RGB_TO_YUV			GENMASK(1, 0)
++#define COLOR_YUV_TO_RGB			BIT(0)
++
++/* luma, hue and saturation by hue, as the vendor software sets them */
++static const struct {
++	u16 reg;
++	u32 val;
++} yunluo_color_table[] = {
++	{ 0x42c, 0x40000000 },
++	{ 0x430, 0x0000ff40 },
++	{ 0x434, 0x04000080 },
++	{ 0x438, 0x00000080 },
++	{ 0x4a0, 0x00800080 },
++	{ 0x4a4, 0x00800080 },
++	{ 0x4a8, 0x00800080 },
++	{ 0x4ac, 0x00800080 },
++	{ 0x4b0, 0x00800080 },
++	{ 0x4b4, 0x00800080 },
++	{ 0x4b8, 0x00800080 },
++	{ 0x4bc, 0x00800080 },
++	{ 0x620, 0x80808080 },
++	{ 0x624, 0x80808080 },
++	{ 0x628, 0x8a808080 },
++	{ 0x62c, 0x868a8a8a },
++	{ 0x630, 0x868a8680 },
++	{ 0x7fc, 0x80808080 },
++	{ 0x800, 0x80808080 },
++	{ 0x804, 0x80808080 },
++	{ 0x808, 0x80808080 },
++	{ 0x80c, 0x80808080 },
++	{ 0x810, 0x92808080 },
++	{ 0x814, 0x9d9d9d99 },
++	{ 0x818, 0xa3809a9d },
++	{ 0x81c, 0x9ba5abab },
++	{ 0x820, 0x9dab9d80 },
++	{ 0x824, 0x75808080 },
++	{ 0x828, 0x6f6f6f6f },
++	{ 0x82c, 0x67806f6f },
++	{ 0x830, 0x716a6363 },
++	{ 0x834, 0x6c636c80 },
++	{ 0x838, 0x14141414 },
++	{ 0x83c, 0x14141414 },
++	{ 0x840, 0x14141414 },
++	{ 0x844, 0x14141414 },
++	{ 0x848, 0x14141414 },
++	{ 0x84c, 0x3c3c3c3c },
++	{ 0x850, 0x3c3c3c3c },
++	{ 0x854, 0x3c3c3c3c },
++	{ 0x858, 0x3c3c3c3c },
++	{ 0x85c, 0x3c3c3c3c },
++};
++
++static bool color_tuning = true;
++module_param(color_tuning, bool, 0644);
++MODULE_PARM_DESC(color_tuning, "Tune the colours of the Redmi Pad, from the next start of the display (default: on)");
+ 
+ struct mtk_disp_color_data {
+ 	unsigned int color_offset;
+@@ -79,10 +137,30 @@ void mtk_color_config(struct device *dev, unsigned int w,
+ 	mtk_ddp_write(cmdq_pkt, h, &color->cmdq_reg, color->regs, DISP_COLOR_HEIGHT(color));
+ }
+ 
++static void mtk_color_start_tuned(struct mtk_disp_color *color)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(yunluo_color_table); i++)
++		writel(yunluo_color_table[i].val,
++		       color->regs + yunluo_color_table[i].reg);
++
++	writel(COLOR_OUT_ROUNDING, color->regs + DISP_COLOR_OUT_SEL(color));
++	writel(COLOR_VERSION_21, color->regs + DISP_COLOR_CFG_MAIN);
++	writel(COLOR_RGB_TO_YUV, color->regs + DISP_COLOR_CM1_EN(color));
++	writel(COLOR_YUV_TO_RGB, color->regs + DISP_COLOR_CM2_EN(color));
++	writel(COLOR_START, color->regs + DISP_COLOR_START(color));
++}
++
+ void mtk_color_start(struct device *dev)
+ {
+ 	struct mtk_disp_color *color = dev_get_drvdata(dev);
+ 
++	if (color_tuning && of_machine_is_compatible("xiaomi,yunluo")) {
++		mtk_color_start_tuned(color);
++		return;
++	}
++
+ 	writel(COLOR_BYPASS_ALL | COLOR_SEQ_SEL,
+ 	       color->regs + DISP_COLOR_CFG_MAIN);
+ 	if (color->data->bypass_shadow) {

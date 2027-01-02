@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 22:34:51 +0100
-Subject: [PATCH 228/240] arm64: dts: mediatek: mt6789: Ask for memory
+Subject: [PATCH 228/243] arm64: dts: mediatek: mt6789: Ask for memory
  bandwidth for the GPU
 
 The DVFSRC follows the traffic that it measures, but stays too low when

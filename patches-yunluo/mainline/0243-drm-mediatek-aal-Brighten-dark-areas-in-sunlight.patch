@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Oli Z." <damnms@trustserv.de>
+Date: Fri, 1 Jan 2027 23:04:31 +0100
+Subject: [PATCH 243/243] drm/mediatek: aal: Brighten dark areas in sunlight
+
+In direct sunlight dark areas of a picture are hard to see. DISP_AAL can
+multiply every pixel with a gain that depends on its brightness, and
+counts how bright the pixels of each frame are.
+
+Add the attribute ambient_light, in lux, for the MT6789. From 8000 lux on,
+compute a gain curve for every frame from its histogram, with a strength
+proportional to the light up to 11000 lux. The curve is a linear model
+that was fitted to the curves which the vendor software of the Redmi Pad
+chose for 45 pictures. It differs from them by 6 of 255 steps on average.
+
+Below 8000 lux the picture passes through unchanged, and the interrupt is
+off.
+
+Signed-off-by: Oli Z. <damnms@trustserv.de>
+---
+ drivers/gpu/drm/mediatek/mtk_disp_aal.c | 287 ++++++++++++++++++++++++
+ 1 file changed, 287 insertions(+)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_aal.c b/drivers/gpu/drm/mediatek/mtk_disp_aal.c
+index e983835cf..fee9c02fd 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_aal.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_aal.c
+@@ -6,9 +6,14 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/component.h>
++#include <linux/interrupt.h>
++#include <linux/math.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/spinlock.h>
+ #include <linux/soc/mediatek/mtk-cmdq.h>
+ 
+ #include "mtk_crtc.h"
+@@ -18,6 +23,10 @@
+ 
+ #define DISP_AAL_EN				0x0000
+ #define AAL_EN						BIT(0)
++#define DISP_AAL_INTEN				0x0008
++#define DISP_AAL_INTSTA				0x000c
++#define AAL_INT_FRAME_START				BIT(0)
++#define AAL_INT_FRAME_END				BIT(1)
+ #define DISP_AAL_CFG				0x0020
+ #define AAL_RELAY_MODE					BIT(0)
+ #define AAL_GAMMA_LUT_EN				BIT(1)
+@@ -26,6 +35,8 @@
+ #define DISP_AAL_SIZE_VSIZE				GENMASK(12, 0)
+ #define DISP_AAL_SHADOW_CTRL			0x00f0
+ #define AAL_BYPASS_SHADOW				BIT(0)
++#define DISP_AAL_MAX_HIST(n)			(0x0224 + 4 * (n))
++#define DISP_AAL_DRE_FLT_FORCE(n)		(0x0358 + 4 * (n))
+ #define DISP_AAL_OUTPUT_SIZE			0x04d8
+ #define DISP_AAL_GAMMA_LUT			0x0700
+ #define DISP_AAL_GAMMA_LUT_R				GENMASK(29, 20)
+@@ -34,9 +45,87 @@
+ #define DISP_AAL_LUT_BITS			10
+ #define DISP_AAL_LUT_SIZE			512
+ 
++#define DRE_HIST_BINS				33
++#define DRE_POINTS				29
++#define DRE_CLASSES				8
++#define DRE_GAIN_ONE				256
++#define DRE_GAIN_MAX				1408
++#define DRE_GAIN_MAX_10BIT			1023
++#define DRE_LUX_MIN				8000
++#define DRE_LUX_FULL				11000
++
+ struct mtk_disp_aal_data {
+ 	bool has_gamma;
+ 	bool bypass_shadow;
++	bool has_dre;
++};
++
++/* What the vendor firmware writes before it turns on the gain curve */
++static const struct reg_sequence dre_init[] = {
++	{ 0x0200, 0x0000001a }, { 0x0204, 0x00080000 },
++	{ 0x0214, 0x00000100 }, { 0x021c, 0x1ff7fdff },
++	{ 0x03b4, 0x00000008 }, { 0x0410, 0x3fffffff },
++	{ 0x0414, 0x3fffffff }, { 0x0418, 0x3fffffff },
++	{ 0x041c, 0x3fffffff }, { 0x0420, 0x3fffffff },
++	{ 0x0424, 0x3fffffff }, { 0x0428, 0x3fffffff },
++	{ 0x042c, 0x3fffffff }, { 0x0430, 0x3fffffff },
++	{ 0x0434, 0x3fffffff }, { 0x0438, 0x3fffffff },
++};
++
++#define DRE_CFG					0x00400026
++
++/* Brightness of each point of the gain curve */
++static const u16 dre_x[DRE_POINTS] = {
++	0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64,
++	80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256
++};
++
++/* Last histogram bin of each class of dark and medium pixels */
++static const u8 dre_class[DRE_CLASSES] = { 0, 1, 3, 5, 7, 11, 15, 23 };
++
++/*
++ * Gain curve in direct sunlight, fitted to the curves that the vendor
++ * firmware of the Redmi Pad chose for 45 pictures: a constant, and the
++ * weight of the share of all pixels up to the end of each class.
++ */
++static const s16 dre_model[DRE_POINTS][DRE_CLASSES + 1] = {
++	{ 273, -515, 181, -10, 76, 449, -53, -118, 172 },
++	{ 273, -515, 181, -10, 76, 449, -53, -118, 172 },
++	{ 292, -475, 170, -69, 165, 400, -154, 27, 100 },
++	{ 290, -428, 148, -97, 202, 362, -178, 74, 85 },
++	{ 296, -381, 106, -91, 210, 336, -146, 61, 74 },
++	{ 310, -337, 69, -107, 223, 325, -120, 41, 63 },
++	{ 328, -303, 35, -132, 247, 318, -89, 8, 51 },
++	{ 341, -277, 13, -147, 271, 308, -67, -14, 35 },
++	{ 350, -250, -8, -150, 279, 293, -48, -34, 29 },
++	{ 353, -226, -17, -145, 267, 279, -29, -49, 30 },
++	{ 351, -207, -24, -136, 254, 267, -17, -49, 28 },
++	{ 344, -185, -23, -112, 224, 238, -4, -42, 26 },
++	{ 339, -169, -21, -90, 197, 208, 11, -30, 22 },
++	{ 336, -158, -16, -65, 172, 175, 22, -17, 17 },
++	{ 333, -149, -10, -47, 150, 143, 33, -2, 12 },
++	{ 331, -142, -5, -29, 131, 114, 40, 10, 9 },
++	{ 328, -134, 2, -20, 114, 87, 46, 24, 7 },
++	{ 336, -92, 7, -7, 67, 26, 27, 56, -9 },
++	{ 349, -58, 2, 0, 38, -1, 14, 53, -24 },
++	{ 360, -39, 2, 3, 24, -8, -13, 59, -40 },
++	{ 353, -26, 4, 4, 14, -10, -10, 41, -42 },
++	{ 332, -17, 4, 3, 11, -9, -8, 24, -25 },
++	{ 315, -12, 3, 2, 8, -7, -6, 12, -12 },
++	{ 301, -8, 2, 1, 6, -5, -5, 5, -4 },
++	{ 288, -4, 1, 0, 4, -3, -3, 1, -1 },
++	{ 278, -2, 1, 0, 2, -2, -1, 0, -1 },
++	{ 270, -2, 0, 0, 1, -1, 0, 0, -1 },
++	{ 262, -1, 0, 0, 0, 0, 0, 0, 0 },
++	{ 256, 0, 0, 0, 0, 0, 0, 0, 0 },
++};
++
++/* Position of the second and the third gain in each register */
++static const struct {
++	u8 shift1, shift2;
++} dre_pack[] = {
++	{ 14 }, { 13 }, { 12 }, { 11 }, { 11 }, { 11 }, { 11, 22 },
++	{ 10, 20 }, { 10, 20 }, { 9, 18 }, { 9, 18 }, { 9 },
+ };
+ 
+  /**
+@@ -45,14 +134,188 @@ struct mtk_disp_aal_data {
+   * @regs:     MMIO registers base
+   * @cmdq_reg: CMDQ Client register
+   * @data:     platform specific data for DISP_AAL
++  * @lock:     protects all fields below and the registers of the gain curve
++  * @running:  the clock is on and the block is enabled
++  * @dre_on:   the gain curve is in use
++  * @lux:      ambient light as set by user space
++  * @gain:     current gain curve, in 1/16 of the hardware unit
+   */
+ struct mtk_disp_aal {
+ 	struct clk *clk;
+ 	void __iomem *regs;
+ 	struct cmdq_client_reg cmdq_reg;
+ 	const struct mtk_disp_aal_data *data;
++	spinlock_t lock;
++	bool running;
++	bool dre_on;
++	unsigned int lux;
++	u16 gain[DRE_POINTS];
+ };
+ 
++static void mtk_aal_dre_write(struct mtk_disp_aal *aal)
++{
++	unsigned int i, n = 0;
++	u32 val;
++
++	for (i = 0; i < ARRAY_SIZE(dre_pack); i++) {
++		val = aal->gain[n++] / 16;
++		val |= (aal->gain[n++] / 16) << dre_pack[i].shift1;
++		if (dre_pack[i].shift2)
++			val |= (aal->gain[n++] / 16) << dre_pack[i].shift2;
++		writel(val, aal->regs + DISP_AAL_DRE_FLT_FORCE(i));
++	}
++}
++
++/* The curve that fits the picture, without its dependence on the light */
++static void mtk_aal_dre_curve(const u32 *hist, u32 *gain)
++{
++	u32 share[DRE_CLASSES], out, last = 0;
++	unsigned int i, j, n = 0;
++	u64 total = 0, sum = 0;
++
++	for (i = 0; i < DRE_HIST_BINS; i++)
++		total += hist[i];
++
++	for (i = 0; i < DRE_CLASSES; i++) {
++		for (; n <= dre_class[i]; n++)
++			sum += hist[n];
++		share[i] = total ? div64_u64(sum * 1024, total) : 0;
++	}
++
++	for (i = 1; i < DRE_POINTS; i++) {
++		/* The registers hold the gains from point 14 on in 10 bits */
++		u32 limit = i < 14 ? DRE_GAIN_MAX : DRE_GAIN_MAX_10BIT;
++		s32 val = dre_model[i][0] * 1024;
++
++		for (j = 0; j < DRE_CLASSES; j++)
++			val += dre_model[i][j + 1] * (s32)share[j];
++		val = clamp(val / 1024, DRE_GAIN_ONE, (s32)limit);
++
++		/* Brighter pixels stay brighter, and white stays white */
++		out = clamp(dre_x[i] * (u32)val, last, 256 * DRE_GAIN_ONE);
++		gain[i] = min(DIV_ROUND_UP(out, dre_x[i]), limit);
++		last = out;
++	}
++	gain[0] = gain[1];
++}
++
++static void mtk_aal_dre_enable(struct mtk_disp_aal *aal)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(dre_init); i++)
++		writel(dre_init[i].def, aal->regs + dre_init[i].reg);
++	for (i = 0; i < DRE_POINTS; i++)
++		aal->gain[i] = DRE_GAIN_ONE * 16;
++	mtk_aal_dre_write(aal);
++	writel(DRE_CFG, aal->regs + DISP_AAL_CFG);
++	writel(0, aal->regs + DISP_AAL_INTSTA);
++	writel(AAL_INT_FRAME_END, aal->regs + DISP_AAL_INTEN);
++	aal->dre_on = true;
++}
++
++static void mtk_aal_dre_disable(struct mtk_disp_aal *aal)
++{
++	writel(0, aal->regs + DISP_AAL_INTEN);
++	writel(AAL_RELAY_MODE, aal->regs + DISP_AAL_CFG);
++	aal->dre_on = false;
++}
++
++static irqreturn_t mtk_disp_aal_irq(int irq, void *data)
++{
++	u32 status, hist[DRE_HIST_BINS], curve[DRE_POINTS], strength;
++	struct mtk_disp_aal *aal = data;
++	bool neutral = true;
++	unsigned int i;
++
++	guard(spinlock)(&aal->lock);
++
++	if (!aal->running)
++		return IRQ_NONE;
++
++	status = readl(aal->regs + DISP_AAL_INTSTA);
++	if (!(status & (AAL_INT_FRAME_START | AAL_INT_FRAME_END)))
++		return IRQ_NONE;
++	writel(status & ~(AAL_INT_FRAME_START | AAL_INT_FRAME_END),
++	       aal->regs + DISP_AAL_INTSTA);
++	if (!aal->dre_on || !(status & AAL_INT_FRAME_END))
++		return IRQ_HANDLED;
++
++	for (i = 0; i < DRE_HIST_BINS; i++)
++		hist[i] = readl(aal->regs + DISP_AAL_MAX_HIST(i));
++	mtk_aal_dre_curve(hist, curve);
++
++	strength = aal->lux < DRE_LUX_MIN ? 0 :
++		   min(aal->lux * 256 / DRE_LUX_FULL, 256);
++
++	/* Approach the new curve within about a quarter of a second */
++	for (i = 0; i < DRE_POINTS; i++) {
++		int want = DRE_GAIN_ONE * 16 +
++			   (curve[i] - DRE_GAIN_ONE) * strength / 16;
++		int diff = want - aal->gain[i];
++
++		aal->gain[i] += abs(diff) < 8 ? diff : diff / 8;
++		if (aal->gain[i] != DRE_GAIN_ONE * 16)
++			neutral = false;
++	}
++	mtk_aal_dre_write(aal);
++
++	/* Nothing runs any more below the threshold */
++	if (!strength && neutral)
++		mtk_aal_dre_disable(aal);
++
++	return IRQ_HANDLED;
++}
++
++static ssize_t ambient_light_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", aal->lux);
++}
++
++static ssize_t ambient_light_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
++	unsigned int lux;
++	int ret;
++
++	ret = kstrtouint(buf, 0, &lux);
++	if (ret)
++		return ret;
++
++	guard(spinlock_irqsave)(&aal->lock);
++
++	aal->lux = min(lux, DRE_LUX_FULL);
++	if (aal->running && !aal->dre_on && aal->lux >= DRE_LUX_MIN)
++		mtk_aal_dre_enable(aal);
++
++	return count;
++}
++static DEVICE_ATTR_RW(ambient_light);
++
++static struct attribute *mtk_disp_aal_attrs[] = {
++	&dev_attr_ambient_light.attr,
++	NULL
++};
++
++static umode_t mtk_disp_aal_is_visible(struct kobject *kobj,
++				       struct attribute *attr, int n)
++{
++	struct mtk_disp_aal *aal = dev_get_drvdata(kobj_to_dev(kobj));
++
++	return aal->data && aal->data->has_dre ? attr->mode : 0;
++}
++
++static const struct attribute_group mtk_disp_aal_group = {
++	.attrs = mtk_disp_aal_attrs,
++	.is_visible = mtk_disp_aal_is_visible,
++};
++__ATTRIBUTE_GROUPS(mtk_disp_aal);
++
+ int mtk_aal_clk_enable(struct device *dev)
+ {
+ 	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
+@@ -150,13 +413,23 @@ void mtk_aal_start(struct device *dev)
+ {
+ 	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
+ 
++	guard(spinlock_irqsave)(&aal->lock);
++
+ 	writel(AAL_EN, aal->regs + DISP_AAL_EN);
++	aal->running = true;
++	if (aal->lux >= DRE_LUX_MIN)
++		mtk_aal_dre_enable(aal);
+ }
+ 
+ void mtk_aal_stop(struct device *dev)
+ {
+ 	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
+ 
++	guard(spinlock_irqsave)(&aal->lock);
++
++	if (aal->dre_on)
++		mtk_aal_dre_disable(aal);
++	aal->running = false;
+ 	writel_relaxed(0x0, aal->regs + DISP_AAL_EN);
+ }
+ 
+@@ -203,8 +476,20 @@ static int mtk_disp_aal_probe(struct platform_device *pdev)
+ #endif
+ 
+ 	priv->data = of_device_get_match_data(dev);
++	spin_lock_init(&priv->lock);
+ 	platform_set_drvdata(pdev, priv);
+ 
++	if (priv->data && priv->data->has_dre) {
++		ret = platform_get_irq(pdev, 0);
++		if (ret < 0)
++			return ret;
++
++		ret = devm_request_irq(dev, ret, mtk_disp_aal_irq, 0,
++				       dev_name(dev), priv);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to request irq\n");
++	}
++
+ 	ret = component_add(dev, &mtk_disp_aal_component_ops);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to add component\n");
+@@ -219,6 +504,7 @@ static void mtk_disp_aal_remove(struct platform_device *pdev)
+ 
+ static const struct mtk_disp_aal_data mt6789_aal_driver_data = {
+ 	.bypass_shadow = true,
++	.has_dre = true,
+ };
+ 
+ static const struct mtk_disp_aal_data mt8173_aal_driver_data = {
+@@ -239,5 +525,6 @@ struct platform_driver mtk_disp_aal_driver = {
+ 	.driver		= {
+ 		.name	= "mediatek-disp-aal",
+ 		.of_match_table = mtk_disp_aal_driver_dt_match,
++		.dev_groups = mtk_disp_aal_groups,
+ 	},
+ };

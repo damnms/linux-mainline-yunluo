@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sat, 26 Dec 2026 21:52:16 +0100
-Subject: [PATCH 224/240] soc: mediatek: mtk-regulator-coupler: Add support for
+Subject: [PATCH 224/243] soc: mediatek: mtk-regulator-coupler: Add support for
  MT6789
 
 The SRAM of the GPU stays at 0.75 V on MT6789 as long as the GPU needs no

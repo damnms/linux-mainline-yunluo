@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Sun, 27 Dec 2026 02:21:30 +0100
-Subject: [PATCH 216/240] mmc: mtk-sd: Ask for a core voltage on MT6789
+Subject: [PATCH 216/243] mmc: mtk-sd: Ask for a core voltage on MT6789
 
 On MT6789 the DVFSRC lowers the voltage of the SoC core when nobody asks
 for it: to 600 mV with the display on, to 550 mV without. The controller

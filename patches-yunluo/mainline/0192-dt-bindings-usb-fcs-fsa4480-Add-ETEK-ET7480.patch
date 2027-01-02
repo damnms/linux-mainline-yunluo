@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Oli Z." <damnms@trustserv.de>
 Date: Fri, 25 Dec 2026 16:34:14 +0100
-Subject: [PATCH 192/240] dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480
+Subject: [PATCH 192/243] dt-bindings: usb: fcs,fsa4480: Add ETEK ET7480
 
 The ET7480 has the register map of the FSA4480, but needs other steps
 around the detection of the jack, so it gets a compatible of its own and
