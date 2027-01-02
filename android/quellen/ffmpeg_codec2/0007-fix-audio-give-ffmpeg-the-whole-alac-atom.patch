@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 18:20:02 +0100
+Subject: [PATCH] fix(audio): give ffmpeg the whole alac atom
+
+Android passes the magic cookie without the 12 bytes in front of it.
+ffmpeg then says "extradata is too small" and ALAC does not play.
+---
+ C2FFMPEGAudioDecodeComponent.cpp | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/C2FFMPEGAudioDecodeComponent.cpp b/C2FFMPEGAudioDecodeComponent.cpp
+index 2b2c910..77fe362 100644
+--- a/C2FFMPEGAudioDecodeComponent.cpp
++++ b/C2FFMPEGAudioDecodeComponent.cpp
+@@ -182,8 +182,31 @@ c2_status_t Ac3CodecHelper::onOpened(AVCodecContext* mCtx) {
+     return C2_OK;
+ }
+ 
++struct AlacCodecHelper : public CodecHelper {
++    c2_status_t onCodecConfig(AVCodecContext* mCtx, C2ReadView* inBuffer);
++};
++
++// MPEG4Extractor delivers the ALAC magic cookie without the header of its
++// atom (size, "alac", version), but ffmpeg wants to have the whole atom.
++c2_status_t AlacCodecHelper::onCodecConfig(AVCodecContext* mCtx, C2ReadView* inBuffer) {
++    static const uint8_t kHeader[12] = { 0, 0, 0, 36, 'a', 'l', 'a', 'c', 0, 0, 0, 0 };
++
++    if (! mCtx->extradata && inBuffer->capacity() == 24) {
++        mCtx->extradata = (uint8_t *) av_mallocz(sizeof(kHeader) + AV_INPUT_BUFFER_PADDING_SIZE);
++        if (! mCtx->extradata) {
++            ALOGE("AlacCodecHelper::onCodecConfig: oom for alac extradata");
++            return C2_NO_MEMORY;
++        }
++        memcpy(mCtx->extradata, kHeader, sizeof(kHeader));
++        mCtx->extradata_size = sizeof(kHeader);
++    }
++    return CodecHelper::onCodecConfig(mCtx, inBuffer);
++}
++
+ CodecHelper* createCodecHelper(enum AVCodecID codec_id) {
+     switch (codec_id) {
++        case AV_CODEC_ID_ALAC:
++            return new AlacCodecHelper();
+         case AV_CODEC_ID_AC3:
+         case AV_CODEC_ID_EAC3:
+             return new Ac3CodecHelper();
+-- 
+2.47.3
+

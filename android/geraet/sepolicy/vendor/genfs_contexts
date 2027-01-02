@@ -55,6 +55,9 @@ genfscon sysfs /devices/platform/soc/11e01000.i2c	u:object_r:vendor_sysfs_iio:s0
 genfscon sysfs /firmware/devicetree/base/soc/spi@11012000	u:object_r:vendor_sysfs_iio:s0
 genfscon sysfs /firmware/devicetree/base/soc/i2c@11e01000	u:object_r:vendor_sysfs_iio:s0
 
+# Aufhellen in der Sonne: den Lichtwert schreibt der Sensordienst
+genfscon sysfs /devices/platform/soc/1400c000.aal/ambient_light	u:object_r:vendor_sysfs_iio:s0
+
 # Bluetooth einschalten
 genfscon sysfs /module/hci_mtk_stp/parameters/enable	u:object_r:sysfs_bluetooth_writable:s0
 

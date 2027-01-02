@@ -11,6 +11,7 @@ soll "Kamera-Abstimmung" "$(ls /apex/com.android.hardware.camera.libcamera/etc/l
 soll "Kameras" "$(dumpsys media.camera | sed -n 's/^Number of camera devices: //p')" 2
 soll "Videodecoder c2.ffmpeg" "$(dumpsys media.player | grep -oE 'Decoder "c2.ffmpeg.(h264|hevc|vp9)' | sort -u | wc -l)" 3
 soll "Videoencoder c2.v4l2.avc" "$(dumpsys media.player | grep -c 'Encoder "c2.v4l2.avc.encoder"')" "$([ "$(getprop ro.vendor.v4l2_codec2.encoder.supported.h264)" = true ] && echo 1 || echo 0)"
+soll "Videoencoder c2.v4l2.hevc" "$(dumpsys media.player | grep -c 'Encoder "c2.v4l2.hevc.encoder"')" "$([ "$(getprop ro.vendor.v4l2_codec2.encoder.supported.hevc)" = true ] && echo 1 || echo 0)"
 soll "Widevine" "$(getprop init.svc.vendor.drm-widevine-hal-1-4)" "$(case $(getprop ro.boot.product.hardware.sku) in widevine*) ;; *) false ;; esac && [ -e /vendor/lib64/libwvhidl.so ] && echo running)"
 soll "VP9 bis 4096x4096" "$(dumpsys media.player | sed -n '/Decoder "c2.ffmpeg.vp9/,/^Media type/p' | grep -c '2x2-4096x4096')" 1
 soll "Zufallsgenerator" "$(cat /sys/class/misc/hw_random/rng_current) $([ -L /dev/hw_random ] && echo Symlink || echo Geraet)" "rng Geraet"

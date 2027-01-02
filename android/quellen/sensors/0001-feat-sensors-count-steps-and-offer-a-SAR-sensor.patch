@@ -1,0 +1,652 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 01 Jan 2027 23:20:00 +0100
+Subject: [PATCH] feat(sensors): count steps and offer a SAR sensor
+
+Compute the step counter and the step detector from the accelerometer, for
+devices whose accelerometer does not count steps itself. It only runs while
+an app uses one of them.
+
+Offer a proximity chip at the antennas as a private sensor. Apps would turn
+the screen off with it if it were the proximity sensor of Android.
+
+Write the values of a sensor to a sysfs attribute as well if the
+configuration asks for it. A display driver can use the ambient light this
+way without a service of its own.
+
+All three are off without their settings.
+---
+ interfaces/sensors/mainline/Android.bp             |   2 +
+ interfaces/sensors/mainline/Sensors.cpp            |   6 +
+ .../sensors/mainline/backends/iio/IioDevice.cpp    |  28 ++++-
+ .../sensors/mainline/backends/iio/IioSensor.cpp    |  44 +++++++-
+ .../sensors/mainline/backends/iio/IioSensor.h      |   6 +
+ .../sensors/mainline/backends/iio/IioTypes.h       |   3 +
+ interfaces/sensors/mainline/backends/iio/README.md |  12 ++
+ interfaces/sensors/mainline/composite/README.md    |  12 ++
+ .../sensors/mainline/composite/StepAlgorithm.cpp   | 125 +++++++++++++++++++++
+ .../sensors/mainline/composite/StepAlgorithm.h     |  54 +++++++++
+ .../sensors/mainline/composite/StepSensor.cpp      |  73 ++++++++++++
+ interfaces/sensors/mainline/composite/StepSensor.h |  43 +++++++
+ 12 files changed, 402 insertions(+), 6 deletions(-)
+
+diff --git a/interfaces/sensors/mainline/Android.bp b/interfaces/sensors/mainline/Android.bp
+index f772e99..5a08ba6 100644
+--- a/interfaces/sensors/mainline/Android.bp
++++ b/interfaces/sensors/mainline/Android.bp
+@@ -72,6 +72,8 @@ cc_library_static {
+         "SensorManager.cpp",
+         "Sensors.cpp",
+         "composite/DeviceOrientationSensor.cpp",
++        "composite/StepAlgorithm.cpp",
++        "composite/StepSensor.cpp",
+     ],
+     local_include_dirs: ["."],
+     cflags: select(soong_config_variable("sensors_hal_mainline", "load_custom_backends"), {
+diff --git a/interfaces/sensors/mainline/Sensors.cpp b/interfaces/sensors/mainline/Sensors.cpp
+index 4d20301..559c654 100644
+--- a/interfaces/sensors/mainline/Sensors.cpp
++++ b/interfaces/sensors/mainline/Sensors.cpp
+@@ -15,6 +15,7 @@
+ #include <string>
+ 
+ #include "composite/DeviceOrientationSensor.h"
++#include "composite/StepSensor.h"
+ 
+ namespace aidl::android::hardware::sensors::mainline {
+ 
+@@ -39,6 +40,11 @@ void Sensors::Initialize() {
+         LOG(INFO) << "Composite device orientation sensor enabled";
+         manager_.RegisterCompositeSensor(std::make_unique<DeviceOrientationSensor>());
+     }
++    if (Settings::Get().GetBool(std::string(StepSensor::kSettingPrefix) + ".enabled", false)) {
++        LOG(INFO) << "Composite step counter and step detector enabled";
++        manager_.RegisterCompositeSensor(std::make_unique<StepSensor>(SensorType::STEP_COUNTER));
++        manager_.RegisterCompositeSensor(std::make_unique<StepSensor>(SensorType::STEP_DETECTOR));
++    }
+ 
+     manager_.Initialize();
+     manager_.SetEventSink([this](const std::vector<Event>& events, bool wakeup) {
+diff --git a/interfaces/sensors/mainline/backends/iio/IioDevice.cpp b/interfaces/sensors/mainline/backends/iio/IioDevice.cpp
+index ddced04..82980c4 100644
+--- a/interfaces/sensors/mainline/backends/iio/IioDevice.cpp
++++ b/interfaces/sensors/mainline/backends/iio/IioDevice.cpp
+@@ -256,8 +256,23 @@ void IioDevice::CreateSensors(const SensorHwdb* hwdb, int32_t* next_handle) {
+     }
+     const bool expose_temperature =
+             Settings::Get().GetFirstBool(info_.ConfigKeys("expose_temperature")).value_or(false);
+-    std::vector<IioSensorSpec> specs =
+-            MatchIioSensorSpecs(readable, info_.quirks, expose_temperature);
++    std::vector<IioSensorSpec> specs;
++    auto sar_channels = Settings::Get().GetFirstString(info_.ConfigKeys("sar_channels"));
++    if (sar_channels.has_value()) {
++        IioSensorSpec spec;
++        spec.android_type = SensorType::DEVICE_PRIVATE_BASE;
++        spec.iio_type = "proximity";
++        spec.payload = IioSensorSpec::Payload::kRawCounts;
++        for (double index : sysfs::ParseDoubleList(*sar_channels)) {
++            spec.indices.push_back(static_cast<int>(index));
++            spec.modifiers.push_back("");
++        }
++        specs.push_back(spec);
++        // Reads through the buffer would need a trigger of their own.
++        info_.buffer_capable = false;
++    } else {
++        specs = MatchIioSensorSpecs(readable, info_.quirks, expose_temperature);
++    }
+ 
+     // Collect channels per spec first so that the buffer policy can be decided
+     // for the whole device: mixing buffer and sysfs reads is not supported by
+@@ -267,11 +282,11 @@ void IioDevice::CreateSensors(const SensorHwdb* hwdb, int32_t* next_handle) {
+     bool all_bufferable = true;
+     for (const auto& spec : specs) {
+         std::vector<IioChannel*> list;
+-        for (const auto& modifier : spec.modifiers) {
++        for (size_t i = 0; i < spec.modifiers.size(); i++) {
+             IioChannelId id;
+             id.type = spec.iio_type;
+-            id.index = spec.index;
+-            id.modifier = modifier;
++            id.index = i < spec.indices.size() ? spec.indices[i] : spec.index;
++            id.modifier = spec.modifiers[i];
+             auto it = channels_.find(id.Key());
+             if (it != channels_.end()) {
+                 list.push_back(it->second.get());
+@@ -367,6 +382,7 @@ int32_t IioDevice::Activate(int32_t handle, bool enabled) {
+ 
+     if (enabled) {
+         sensor->ResetFilterState();
++        sensor->SetPowered(true);
+         sensor->SetActive(true);
+ 
+         if (mode_ == Mode::kIdle) {
+@@ -392,6 +408,7 @@ int32_t IioDevice::Activate(int32_t handle, bool enabled) {
+             LOG(ERROR) << "IIO sensor " << sensor->GetInfo().name
+                        << " cannot be polled and the device buffer is unavailable";
+             sensor->SetActive(false);
++            sensor->SetPowered(false);
+             if (!AnyActiveLocked()) {
+                 mode_ = Mode::kIdle;
+             }
+@@ -414,6 +431,7 @@ int32_t IioDevice::Activate(int32_t handle, bool enabled) {
+     } else if (mode_ == Mode::kBuffer) {
+         ApplyRatesLocked();
+     }
++    sensor->SetPowered(false);
+     LOG(INFO) << "IIO sensor " << handle << " ('" << sensor->GetInfo().name << "') deactivated";
+     return 0;
+ }
+diff --git a/interfaces/sensors/mainline/backends/iio/IioSensor.cpp b/interfaces/sensors/mainline/backends/iio/IioSensor.cpp
+index b190629..ddad144 100644
+--- a/interfaces/sensors/mainline/backends/iio/IioSensor.cpp
++++ b/interfaces/sensors/mainline/backends/iio/IioSensor.cpp
+@@ -36,6 +36,7 @@ constexpr float kMaxLightRange = 200000.0f;
+ // iio-sensor-proxy style hysteresis around the near level.
+ constexpr double kProximityLowWaterMark = 0.9;
+ constexpr double kProximityHighWaterMark = 1.1;
++constexpr const char* kSarTypeString = "mainline.sensor.sar";
+ 
+ }  // namespace
+ 
+@@ -50,6 +51,11 @@ IioSensor::IioSensor(const IioDeviceInfo& device, int32_t handle, const IioSenso
+     info_.type = spec_.android_type;
+     ApplySensorTypeDefaults(&info_);
+     info_.version = 1;
++    if (spec_.payload == IioSensorSpec::Payload::kRawCounts) {
++        info_.typeAsString = kSarTypeString;
++        info_.flags = SensorInfo::SENSOR_FLAG_BITS_ON_CHANGE_MODE;
++        info_.maxRange = 32767.0f;
++    }
+ 
+     can_buffer_ = device_.buffer_capable &&
+                   std::all_of(channels_.begin(), channels_.end(),
+@@ -59,7 +65,9 @@ IioSensor::IioSensor(const IioDeviceInfo& device, int32_t handle, const IioSenso
+ 
+     auto traits = GetSensorTypeTraits(spec_.android_type);
+     info_.name = device_.model + " " +
+-                 (traits ? std::string(traits->label) : toString(spec_.android_type));
++                 (spec_.payload == IioSensorSpec::Payload::kRawCounts ? std::string("SAR")
++                  : traits ? std::string(traits->label)
++                           : toString(spec_.android_type));
+ 
+     std::string vendor = VendorFromCompatible(device_.compatible);
+     if (vendor.empty()) {
+@@ -295,6 +303,9 @@ void IioSensor::ApplyConfigOverrides() {
+     if (max_delay.has_value()) {
+         info_.maxDelayUs = static_cast<int32_t>(*max_delay);
+     }
++    if (spec_.payload == IioSensorSpec::Payload::kScalar) {
++        forward_to_ = GetSetting("forward_to").value_or("");
++    }
+     auto wake_up = settings.GetFirstBool(SettingKeys("wake_up"));
+     if (wake_up.has_value()) {
+         if (*wake_up) {
+@@ -309,6 +320,21 @@ void IioSensor::SetActive(bool active) {
+     active_.store(active);
+ }
+ 
++void IioSensor::SetPowered(bool powered) {
++    if (!powered && !forward_to_.empty()) {
++        sysfs::WriteInt(forward_to_, 0);
++    }
++    if (spec_.payload == IioSensorSpec::Payload::kRawCounts) {
++        for (int index : spec_.indices) {
++            const std::string path = ::android::base::StringPrintf(
++                    "%s/events/in_proximity%d_thresh_either_en", device_.sysfs_path.c_str(), index);
++            if (sysfs::Exists(path)) {
++                sysfs::WriteInt(path, powered ? 1 : 0);
++            }
++        }
++    }
++}
++
+ void IioSensor::SetPeriodNs(int64_t period_ns) {
+     period_ns_.store(period_ns > 0 ? period_ns : kDefaultPeriodNs);
+ }
+@@ -326,6 +352,9 @@ int64_t IioSensor::GetPollPeriodNs() const {
+ 
+ double IioSensor::ConvertChannelValue(const IioChannel& channel, double raw) const {
+     const double offset = device_.quirks.ignore_offset ? 0.0 : channel.offset;
++    if (spec_.payload == IioSensorSpec::Payload::kRawCounts) {
++        return raw;
++    }
+     if (spec_.payload == IioSensorSpec::Payload::kProximity) {
+         if (device_.quirks.proximity_is_distance) {
+             // Distance in metres, see IioDeviceQuirks.
+@@ -384,6 +413,16 @@ std::optional<Event> IioSensor::BuildEvent(const std::vector<double>& values,
+         case IioSensorSpec::Payload::kStepCount:
+             if (values.empty()) return std::nullopt;
+             return MakeStepCountEvent(handle, timestamp_ns, static_cast<int64_t>(values[0]));
++        case IioSensorSpec::Payload::kRawCounts: {
++            Event event = MakeEvent(handle, info_.type, timestamp_ns);
++            EventPayload::Data data;
++            data.values.fill(0.0f);
++            for (size_t i = 0; i < values.size() && i < data.values.size(); i++) {
++                data.values[i] = static_cast<float>(values[i]);
++            }
++            event.payload.set<EventPayload::Tag::data>(data);
++            return event;
++        }
+     }
+     return std::nullopt;
+ }
+@@ -457,6 +496,9 @@ std::optional<Event> IioSensor::Filter(const Event& event) {
+     }
+     last_emit_ns_ = event.timestamp;
+     last_event_ = event;
++    if (!forward_to_.empty() && event.payload.getTag() == EventPayload::Tag::scalar) {
++        sysfs::WriteInt(forward_to_, std::lround(event.payload.get<EventPayload::Tag::scalar>()));
++    }
+     return event;
+ }
+ 
+diff --git a/interfaces/sensors/mainline/backends/iio/IioSensor.h b/interfaces/sensors/mainline/backends/iio/IioSensor.h
+index 9ce4317..049617b 100644
+--- a/interfaces/sensors/mainline/backends/iio/IioSensor.h
++++ b/interfaces/sensors/mainline/backends/iio/IioSensor.h
+@@ -108,6 +108,10 @@ class IioSensor {
+ 
+     std::string Describe() const;
+ 
++    // Turns on what the sensor needs besides its channels, or off again.
++    // Call before the first and after the last reading.
++    void SetPowered(bool powered);
++
+   private:
+     void DeriveSensorInfo();
+     void ApplyConfigOverrides();
+@@ -127,6 +131,8 @@ class IioSensor {
+ 
+     SensorInfo info_;
+     MountMatrix mount_matrix_;
++    // Sysfs attribute that gets every value as well, may be empty.
++    std::string forward_to_;
+     bool can_buffer_ = false;
+     bool can_poll_ = false;
+ 
+diff --git a/interfaces/sensors/mainline/backends/iio/IioTypes.h b/interfaces/sensors/mainline/backends/iio/IioTypes.h
+index 492e248..26d7be7 100644
+--- a/interfaces/sensors/mainline/backends/iio/IioTypes.h
++++ b/interfaces/sensors/mainline/backends/iio/IioTypes.h
+@@ -55,6 +55,8 @@ struct IioSensorSpec {
+     // Modifiers of the channels making up the sensor, in payload order.
+     // {"x", "y", "z"} for 3-axis sensors, {""} for scalar ones.
+     std::vector<std::string> modifiers;
++    // Indices of the channels of a kRawCounts sensor, in payload order.
++    std::vector<int> indices;
+     // Channel index (-1 = unindexed).
+     int index = -1;
+     // Factor converting IIO units (after scale/offset) to Android units.
+@@ -66,6 +68,7 @@ struct IioSensorSpec {
+         kProximity,   // scalar, with near/far or distance conversion
+         kQuaternion,  // one channel with 4 repeated elements
+         kStepCount,
++        kRawCounts,  // private sensor, one unscaled value per channel
+     } payload = Payload::kScalar;
+ };
+ 
+diff --git a/interfaces/sensors/mainline/backends/iio/README.md b/interfaces/sensors/mainline/backends/iio/README.md
+index 3323720..3e9cf96 100644
+--- a/interfaces/sensors/mainline/backends/iio/README.md
++++ b/interfaces/sensors/mainline/backends/iio/README.md
+@@ -168,6 +168,18 @@ Every key is available as property `vendor.sensors.<key>` or in
+ | `iio.<device>[.<type>].mount_matrix`  | `a, b, c; d, e, f; g, h, i`                                  |
+ | `iio.<device>[.<type>].proximity_near_level` | Raw count above which an object is "near"             |
+ | `iio.<device>[.<type>].wake_up`       | Override the wake-up flag                                    |
++| `iio.<device>[.<type>].forward_to`    | Write every value of a scalar sensor to this sysfs attribute as well, and 0 when the sensor stops |
++| `iio.<device>.sar_channels`           | Channel numbers of a proximity chip at the antennas, e.g. `0 1 2`, see below |
++
++### Proximity chips at the antennas
++
++A chip that measures at the antennas must not become the `PROXIMITY` sensor of
++Android: apps would turn the screen off with it. With `sar_channels` set, the
++device provides one private sensor of the type `mainline.sensor.sar` instead.
++Its event holds the unscaled value of each listed channel. The chip is polled,
++and the threshold events of the channels are enabled while the sensor is
++active, because drivers such as `sx9324` let the chip sleep between two reads
++otherwise and every read returns 0.
+ 
+ ## Kernel requirements
+ 
+diff --git a/interfaces/sensors/mainline/composite/README.md b/interfaces/sensors/mainline/composite/README.md
+index 6de933c..674ba1c 100644
+--- a/interfaces/sensors/mainline/composite/README.md
++++ b/interfaces/sensors/mainline/composite/README.md
+@@ -39,6 +39,18 @@ The effective transformation matrix is logged on activation. Prefer fixing
+ the mount matrix (device tree, hwdb or `iio.<device>.mount_matrix`) so that
+ every consumer of the accelerometer benefits.
+ 
++## StepSensor
++
++`STEP_COUNTER` and `STEP_DETECTOR` computed from the accelerometer, for
++devices whose accelerometer does not count steps itself. Requires
++`composite.steps.enabled = true`.
++
++Every step is a peak in the magnitude of the acceleration. Steps count once
++eight peaks followed each other at the regular pace of a walk, so that
++handling the device does not count (`StepAlgorithm`). The accelerometer runs
++at 25 Hz while an app uses one of the sensors and is off otherwise. Steps
++taken while the device is suspended are not counted.
++
+ ## Adding a composite sensor
+ 
+ 1. Derive from `CompositeSensorBase`, fill `info_` in the constructor
+diff --git a/interfaces/sensors/mainline/composite/StepAlgorithm.cpp b/interfaces/sensors/mainline/composite/StepAlgorithm.cpp
+new file mode 100644
+index 0000000..d558beb
+--- /dev/null
++++ b/interfaces/sensors/mainline/composite/StepAlgorithm.cpp
+@@ -0,0 +1,125 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "StepAlgorithm.h"
++
++#include <algorithm>
++#include <cmath>
++
++namespace aidl::android::hardware::sensors::mainline {
++
++namespace {
++
++// Time constants of the filters that remove gravity and vibration.
++constexpr float kGravityTimeS = 1.0f;
++constexpr float kSmoothTimeS = 0.05f;
++// A gap in the data, for example after suspend, starts a new search.
++constexpr float kMaxGapS = 0.5f;
++// Smallest height of a peak, and its smallest share of the mean height.
++constexpr float kMinHeight = 0.8f;
++constexpr float kMinHeightShare = 0.45f;
++// A walk or a run has 0.25 s to 1.2 s between two steps, and hardly changes
++// its pace from one step to the next.
++constexpr float kMinIntervalS = 0.25f;
++constexpr float kMaxIntervalS = 1.2f;
++constexpr float kMaxIntervalChange = 0.3f;
++// Peaks this high, compared to the last one, that follow too fast are vibration.
++constexpr float kVibrationShare = 0.7f;
++
++}  // namespace
++
++void StepAlgorithm::Reset() {
++    *this = StepAlgorithm();
++}
++
++int StepAlgorithm::OnPeak(float height, int64_t timestamp_ns) {
++    const float interval_s = static_cast<float>(timestamp_ns - last_peak_ns_) * 1e-9f;
++    if (last_peak_ns_ != 0 && interval_s < kMinIntervalS) {
++        if (height > kVibrationShare * last_height_) {
++            regular_steps_ = 0;
++            mean_interval_s_ = 0.0f;
++            last_peak_ns_ = timestamp_ns;
++            last_height_ = height;
++        }
++        return 0;
++    }
++
++    const bool first = last_peak_ns_ == 0 || interval_s > kMaxIntervalS;
++    last_peak_ns_ = timestamp_ns;
++    last_height_ = height;
++    if (first) {
++        regular_steps_ = 1;
++        mean_interval_s_ = 0.0f;
++        mean_height_ = height;
++        return 0;
++    }
++
++    mean_height_ += 0.3f * (height - mean_height_);
++    if (mean_interval_s_ == 0.0f) {
++        mean_interval_s_ = interval_s;
++        regular_steps_ = std::max(regular_steps_, 1);
++    } else if (std::fabs(interval_s - mean_interval_s_) > kMaxIntervalChange * mean_interval_s_) {
++        // One odd step does not end a walk, but the next one has to fit.
++        regular_steps_ = regular_steps_ >= kConfirmSteps ? kConfirmSteps - 2 : 1;
++        mean_interval_s_ = interval_s;
++        return 0;
++    } else {
++        mean_interval_s_ += 0.3f * (interval_s - mean_interval_s_);
++    }
++
++    regular_steps_++;
++    if (regular_steps_ < kConfirmSteps) {
++        return 0;
++    }
++    if (regular_steps_ == kConfirmSteps) {
++        const int confirmed = walking_ ? 2 : kConfirmSteps;
++        walking_ = true;
++        return confirmed;
++    }
++    return 1;
++}
++
++int StepAlgorithm::Process(float x, float y, float z, int64_t timestamp_ns) {
++    const float magnitude = std::sqrt(x * x + y * y + z * z);
++    const float dt = static_cast<float>(timestamp_ns - last_sample_ns_) * 1e-9f;
++    if (last_sample_ns_ == 0 || dt <= 0.0f || dt > kMaxGapS) {
++        Reset();
++        gravity_ = magnitude;
++        last_sample_ns_ = timestamp_ns;
++        return 0;
++    }
++    last_sample_ns_ = timestamp_ns;
++
++    gravity_ += (magnitude - gravity_) * dt / (kGravityTimeS + dt);
++    smooth_ += (magnitude - gravity_ - smooth_) * dt / (kSmoothTimeS + dt);
++
++    if (static_cast<float>(timestamp_ns - last_peak_ns_) * 1e-9f > kMaxIntervalS) {
++        // The walk is over, the next one may be a softer one.
++        mean_height_ = 0.0f;
++        walking_ = false;
++    }
++
++    const float threshold = std::max(kMinHeight, kMinHeightShare * mean_height_);
++    if (rising_) {
++        if (smooth_ > highest_) {
++            highest_ = smooth_;
++            highest_ns_ = timestamp_ns;
++        } else if (highest_ - smooth_ > threshold) {
++            rising_ = false;
++            const float height = highest_ - lowest_;
++            lowest_ = smooth_;
++            return OnPeak(height, highest_ns_);
++        }
++    } else if (smooth_ < lowest_) {
++        lowest_ = smooth_;
++    } else if (smooth_ - lowest_ > threshold) {
++        rising_ = true;
++        highest_ = smooth_;
++        highest_ns_ = timestamp_ns;
++    }
++    return 0;
++}
++
++}  // namespace aidl::android::hardware::sensors::mainline
+diff --git a/interfaces/sensors/mainline/composite/StepAlgorithm.h b/interfaces/sensors/mainline/composite/StepAlgorithm.h
+new file mode 100644
+index 0000000..3d9261d
+--- /dev/null
++++ b/interfaces/sensors/mainline/composite/StepAlgorithm.h
+@@ -0,0 +1,54 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <cstdint>
++
++namespace aidl::android::hardware::sensors::mainline {
++
++/*
++ * Finds steps in accelerometer data.
++ *
++ * Every step of a walking person is a peak in the magnitude of the
++ * acceleration, whatever the orientation of the device. A single peak may as
++ * well come from handling the device, so steps only count once several peaks
++ * followed each other at the regular pace of a walk.
++ */
++class StepAlgorithm {
++  public:
++    // Number of regular steps needed before any of them counts.
++    static constexpr int kConfirmSteps = 8;
++
++    void Reset();
++
++    // Processes one sample in m/s^2. Returns the number of steps it confirms:
++    // kConfirmSteps at the start of a walk, then one for each step.
++    int Process(float x, float y, float z, int64_t timestamp_ns);
++
++  private:
++    int OnPeak(float height, int64_t timestamp_ns);
++
++    int64_t last_sample_ns_ = 0;
++    float gravity_ = 0.0f;
++    float smooth_ = 0.0f;
++
++    // Peak search: the extremes since the last turn of the signal.
++    bool rising_ = false;
++    float highest_ = 0.0f;
++    float lowest_ = 0.0f;
++    int64_t highest_ns_ = 0;
++    // Mean height of the last steps.
++    float mean_height_ = 0.0f;
++
++    int64_t last_peak_ns_ = 0;
++    float last_height_ = 0.0f;
++    float mean_interval_s_ = 0.0f;
++    int regular_steps_ = 0;
++    // The current walk was confirmed before.
++    bool walking_ = false;
++};
++
++}  // namespace aidl::android::hardware::sensors::mainline
+diff --git a/interfaces/sensors/mainline/composite/StepSensor.cpp b/interfaces/sensors/mainline/composite/StepSensor.cpp
+new file mode 100644
+index 0000000..2aa9a06
+--- /dev/null
++++ b/interfaces/sensors/mainline/composite/StepSensor.cpp
+@@ -0,0 +1,73 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#define LOG_TAG "MainlineSensorsComposite"
++
++#include "StepSensor.h"
++
++#include <android-base/logging.h>
++#include <libsensors_common/SensorEvents.h>
++#include <libsensors_common/SensorTypes.h>
++
++namespace aidl::android::hardware::sensors::mainline {
++
++namespace {
++
++constexpr int64_t kInputPeriodNs = 40LL * 1000 * 1000;  // 25 Hz
++
++}  // namespace
++
++StepSensor::StepSensor(SensorType type) {
++    info_.sensorHandle = -1;
++    info_.type = type;
++    ApplySensorTypeDefaults(&info_);
++    info_.name = type == SensorType::STEP_COUNTER ? "Step Counter" : "Step Detector";
++    info_.vendor = "Mainline Sensors HAL";
++    info_.version = 1;
++}
++
++std::vector<SensorType> StepSensor::GetInputSensorTypes() const {
++    return {SensorType::ACCELEROMETER};
++}
++
++int64_t StepSensor::GetInputSamplingPeriodNs() const {
++    return kInputPeriodNs;
++}
++
++void StepSensor::Activate(bool enabled) {
++    active_ = enabled;
++    algorithm_.Reset();
++    // The counter reports its value right after the activation.
++    report_ = enabled && info_.type == SensorType::STEP_COUNTER;
++    LOG(INFO) << info_.name << (enabled ? " activated" : " deactivated") << ", " << steps_
++              << " steps";
++}
++
++std::vector<Event> StepSensor::ProcessEvent(const Event& input_event) {
++    std::vector<Event> output;
++    if (!active_ || input_event.sensorType != SensorType::ACCELEROMETER ||
++        input_event.payload.getTag() != EventPayload::Tag::vec3) {
++        return output;
++    }
++
++    const auto& vec3 = input_event.payload.get<EventPayload::Tag::vec3>();
++    const int64_t now = input_event.timestamp;
++    const int steps = algorithm_.Process(vec3.x, vec3.y, vec3.z, now);
++    steps_ += steps;
++
++    if (info_.type == SensorType::STEP_COUNTER) {
++        if (steps > 0 || report_) {
++            output.push_back(MakeStepCountEvent(info_.sensorHandle, now, steps_));
++            report_ = false;
++        }
++    } else {
++        for (int i = 0; i < steps; i++) {
++            output.push_back(MakeScalarEvent(info_.sensorHandle, info_.type, now, 1.0f));
++        }
++    }
++    return output;
++}
++
++}  // namespace aidl::android::hardware::sensors::mainline
+diff --git a/interfaces/sensors/mainline/composite/StepSensor.h b/interfaces/sensors/mainline/composite/StepSensor.h
+new file mode 100644
+index 0000000..d15e1b1
+--- /dev/null
++++ b/interfaces/sensors/mainline/composite/StepSensor.h
+@@ -0,0 +1,43 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <cstdint>
++
++#include "CompositeSensor.h"
++#include "StepAlgorithm.h"
++
++namespace aidl::android::hardware::sensors::mainline {
++
++/*
++ * STEP_COUNTER or STEP_DETECTOR computed from the accelerometer.
++ *
++ * For devices whose accelerometer does not count steps itself. The
++ * accelerometer only runs while an app uses the sensor, and steps taken while
++ * the device is suspended are not counted.
++ *
++ * Disabled by default; enable both with the setting "composite.steps.enabled".
++ */
++class StepSensor : public CompositeSensorBase {
++  public:
++    static constexpr const char* kSettingPrefix = "composite.steps";
++
++    // `type` is STEP_COUNTER or STEP_DETECTOR.
++    explicit StepSensor(SensorType type);
++
++    std::vector<SensorType> GetInputSensorTypes() const override;
++    int64_t GetInputSamplingPeriodNs() const override;
++    void Activate(bool enabled) override;
++    std::vector<Event> ProcessEvent(const Event& input_event) override;
++
++  private:
++    StepAlgorithm algorithm_;
++    // Steps since the service started, which is once per boot.
++    int64_t steps_ = 0;
++    bool report_ = false;
++};
++
++}  // namespace aidl::android::hardware::sensors::mainline

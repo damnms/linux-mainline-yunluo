@@ -10,7 +10,7 @@ export TMPDIR="$hier/../tmp"; mkdir -p "$TMPDIR"   # nie /tmp
 export LINEAGE=${LINEAGE:-$(cd "$hier/../.." && pwd)/lineage}
 # Stehen in build.prop: Name und Rechner sollen nicht in den Images landen
 export BUILD_USERNAME=bau BUILD_HOSTNAME=yunluo-mainline
-"$hier/kopieren.sh" || exit 1
+"$hier/quellen/holen.sh" && "$hier/kopieren.sh" || exit 1
 # Muss im Quellbaum liegen: Siso findet seine Einstellungen sonst nicht. Der normale Bau ueberspringt den Ordner (.out-dir).
 export OUT_DIR=${BAUORDNER:-out-mainline} ZIELE="${*:-superimage ramdisk}"
 exec systemd-run --user --scope -p MemoryHigh=17G -p MemoryMax=19G nice -n 10 bash -c '

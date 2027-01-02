@@ -28,7 +28,7 @@ if [ $a = alltag ]; then
 	adb push $p/a.apk /data/local/tmp/probe.apk >/dev/null; adb shell sh /data/local/tmp/$a.sh /data/local/tmp/probe.apk
 	head -c 20000000 /dev/urandom >$p/mtp-probe.bin; adb shell 'input keyevent 224; wm dismiss-keyguard'
 	timeout 10 adb shell svc usb setFunctions mtp || true; sleep 6; timeout 20 adb wait-for-device
-	u=$(timeout 20 gio mount -li | grep -o 'mtp://[^ ]*' | head -1); timeout 30 gio mount "$u" || true; o=$(timeout 20 gio list "$u" | head -1)
+	u=$(timeout 20 gio mount -li | grep -o 'mtp://[^ ]*' | head -1) || true; timeout 30 gio mount "$u" || true; o=$(timeout 20 gio list "$u" | head -1) || true; [ -n "$o" ] || echo "USB: kein Speicher, Tablet gesperrt?"
 	timeout 60 gio copy $p/mtp-probe.bin "$u$o/Download/mtp-probe.bin" || true; timeout 20 gio mount -u "$u" >/dev/null || true
 	# Beim Aushaengen setzt der PC den Anschluss zurueck, adb ist kurz weg
 	sleep 3; timeout 20 adb wait-for-device
@@ -39,7 +39,7 @@ fi
 if [ $a != schlaf ]; then adb shell sh /data/local/tmp/$a.sh "$@"; exit; fi
 s=${1:-45}; t=$(mktemp); trap 'rm -f $t' EXIT
 timeout 10 adb shell 'for l in $(cat /sys/power/wake_lock); do echo $l >/sys/power/wake_unlock; done; setsid nohup sh /data/local/tmp/schlaf.sh '$s' </dev/null >/dev/null 2>&1 &' || true
-sleep $((s + 5)); for i in $(seq 60); do adb devices | grep -q 'device$' && break; sleep 0.5; done
+sleep $((s + 5)); for i in $(seq 60); do [ "$(timeout 3 adb get-state 2>/dev/null)" = device ] && break; sleep 0.5; done
 b=$(timeout 10 adb shell cat /data/local/tmp/schlaf.txt); echo "$b"; timeout 10 adb shell cat /data/local/tmp/schlaf-dmesg.txt >$t
 # Mit CPU-Schlafzustaenden steht im Schlaf auch die Uhr des Kernel-Logs, diese Zeit kommt dazu
 awk -F'[][]' -v u="$(echo "$b" | sed -n 's/^Uhr angehalten \([0-9]*\) ms.*/\1/p')" -v d="$(echo "$b" | sed -n 's/^Uhr angehalten.* in \([0-9]*\) s$/\1/p')" '/PM: suspend entry/{t=$2} /PM: suspend exit/{s+=$2-t; n++} END{printf "Schlaf %.1f von %d s in %d Mal\n",s+u/1000,d,n}' $t

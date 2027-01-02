@@ -56,6 +56,9 @@ lade panel-xiaomi-l83-nt36523 power_off=1
 lade mediatek-drm
 warte /sys/class/graphics/fb0
 for l in $L; do echo auto >$l; done
+# Aufhellen in der Sonne: den Lichtwert schreibt der Sensor-HAL, er laeuft als system
+f=/sys/devices/platform/soc/1400c000.aal/ambient_light
+[ ! -e $f ] || chown system:system $f
 
 lade gpu-sched
 lade panfrost
@@ -81,9 +84,9 @@ lade novatek-nt36523
 # Antippen zum Aufwecken schaltet der Power-HAL, er laeuft als system
 f=/sys/devices/platform/soc/1100a000.spi/spi_master/spi0/spi0.0/power/wakeup
 [ ! -e $f ] || chown system:system $f
-# Lagesensor und Lichtsensor; der Sensor-HAL wartet auf beide (sensors.conf)
+# Lagesensor und Lichtsensor; der Sensor-HAL wartet auf beide und den SX9325 (sensors.conf)
 for m in kfifo_buf industrialio-triggered-buffer bma4xx rohm-bu27030; do lade $m; done
-# Naeherungssensor an den Antennen. Der Treiber haelt ihn im Schlaf, bis jemand einen Wert liest; der Sensor-HAL laesst ihn aus
+# Naeherungssensor an den Antennen. Der Treiber haelt ihn im Schlaf, bis ihn jemand ueber den Sensor-HAL benutzt
 for m in sx_common sx9324; do lade $m; done
 # Durch das Deckglas kommt nur ein kleiner Teil des Lichts. Faktor geschaetzt
 for n in /sys/bus/iio/devices/iio:device*/in_illuminance_calibscale; do echo 6500 >$n; done

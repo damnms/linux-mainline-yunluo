@@ -27,6 +27,14 @@
             <Limit name="channel-count" max="8" />
             <Limit name="sample-rate" ranges="8000-192000" />
         </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.adpcm_ima.decoder" type="audio/x-adpcm-dvi-ima" >
+            <Limit name="channel-count" max="2" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.adpcm_ms.decoder" type="audio/x-adpcm-ms" >
+            <Limit name="channel-count" max="2" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
         <MediaCodec name="c2.ffmpeg.alac.decoder"   type="audio/alac" >
             <Alias name="OMX.ffmpeg.alac.decoder" />
             <Limit name="channel-count" max="8" />
@@ -115,6 +123,19 @@
             <Limit name="concurrent-instances" max="4" />
             <Limit name="performance-point-1920x1080" range="30-30" />
             <Feature name="bitrate-modes" value="VBR,CBR" />
+        </MediaCodec>
+        <!-- CQ braucht Android, um HEIC-Bilder zu kodieren -->
+        <MediaCodec name="c2.v4l2.hevc.encoder" type="video/hevc">
+            <Limit name="size" min="128x128" max="1920x1920" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="64-8160" />
+            <Limit name="blocks-per-second" range="1-244800" />
+            <Limit name="bitrate" range="1-20000000" />
+            <Limit name="quality" range="0-100" default="80" />
+            <Limit name="concurrent-instances" max="4" />
+            <Limit name="performance-point-1920x1080" range="30-30" />
+            <Feature name="bitrate-modes" value="VBR,CBR,CQ" />
         </MediaCodec>
     </Encoders>
 </MediaCodecs>

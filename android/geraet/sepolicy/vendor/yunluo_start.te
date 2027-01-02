@@ -24,7 +24,7 @@ allow yunluo_start proc_modules:file r_file_perms;
 
 # Lagesensor und Lichtsensor: Faktor des Deckglases. Die Dateien gehoeren system, das Skript laeuft mit dieser Gruppe
 r_dir_file(yunluo_start, vendor_sysfs_iio)
-allow yunluo_start vendor_sysfs_iio:file w_file_perms;
+allow yunluo_start vendor_sysfs_iio:file { w_file_perms setattr };
 
 # Laden, Licht, Stromsparen der Bildeinheit
 allow yunluo_start sysfs:dir r_dir_perms;

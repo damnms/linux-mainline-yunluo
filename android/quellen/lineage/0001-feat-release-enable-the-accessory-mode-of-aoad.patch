@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 01 Jan 2027 23:00:50 +0100
+Subject: [PATCH] feat(release): enable the accessory mode of aoad
+
+Without this flag the framework only uses the accessory mode of the
+kernel, which Linux 7.4 does not have. Devices also have to set
+ro.usb.userspace.aoa.enabled, nothing changes for all others.
+---
+ .../cp2a/android.hardware.usb.flags/Android.bp      | 21 +++++++++++++++++++++
+ ...a_userspace_implementation_flag_values.textproto |  6 ++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/release/aconfig/cp2a/android.hardware.usb.flags/Android.bp b/release/aconfig/cp2a/android.hardware.usb.flags/Android.bp
+new file mode 100644
+index 00000000..5227f493
+--- /dev/null
++++ b/release/aconfig/cp2a/android.hardware.usb.flags/Android.bp
+@@ -0,0 +1,21 @@
++// Copyright 2025 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++aconfig_values {
++  name: "aconfig-values-lineage-cp2a-android.hardware.usb.flags-all",
++  package: "android.hardware.usb.flags",
++  srcs: [
++    "*_flag_values.textproto",
++  ]
++}
+diff --git a/release/aconfig/cp2a/android.hardware.usb.flags/enable_aoa_userspace_implementation_flag_values.textproto b/release/aconfig/cp2a/android.hardware.usb.flags/enable_aoa_userspace_implementation_flag_values.textproto
+new file mode 100644
+index 00000000..8b36519f
+--- /dev/null
++++ b/release/aconfig/cp2a/android.hardware.usb.flags/enable_aoa_userspace_implementation_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "android.hardware.usb.flags"
++  name: "enable_aoa_userspace_implementation"
++  state: ENABLED
++  permission: READ_ONLY
++}
+--
+2.47.3
+
