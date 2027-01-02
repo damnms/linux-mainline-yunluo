@@ -1,0 +1,162 @@
+From 2b563858a90e03c587f9735219b323b2b712afd5 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:05:07 +0100
+Subject: [PATCH 33/35] poly: keep the contexts of the tessellator in arrays of
+ words
+
+Android builds Mesa with a prebuilt panfrost_compile, which doesn't have
+"pan/clc: don't split struct variables before OpenCL memory is lowered" and
+asserts on the dynamically indexed arrays of structs in the tessellator.
+Use arrays of words. The tessellator computes the same points and indices.
+
+---
+ src/poly/cl/tessellator.h | 62 +++++++++++++++++++++------------------
+ 1 file changed, 34 insertions(+), 28 deletions(-)
+
+diff --git a/src/poly/cl/tessellator.h b/src/poly/cl/tessellator.h
+index 06d03774e..ec45c3db7 100644
+--- a/src/poly/cl/tessellator.h
++++ b/src/poly/cl/tessellator.h
+@@ -62,13 +62,19 @@ typedef enum DIAGONALS {
+    DIAGONALS_MIRRORED
+ } DIAGONALS;
+ 
+-typedef struct TESS_FACTOR_CONTEXT {
+-   FXP fxpInvNumSegmentsOnFloorTessFactor;
+-   FXP fxpInvNumSegmentsOnCeilTessFactor;
+-   FXP fxpHalfTessFactorFraction;
+-   int numHalfTessFactorPoints;
+-   int splitPointOnFloorHalfTessFactor;
+-} TESS_FACTOR_CONTEXT;
++/* An array of words rather than a struct: the tessellator indexes arrays of
++ * contexts dynamically, and panfrost_compile of Mesa 26.2 asserts on such
++ * arrays of structs (see "pan/clc: don't split struct variables before OpenCL
++ * memory is lowered"). The last two are signed. */
++enum {
++   INV_NUM_SEGMENTS_ON_FLOOR,
++   INV_NUM_SEGMENTS_ON_CEIL,
++   HALF_TESS_FACTOR_FRACTION,
++   NUM_HALF_TESS_FACTOR_POINTS,
++   SPLIT_POINT_ON_FLOOR,
++   TESS_FACTOR_CONTEXT_WORDS,
++};
++typedef FXP TESS_FACTOR_CONTEXT[TESS_FACTOR_CONTEXT_WORDS];
+ 
+ struct INDEX_PATCH_CONTEXT {
+    int insidePointIndexDeltaToRealValue;
+@@ -351,22 +357,22 @@ ComputeTessFactorCtx(bool odd, FXP fxpTessFactor,
+    }
+    FXP fxpFloorHalfTessFactor = fxpFloor(fxpHalfTessFactor);
+    FXP fxpCeilHalfTessFactor = fxpCeil(fxpHalfTessFactor);
+-   TessFactorCtx->fxpHalfTessFactorFraction = fxpHalfTessFactor - fxpFloorHalfTessFactor;
+-   TessFactorCtx->numHalfTessFactorPoints =
++   (*TessFactorCtx)[HALF_TESS_FACTOR_FRACTION] = fxpHalfTessFactor - fxpFloorHalfTessFactor;
++   (*TessFactorCtx)[NUM_HALF_TESS_FACTOR_POINTS] =
+       (fxpCeilHalfTessFactor >> FXP_FRACTION_BITS); // for EVEN, we don't include the point always
+                                                     // fixed at the midpoint of the TessFactor
+    if (fxpCeilHalfTessFactor == fxpFloorHalfTessFactor) {
+-      TessFactorCtx->splitPointOnFloorHalfTessFactor =
+-         /*pick value to cause this to be ignored*/ TessFactorCtx->numHalfTessFactorPoints + 1;
++      (*TessFactorCtx)[SPLIT_POINT_ON_FLOOR] =
++         /*pick value to cause this to be ignored*/ (int)(*TessFactorCtx)[NUM_HALF_TESS_FACTOR_POINTS] + 1;
+    } else if (odd) {
+       if (fxpFloorHalfTessFactor == FXP_ONE) {
+-         TessFactorCtx->splitPointOnFloorHalfTessFactor = 0;
++         (*TessFactorCtx)[SPLIT_POINT_ON_FLOOR] = 0;
+       } else {
+-         TessFactorCtx->splitPointOnFloorHalfTessFactor =
++         (*TessFactorCtx)[SPLIT_POINT_ON_FLOOR] =
+             (RemoveMSB((fxpFloorHalfTessFactor >> FXP_FRACTION_BITS) - 1) << 1) + 1;
+       }
+    } else {
+-      TessFactorCtx->splitPointOnFloorHalfTessFactor =
++      (*TessFactorCtx)[SPLIT_POINT_ON_FLOOR] =
+          (RemoveMSB(fxpFloorHalfTessFactor >> FXP_FRACTION_BITS) << 1) + 1;
+    }
+    int numFloorSegments = (fxpFloorHalfTessFactor * 2) >> FXP_FRACTION_BITS;
+@@ -375,9 +381,9 @@ ComputeTessFactorCtx(bool odd, FXP fxpTessFactor,
+       numFloorSegments -= 1;
+       numCeilSegments -= 1;
+    }
+-   TessFactorCtx->fxpInvNumSegmentsOnFloorTessFactor =
++   (*TessFactorCtx)[INV_NUM_SEGMENTS_ON_FLOOR] =
+       floatToFixed(1.0f / (float)numFloorSegments);
+-   TessFactorCtx->fxpInvNumSegmentsOnCeilTessFactor =
++   (*TessFactorCtx)[INV_NUM_SEGMENTS_ON_CEIL] =
+       floatToFixed(1.0f / (float)numCeilSegments);
+ }
+ 
+@@ -385,19 +391,19 @@ static inline FXP
+ PlacePointIn1D(private const TESS_FACTOR_CONTEXT *TessFactorCtx, bool odd,
+                int point)
+ {
+-   bool bFlip = point >= TessFactorCtx->numHalfTessFactorPoints;
++   bool bFlip = point >= (int)(*TessFactorCtx)[NUM_HALF_TESS_FACTOR_POINTS];
+ 
+    if (bFlip) {
+-      point = (TessFactorCtx->numHalfTessFactorPoints << 1) - point - odd;
++      point = ((int)(*TessFactorCtx)[NUM_HALF_TESS_FACTOR_POINTS] << 1) - point - odd;
+    }
+ 
+    // special casing middle since 16 bit fixed math below can't reproduce 0.5 exactly
+-   if (point == TessFactorCtx->numHalfTessFactorPoints)
++   if (point == (int)(*TessFactorCtx)[NUM_HALF_TESS_FACTOR_POINTS])
+       return FXP_ONE_HALF;
+ 
+    unsigned int indexOnCeilHalfTessFactor = point;
+    unsigned int indexOnFloorHalfTessFactor = indexOnCeilHalfTessFactor;
+-   if (point > TessFactorCtx->splitPointOnFloorHalfTessFactor) {
++   if (point > (int)(*TessFactorCtx)[SPLIT_POINT_ON_FLOOR]) {
+       indexOnFloorHalfTessFactor -= 1;
+    }
+    // For the fixed point multiplies below, we know the results are <= 16 bits
+@@ -406,9 +412,9 @@ PlacePointIn1D(private const TESS_FACTOR_CONTEXT *TessFactorCtx, bool odd,
+    // is at least twice as big will give a result no bigger than 0.5 (which in
+    // fixed point is 16 bits in our case)
+    FXP fxpLocationOnFloorHalfTessFactor =
+-      indexOnFloorHalfTessFactor * TessFactorCtx->fxpInvNumSegmentsOnFloorTessFactor;
++      indexOnFloorHalfTessFactor * (*TessFactorCtx)[INV_NUM_SEGMENTS_ON_FLOOR];
+    FXP fxpLocationOnCeilHalfTessFactor =
+-      indexOnCeilHalfTessFactor * TessFactorCtx->fxpInvNumSegmentsOnCeilTessFactor;
++      indexOnCeilHalfTessFactor * (*TessFactorCtx)[INV_NUM_SEGMENTS_ON_CEIL];
+ 
+    // Since we know the numbers calculated above are <= fixed point 0.5, and the
+    // equation below is just lerping between two values <= fixed point 0.5
+@@ -417,8 +423,8 @@ PlacePointIn1D(private const TESS_FACTOR_CONTEXT *TessFactorCtx, bool odd,
+    // result of lerping 2 numbers <= 0.5, which is obviously at most 0.5
+    // (0x00008000)
+    FXP fxpLocation =
+-      fxpLocationOnFloorHalfTessFactor * (FXP_ONE - TessFactorCtx->fxpHalfTessFactorFraction) +
+-      fxpLocationOnCeilHalfTessFactor * (TessFactorCtx->fxpHalfTessFactorFraction);
++      fxpLocationOnFloorHalfTessFactor * (FXP_ONE - (*TessFactorCtx)[HALF_TESS_FACTOR_FRACTION]) +
++      fxpLocationOnCeilHalfTessFactor * ((*TessFactorCtx)[HALF_TESS_FACTOR_FRACTION]);
+    fxpLocation = (fxpLocation + FXP_ONE_HALF /*round*/) >> FXP_FRACTION_BITS; // get back to n.16
+    if (bFlip) {
+       fxpLocation = FXP_ONE - fxpLocation;
+@@ -1117,9 +1123,9 @@ poly_tess_tri_process(constant struct poly_tess_params *p, uint32_t patch,
+             if (ring == 1) {
+                StitchTransition(
+                   &ctx, /*baseIndexOffset: */ NumIndices, insideBaseOffset,
+-                  insideTessFactorCtx.numHalfTessFactorPoints,
++                  (int)insideTessFactorCtx[NUM_HALF_TESS_FACTOR_POINTS],
+                   insideTessFactorOdd, outsideBaseOffset,
+-                  outsideTessFactorCtx[edge].numHalfTessFactorPoints,
++                  (int)outsideTessFactorCtx[edge][NUM_HALF_TESS_FACTOR_POINTS],
+                   outsideTessFactorOdd[edge]);
+             } else {
+                StitchRegular(&ctx, /*bTrapezoid*/ true, DIAGONALS_MIRRORED,
+@@ -1529,9 +1535,9 @@ poly_tess_quad_process(constant struct poly_tess_params *p, uint32_t patch,
+             if (ring == 1) {
+                StitchTransition(
+                   &ctx, /*baseIndexOffset: */ NumIndices, insideBaseOffset,
+-                  insideTessFactorCtx[odd].numHalfTessFactorPoints,
++                  (int)insideTessFactorCtx[odd][NUM_HALF_TESS_FACTOR_POINTS],
+                   insideTessFactorOdd[odd], outsideBaseOffset,
+-                  outsideTessFactorCtx[edge].numHalfTessFactorPoints,
++                  (int)outsideTessFactorCtx[edge][NUM_HALF_TESS_FACTOR_POINTS],
+                   outsideTessFactorOdd[edge]);
+             } else {
+                StitchRegular(&ctx, /*bTrapezoid*/ true, DIAGONALS_MIRRORED,
+-- 
+2.47.3
+

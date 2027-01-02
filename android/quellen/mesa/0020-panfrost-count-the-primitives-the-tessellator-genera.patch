@@ -1,0 +1,184 @@
+From 26b24c49a8ff856fd6c1a7ed0854ee736b83db9d Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 19:36:25 +0900
+Subject: [PATCH 20/35] panfrost: count the primitives the tessellator
+ generates on v9
+
+While a PIPE_QUERY_PRIMITIVES_GENERATED query of vertex stream 0 runs, a
+tessellated draw queues the panlib_tess_count_prims kernel after the
+tessellator: it adds the primitives of the draws the prefix sum wrote to
+a 64-bit counter in the resource of the query. The job barrier keeps it
+apart from the other jobs that add to the counter.
+
+The resource of the query grows to hold that counter next to the 32-bit
+one geometry shaders add to; both are cleared when the query begins and
+added to what the CPU counted when the result is read.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 50086dc61874f69bd8031e45650f3a3076a4ace4)
+---
+ src/gallium/drivers/panfrost/pan_context.c | 19 +++++++++----
+ src/gallium/drivers/panfrost/pan_context.h | 13 +++++++--
+ src/gallium/drivers/panfrost/pan_jm_tess.c | 33 ++++++++++++++++++++++
+ src/gallium/drivers/panfrost/pan_poly.h    |  4 ++-
+ 4 files changed, 60 insertions(+), 9 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index 9119af21f..89e79ba29 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -728,8 +728,9 @@ panfrost_create_query(struct pipe_context *pipe, unsigned type, unsigned index)
+       size = sizeof(uint64_t) * 2;
+       break;
+    case PIPE_QUERY_PRIMITIVES_GENERATED:
+-      /* What geometry shaders emit, counted by the GPU (pan_poly.h) */
+-      size = sizeof(uint32_t);
++      /* What geometry shaders emit and what the tessellator generates,
++       * counted by the GPU (pan_poly.h) */
++      size = PAN_QUERY_PRIMS_GENERATED_SIZE;
+       break;
+    case PIPE_QUERY_PRIMITIVES_EMITTED:
+       /* What the GPU captures, see panfrost_streamout_target::offset_rsrc */
+@@ -828,8 +829,8 @@ panfrost_begin_query(struct pipe_context *pipe, struct pipe_query *q)
+ 
+    case PIPE_QUERY_PRIMITIVES_GENERATED: {
+       query->start = ctx->prims_generated;
+-      uint32_t zero = 0;
+-      pipe_buffer_write(pipe, query->rsrc, 0, sizeof(zero), &zero);
++      const uint8_t zeroes[PAN_QUERY_PRIMS_GENERATED_SIZE] = {0};
++      pipe_buffer_write(pipe, query->rsrc, 0, sizeof(zeroes), zeroes);
+ 
+       /* Only vertex stream 0 has primitives */
+       if (query->index == 0)
+@@ -969,8 +970,14 @@ panfrost_get_query_result(struct pipe_context *pipe, struct pipe_query *q,
+       panfrost_flush_writer(ctx, rsrc, "Primitive count query");
+       panfrost_resource_wait(rsrc, ctx, INT64_MAX, false);
+ 
+-      const uint32_t *gpu_count = (const uint32_t *)rsrc->bo->ptr.cpu;
+-      vresult->u64 = query->end - query->start + *gpu_count;
++      const uint8_t *counters = rsrc->bo->ptr.cpu;
++      uint32_t gs_count;
++      uint64_t tess_count;
++      memcpy(&gs_count, counters, sizeof(gs_count));
++      memcpy(&tess_count, counters + PAN_QUERY_TESS_PRIMS_OFFSET,
++             sizeof(tess_count));
++
++      vresult->u64 = query->end - query->start + gs_count + tess_count;
+       break;
+    }
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index b68ec4617..03977ec17 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -85,6 +85,13 @@ struct panfrost_constant_buffer {
+    uint32_t enabled_mask;
+ };
+ 
++/* The resource of a PIPE_QUERY_PRIMITIVES_GENERATED query holds two
++ * counters the GPU adds to: a 32-bit one at offset 0 for the primitives
++ * geometry shaders emit, and a 64-bit one at this offset for the primitives
++ * the tessellator generates without a geometry shader behind it. */
++#define PAN_QUERY_TESS_PRIMS_OFFSET 8
++#define PAN_QUERY_PRIMS_GENERATED_SIZE 16
++
+ struct panfrost_query {
+    /* Passthrough from Gallium */
+    unsigned type;
+@@ -171,8 +178,10 @@ struct panfrost_context {
+    struct panfrost_query *occlusion_query;
+ 
+    /* PIPE_QUERY_PRIMITIVES_GENERATED query of vertex stream 0 that is
+-    * running: the primitives a geometry shader emits are counted by the GPU
+-    * in its resource, the others by the CPU in prims_generated. */
++    * running: the primitives a geometry shader emits and those the
++    * tessellator generates are counted by the GPU in its resource (see
++    * PAN_QUERY_TESS_PRIMS_OFFSET), the others by the CPU in prims_generated.
++    */
+    struct panfrost_query *prims_generated_query;
+ 
+    /* PIPE_QUERY_PRIMITIVES_EMITTED query of vertex stream 0 that is running
+diff --git a/src/gallium/drivers/panfrost/pan_jm_tess.c b/src/gallium/drivers/panfrost/pan_jm_tess.c
+index ff2f7f997..6a555f55a 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_tess.c
++++ b/src/gallium/drivers/panfrost/pan_jm_tess.c
+@@ -30,6 +30,8 @@
+  *                   heap and writes the draws, d1 = last tiler job
+  *    tessellate     COMPUTE panlib_tess_<domain>(WITH_COUNTS), one workgroup
+  *                   per patch: domain points (in the heap) and indices
++ *    [count prims]  COMPUTE panlib_tess_count_prims with a job barrier, while
++ *                   a PIPE_QUERY_PRIMITIVES_GENERATED query counts primitives
+  *
+  *    then for each draw the prefix sum wrote:
+  *
+@@ -135,6 +137,7 @@ GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+       .mode = MAX2(tcs->mode, tes->mode),
+       .out_prim = panfrost_tess_output_prim(tcs, tes),
+       .output_patch_size = tcs->output_patch_size,
++      .count_prims = ctx->active_queries && ctx->prims_generated_query,
+    };
+ 
+    /* Vertices that don't make a whole patch are dropped. */
+@@ -280,6 +283,14 @@ GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+    /* The kernels write the heap and the tiler jobs read it. */
+    panfrost_batch_write_bo(batch, heap);
+ 
++   if (td->count_prims) {
++      struct panfrost_resource *rsrc =
++         pan_resource(ctx->prims_generated_query->rsrc);
++
++      panfrost_batch_write_rsrc(batch, rsrc);
++      td->prims_generated = rsrc->plane.base + PAN_QUERY_TESS_PRIMS_OFFSET;
++   }
++
+    ctx->poly.vertex_params = td->vp_addr;
+    ctx->poly.tess_params = td->tp_addr;
+ 
+@@ -511,6 +522,28 @@ GENX(jm_tess_launch)(struct panfrost_batch *batch,
+                            &jobs[i], false);
+    }
+ 
++   if (td->count_prims) {
++      const struct panlib_tess_count_prims_args count_args = {
++         .draws = td->out_draws,
++         .nr_draws = td->draw_count,
++         .verts_per_prim = mesa_vertices_per_prim(td->out_prim),
++         .prims_generated = td->prims_generated,
++      };
++
++      struct pan_ptr job = GENX(panfrost_prepare_precomp_job)(
++         batch, PANLIB_TESS_COUNT_PRIMS, &count_args, sizeof(count_args), once,
++         false);
++      if (!job.gpu) {
++         mesa_loge("jm_tess_launch: out of memory, draw skipped");
++         return;
++      }
++
++      /* The kernel adds to the counter without any protection: the job
++       * barrier keeps it apart from the other jobs that add to it. */
++      dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, true, false, 0, dep, &job,
++                           false);
++   }
++
+    batch->jm.last_compute_job = dep;
+ 
+    if (!rasterize)
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index 9d327171c..6228d34b6 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -148,8 +148,10 @@ struct panfrost_tess_draw {
+    unsigned output_patch_size;
+ 
+    /* The primitives the tessellator generates are counted for a
+-    * PIPE_QUERY_PRIMITIVES_GENERATED query. */
++    * PIPE_QUERY_PRIMITIVES_GENERATED query, in its 64-bit counter at
++    * prims_generated. */
+    bool count_prims;
++   uint64_t prims_generated;
+ 
+    /* How many draws the tessellator generates, see panlib_tess_prefix_sum */
+    uint32_t draw_count;
+-- 
+2.47.3
+

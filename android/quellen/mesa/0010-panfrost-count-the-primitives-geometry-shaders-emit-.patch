@@ -1,0 +1,410 @@
+From d8cedcaceee4ce5ad796886380a2f71986e88fbc Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Thu, 3 Dec 2026 23:29:30 +0900
+Subject: [PATCH 10/35] panfrost: count the primitives geometry shaders emit on
+ v9
+
+PIPE_QUERY_PRIMITIVES_GENERATED counts what the geometry shader emits when
+there is one, which only the GPU knows. While such a query of vertex
+stream 0 runs, a draw with a geometry shader also runs the count and
+pre-GS variants that poly_nir_lower_gs() makes:
+
+   compute VS -> GS count -> pre-GS -> GS main -> draw
+
+The count variant adds up what each invocation emits (when it isn't known
+at compile time) in a zeroed buffer, and the pre-GS variant adds the
+primitives to a 32-bit counter in the resource of the query. The result
+is that counter plus what the CPU counted for the draws without a
+geometry shader. With rasterizer discard, the jobs that count still run
+and the draw is left out.
+
+When the GPU sizes the draw (primitive restart), the setup kernel
+completes the count job along with the others: panlib_gs_setup_indirect_jm
+takes a count_job, which PanVK leaves null.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+(cherry picked from commit 8c44db596e95a64c34139ae9e3676e80d75d04e9)
+---
+ src/gallium/drivers/panfrost/pan_cmdstream.c |  12 +-
+ src/gallium/drivers/panfrost/pan_context.c   |  29 ++++-
+ src/gallium/drivers/panfrost/pan_context.h   |   5 +
+ src/gallium/drivers/panfrost/pan_jm.h        |   2 +-
+ src/gallium/drivers/panfrost/pan_jm_poly.c   | 130 ++++++++++++++-----
+ src/gallium/drivers/panfrost/pan_poly.h      |   5 +
+ 6 files changed, 146 insertions(+), 37 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 236e7f751..532819aae 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3523,12 +3523,16 @@ panfrost_single_draw_poly(struct panfrost_batch *batch,
+    ctx->poly.dirty_3d = 0;
+    ctx->dirty_shader[MESA_SHADER_GEOMETRY] = 0;
+ 
+-   /* Nothing in front of the rasterizer has side effects */
+-   if (panfrost_batch_skip_rasterization(batch))
++   /* Counting primitives is the only effect of the stages in front of the
++    * rasterizer. */
++   const bool rasterize = !panfrost_batch_skip_rasterization(batch);
++   if (!rasterize && !pd.count_prims)
+       return;
+ 
+-   GENX(jm_poly_launch)(batch, &pd);
+-   batch->draw_count++;
++   GENX(jm_poly_launch)(batch, &pd, rasterize);
++
++   if (rasterize)
++      batch->draw_count++;
+ }
+ #endif
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index 4b4c79557..e32abd3c6 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -694,6 +694,10 @@ panfrost_create_query(struct pipe_context *pipe, unsigned type, unsigned index)
+    case PIPE_QUERY_TIME_ELAPSED:
+       size = sizeof(uint64_t) * 2;
+       break;
++   case PIPE_QUERY_PRIMITIVES_GENERATED:
++      /* What geometry shaders emit, counted by the GPU (pan_poly.h) */
++      size = sizeof(uint32_t);
++      break;
+    default:
+       break;
+    }
+@@ -720,8 +724,12 @@ panfrost_create_query(struct pipe_context *pipe, unsigned type, unsigned index)
+ static void
+ panfrost_destroy_query(struct pipe_context *pipe, struct pipe_query *q)
+ {
++   struct panfrost_context *ctx = pan_context(pipe);
+    struct panfrost_query *query = (struct panfrost_query *)q;
+ 
++   if (ctx->prims_generated_query == query)
++      ctx->prims_generated_query = NULL;
++
+    if (query->rsrc)
+       pipe_resource_reference(&query->rsrc, NULL);
+ 
+@@ -777,9 +785,16 @@ panfrost_begin_query(struct pipe_context *pipe, struct pipe_query *q)
+       /* Geometry statistics are computed in the driver. XXX: geom/tess
+        * shaders.. */
+ 
+-   case PIPE_QUERY_PRIMITIVES_GENERATED:
++   case PIPE_QUERY_PRIMITIVES_GENERATED: {
+       query->start = ctx->prims_generated;
++      uint32_t zero = 0;
++      pipe_buffer_write(pipe, query->rsrc, 0, sizeof(zero), &zero);
++
++      /* Only vertex stream 0 has primitives */
++      if (query->index == 0)
++         ctx->prims_generated_query = query;
+       break;
++   }
+    case PIPE_QUERY_PRIMITIVES_EMITTED:
+       query->start = ctx->tf_prims_generated;
+       break;
+@@ -824,6 +839,8 @@ panfrost_end_query(struct pipe_context *pipe, struct pipe_query *q)
+    }
+    case PIPE_QUERY_PRIMITIVES_GENERATED:
+       query->end = ctx->prims_generated;
++      if (ctx->prims_generated_query == query)
++         ctx->prims_generated_query = NULL;
+       break;
+    case PIPE_QUERY_PRIMITIVES_EMITTED:
+       query->end = ctx->tf_prims_generated;
+@@ -895,7 +912,15 @@ panfrost_get_query_result(struct pipe_context *pipe, struct pipe_query *q,
+       break;
+    }
+ 
+-   case PIPE_QUERY_PRIMITIVES_GENERATED:
++   case PIPE_QUERY_PRIMITIVES_GENERATED: {
++      panfrost_flush_writer(ctx, rsrc, "Primitive count query");
++      panfrost_resource_wait(rsrc, ctx, INT64_MAX, false);
++
++      const uint32_t *gpu_count = (const uint32_t *)rsrc->bo->ptr.cpu;
++      vresult->u64 = query->end - query->start + *gpu_count;
++      break;
++   }
++
+    case PIPE_QUERY_PRIMITIVES_EMITTED:
+       panfrost_flush_all_batches(ctx, "Primitive count query");
+       vresult->u64 = query->end - query->start;
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index 5b2387625..d5becf4df 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -161,6 +161,11 @@ struct panfrost_context {
+    uint64_t draw_calls;
+    struct panfrost_query *occlusion_query;
+ 
++   /* PIPE_QUERY_PRIMITIVES_GENERATED query of vertex stream 0 that is
++    * running: the primitives a geometry shader emits are counted by the GPU
++    * in its resource, the others by the CPU in prims_generated. */
++   struct panfrost_query *prims_generated_query;
++
+    unsigned drawid;
+    unsigned vertex_count;
+    unsigned instance_count;
+diff --git a/src/gallium/drivers/panfrost/pan_jm.h b/src/gallium/drivers/panfrost/pan_jm.h
+index fde600cc6..095e9ecb9 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.h
++++ b/src/gallium/drivers/panfrost/pan_jm.h
+@@ -130,7 +130,7 @@ bool GENX(jm_poly_prepare)(struct panfrost_batch *batch,
+                            struct panfrost_poly_draw *pd);
+ 
+ void GENX(jm_poly_launch)(struct panfrost_batch *batch,
+-                          struct panfrost_poly_draw *pd);
++                          struct panfrost_poly_draw *pd, bool rasterize);
+ #endif
+ 
+ #endif /* PAN_ARCH < 10 */
+diff --git a/src/gallium/drivers/panfrost/pan_jm_poly.c b/src/gallium/drivers/panfrost/pan_jm_poly.c
+index c8f63257d..b8863e448 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_poly.c
++++ b/src/gallium/drivers/panfrost/pan_jm_poly.c
+@@ -18,12 +18,21 @@
+  *
+  *       compute VS     COMPUTE, one workgroup per vertex and instance,
+  *                      writes the vertex outputs, d2 = last compute job
++ *       [GS count]     COMPUTE, one workgroup per input primitive and
++ *                      instance, counts what the geometry shader emits when
++ *                      it isn't known at compile time, d2 = previous job
++ *       [pre-GS]       COMPUTE, one workgroup, adds the primitives to the
++ *                      counter of the query, d2 = previous job
+  *       GS main        COMPUTE, one workgroup per input primitive and
+  *                      instance, writes the index buffer of dynamic
+  *                      topologies, d2 = previous job
+  *       draw           MALLOC_VERTEX running the rasterization variant,
+  *                      d1 = GS main (d2 chains the tiler jobs)
+  *
++ *    The count and pre-GS variants only run while a
++ *    PIPE_QUERY_PRIMITIVES_GENERATED query counts primitives, and the draw is
++ *    left out when rasterization is discarded.
++ *
+  *    draw whose size only the GPU knows (primitive restart is unrolled on
+  *    the GPU first):
+  *
+@@ -31,9 +40,11 @@
+  *       setup          COMPUTE panlib_gs_setup_indirect_jm (SP): fills the
+  *                      vertex and geometry parameters from the command
+  *                      unroll wrote, and the workgroup counts of the
+- *                      compute VS and GS main jobs
+- *       compute VS     COMPUTE (SP if GS main follows), d1 = setup
+- *       GS main        COMPUTE, d1 = setup, d2 = compute VS
++ *                      compute VS, GS count and GS main jobs
++ *       compute VS     COMPUTE (SP if more follows), d1 = setup
++ *       [GS count]     COMPUTE (SP), d1 = setup, d2 = previous job
++ *       [pre-GS]       COMPUTE (SP), d2 = previous job
++ *       GS main        COMPUTE, d1 = setup, d2 = previous job
+  *       helper         COMPUTE panlib_draw_indirect_array_helper (SP),
+  *                      d2 = GS main: completes the draw from
+  *                      poly_geometry_params::draw
+@@ -305,6 +316,30 @@ poly_prepare_geometry_params(struct panfrost_batch *batch,
+       gp->xfb_base[i] = PAN_SHADER_OOB_ADDRESS;
+    }
+ 
++   if (pd->count_prims) {
++      struct panfrost_resource *rsrc =
++         pan_resource(batch->ctx->prims_generated_query->rsrc);
++
++      panfrost_batch_write_rsrc(batch, rsrc);
++      gp->prims_generated_counter[0] = rsrc->plane.base;
++
++      /* The count variant adds up what each invocation emits there, the
++       * pre-GS variant reads the sums. Without transform feedback nothing
++       * needs the count of each primitive (no prefix sum). */
++      assert(!gsi->prefix_sum);
++      if (gsi->count_words) {
++         const unsigned count_size = gsi->count_words * sizeof(uint32_t);
++         struct pan_ptr counts =
++            pan_pool_alloc_aligned(&batch->pool.base, count_size, 4);
++         if (!counts.gpu)
++            return false;
++
++         memset(counts.cpu, 0, count_size);
++         gp->count_buffer = counts.gpu;
++         gp->count_buffer_stride = count_size;
++      }
++   }
++
+    if (gsi->shape == POLY_GS_SHAPE_STATIC_INDEXED) {
+       gp->output_index_buffer =
+          pan_pool_upload_aligned(&batch->pool.base, gsi->topology,
+@@ -426,6 +461,7 @@ GENX(jm_poly_prepare)(struct panfrost_batch *batch,
+       .draw = draw,
+       .gs = ctx->uncompiled[MESA_SHADER_GEOMETRY]->gs,
+       .gpu_params = poly_needs_unroll(info, draw),
++      .count_prims = ctx->active_queries && ctx->prims_generated_query,
+    };
+ 
+    /* The compute variant of the vertex shader writes the outputs the vertex
+@@ -623,7 +659,8 @@ poly_unroll_restart(struct panfrost_batch *batch,
+  * setup job. */
+ static unsigned
+ poly_setup(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+-           uint64_t draw, uint64_t vs_job, uint64_t gs_job, unsigned dep)
++           uint64_t draw, uint64_t vs_job, uint64_t count_job, uint64_t gs_job,
++           unsigned dep)
+ {
+    const struct poly_gs_info *gsi = &pd->gs->info;
+    const struct pipe_draw_info *info = pd->info;
+@@ -644,10 +681,11 @@ poly_setup(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+       .shape = gsi->shape,
+       .vs_job = vs_job,
+       .gs_job = gs_job,
++      .count_job = count_job,
+    };
+ 
+    /* The jobs it patches come right after it */
+-   const enum panlib_barrier barrier = (vs_job || gs_job)
++   const enum panlib_barrier barrier = (vs_job || count_job || gs_job)
+                                           ? PANLIB_BARRIER_JM_SUPPRESS_PREFETCH
+                                           : PANLIB_BARRIER_NONE;
+ 
+@@ -704,14 +742,20 @@ poly_queue_draw(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+ }
+ 
+ static void
+-poly_launch_direct(struct panfrost_batch *batch, struct panfrost_poly_draw *pd)
++poly_launch_direct(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
++                   bool rasterize)
+ {
+    struct pan_jc *jc = &batch->jm.jobs.vtc_jc;
+    unsigned dep = batch->jm.last_compute_job;
+ 
+    struct pan_ptr jobs[] = {
+       poly_prepare_vs_job(batch, pd),
+-      poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_MAIN),
++      pd->count_prims ? poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_COUNT)
++                      : (struct pan_ptr){0},
++      pd->count_prims ? poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_PRE)
++                      : (struct pan_ptr){0},
++      rasterize ? poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_MAIN)
++                : (struct pan_ptr){0},
+    };
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(jobs); i++) {
+@@ -723,14 +767,16 @@ poly_launch_direct(struct panfrost_batch *batch, struct panfrost_poly_draw *pd)
+ 
+    batch->jm.last_compute_job = dep;
+ 
+-   struct pan_ptr job =
+-      pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
+-   poly_queue_draw(batch, pd, &job, dep);
++   if (rasterize) {
++      struct pan_ptr job =
++         pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
++      poly_queue_draw(batch, pd, &job, dep);
++   }
+ }
+ 
+ static void
+ poly_launch_gpu_sized(struct panfrost_batch *batch,
+-                      struct panfrost_poly_draw *pd)
++                      struct panfrost_poly_draw *pd, bool rasterize)
+ {
+    struct pan_jc *jc = &batch->jm.jobs.vtc_jc;
+    unsigned dep = batch->jm.last_compute_job;
+@@ -738,39 +784,63 @@ poly_launch_gpu_sized(struct panfrost_batch *batch,
+    const uint64_t draw = poly_unroll_restart(batch, pd, &dep);
+ 
+    /* The jobs the setup kernel completes must exist before it is queued,
+-    * and be queued right after it. */
+-   struct pan_ptr vs_job = poly_prepare_vs_job(batch, pd);
+-   struct pan_ptr gs_job =
+-      poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_MAIN);
++    * and be queued right after it. The pre-GS variant, which runs once,
++    * is not one of them but sits between them. */
++   enum { VS, COUNT, PRE, MAIN, NUM_JOBS };
++   struct pan_ptr jobs[NUM_JOBS] = {
++      [VS] = poly_prepare_vs_job(batch, pd),
++      [COUNT] = pd->count_prims
++                   ? poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_COUNT)
++                   : (struct pan_ptr){0},
++      [PRE] = pd->count_prims
++                 ? poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_PRE)
++                 : (struct pan_ptr){0},
++      [MAIN] = rasterize
++                  ? poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_MAIN)
++                  : (struct pan_ptr){0},
++   };
++   const bool patched[NUM_JOBS] = {[VS] = true, [COUNT] = true, [MAIN] = true};
+ 
+-   const unsigned setup =
+-      poly_setup(batch, pd, draw, vs_job.gpu, gs_job.gpu, dep);
++   const unsigned setup = poly_setup(batch, pd, draw, jobs[VS].gpu,
++                                     jobs[COUNT].gpu, jobs[MAIN].gpu, dep);
+    dep = setup;
+ 
+-   if (vs_job.gpu) {
+-      dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, false, gs_job.gpu != 0,
+-                           setup, 0, &vs_job, false);
++   /* The last job the setup kernel completes. Until it is queued, the job
++    * manager must not fetch ahead. */
++   int last_patched = -1;
++   for (unsigned i = 0; i < NUM_JOBS; i++) {
++      if (jobs[i].gpu && patched[i])
++         last_patched = i;
+    }
+ 
+-   if (gs_job.gpu) {
+-      dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, false, false, setup,
+-                           vs_job.gpu ? dep : 0, &gs_job, false);
++   for (int i = 0; i < NUM_JOBS; i++) {
++      if (!jobs[i].gpu)
++         continue;
++
++      /* The setup job waited for everything before it */
++      const unsigned dep1 = patched[i] ? setup : 0;
++      const unsigned dep2 = dep != setup || !patched[i] ? dep : 0;
++
++      dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, false, i < last_patched,
++                           dep1, dep2, &jobs[i], false);
+    }
+ 
+    batch->jm.last_compute_job = dep;
+ 
+-   struct pan_ptr job =
+-      pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
+-   const unsigned helper = poly_draw_helper(batch, pd, job.gpu, dep);
+-   poly_queue_draw(batch, pd, &job, helper);
++   if (rasterize) {
++      struct pan_ptr job =
++         pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
++      const unsigned helper = poly_draw_helper(batch, pd, job.gpu, dep);
++      poly_queue_draw(batch, pd, &job, helper);
++   }
+ }
+ 
+ void
+ GENX(jm_poly_launch)(struct panfrost_batch *batch,
+-                     struct panfrost_poly_draw *pd)
++                     struct panfrost_poly_draw *pd, bool rasterize)
+ {
+    if (pd->gpu_params)
+-      poly_launch_gpu_sized(batch, pd);
++      poly_launch_gpu_sized(batch, pd, rasterize);
+    else
+-      poly_launch_direct(batch, pd);
++      poly_launch_direct(batch, pd, rasterize);
+ }
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index e3a9911b4..850d0b288 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -87,6 +87,11 @@ struct panfrost_poly_draw {
+    uint64_t heap_base;
+    uint32_t heap_size;
+ 
++   /* The primitives the geometry shader emits are counted for a
++    * PIPE_QUERY_PRIMITIVES_GENERATED query: the count and pre-GS variants
++    * run. */
++   bool count_prims;
++
+    /* Vertex and geometry parameters of the draw, and their GPU copies, which
+     * the sysvals of the emulated stages point to. */
+    struct poly_vertex_params vp;
+-- 
+2.47.3
+

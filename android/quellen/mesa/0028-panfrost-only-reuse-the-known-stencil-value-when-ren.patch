@@ -1,0 +1,65 @@
+From 7af995c6ad3aaa0a82fe1ee1862274aeec2ecbfa Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 21:47:49 +0900
+Subject: [PATCH 28/35] panfrost: only reuse the known stencil value when
+ rendering layer 0 alone
+
+panfrost_batch_submit() remembers the stencil value of the first layer of
+the first level of a depth/stencil resource when a batch clears it, and a
+later batch of that layer clears the stencil to that value instead of
+loading it. A batch that renders every layer of a layered framebuffer
+(geometry shaders on v9) also starts at the first layer, but the value is
+only known for that layer: clearing all the layers to it loses the stencil
+values of the other layers, such as those written through views of a
+single layer.
+
+Reuse the value only when the batch renders the first layer alone. A
+layered batch that clears the stencil still records the value, since it
+clears the first layer as well. Clears of other layers or levels don't
+change the first layer, and stencil writes by draws already drop the
+value whatever layer they write.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 47f91ad134b282cec132ab301848aeeede8a474a)
+---
+ src/gallium/drivers/panfrost/pan_job.c | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_job.c b/src/gallium/drivers/panfrost/pan_job.c
+index 3fa7c6449..2df8ebb77 100644
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -700,8 +700,19 @@ panfrost_batch_submit(struct panfrost_context *ctx,
+       struct pipe_surface *surf = &batch->key.zsbuf;
+       struct panfrost_resource *z_rsrc = pan_resource(surf->texture);
+ 
+-      /* if there are multiple levels or layers, we optimize only the first */
+-      if (surf->level == 0 && surf->first_layer == 0) {
++      /* The stencil value is only known for the first layer of the first
++       * level. A batch that renders every layer of a layered framebuffer
++       * (pan_jm.c) clears that layer with the others, but the other layers
++       * keep their own values: only a batch that renders the first layer
++       * alone can clear it to the known value instead of loading it.
++       */
++      const bool renders_first_layer =
++         surf->level == 0 && surf->first_layer == 0;
++      const bool renders_one_layer =
++         surf->first_layer == surf->last_layer ||
++         panfrost_fb_layer_count(pan_device(pscreen), &batch->key) == 1;
++
++      if (renders_first_layer) {
+          /* Shared depth/stencil resources are not supported, and would
+           * break this optimisation. */
+          assert(!(z_rsrc->base.bind & PAN_BIND_SHARED_MASK));
+@@ -709,7 +720,7 @@ panfrost_batch_submit(struct panfrost_context *ctx,
+          if (batch->clear & PIPE_CLEAR_STENCIL) {
+             z_rsrc->stencil_value = batch->clear_stencil;
+             z_rsrc->constant_stencil = true;
+-         } else if (z_rsrc->constant_stencil) {
++         } else if (z_rsrc->constant_stencil && renders_one_layer) {
+             batch->clear_stencil = z_rsrc->stencil_value;
+             batch->clear |= PIPE_CLEAR_STENCIL;
+          }
+-- 
+2.47.3
+

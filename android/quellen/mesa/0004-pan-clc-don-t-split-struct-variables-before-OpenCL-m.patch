@@ -1,0 +1,79 @@
+From 185caf2bd706919e0f5ee7e7946af0db60c75c30 Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Fri, 4 Dec 2026 22:25:26 +0900
+Subject: [PATCH 04/35] pan/clc: don't split struct variables before OpenCL
+ memory is lowered
+
+The variants of a kernel are compute shaders whose variables still have
+OpenCL pointers when the first optimization loop runs: their derefs are
+64-bit, which is what nir_lower_explicit_io() expects for
+nir_address_format_62bit_generic. nir_split_struct_vars() builds the
+derefs of the members it splits out with nir_build_deref_var(), as wide
+as the pointers of the shader stage, 32 bits for a compute shader. A
+member that can't become an SSA value, such as an array indexed
+dynamically, then reaches nir_lower_explicit_io() with a 32-bit pointer
+and trips its assertion.
+
+Only split structs in the loop that runs after the variables are lowered.
+nir_lower_vars_to_ssa() handles struct members by itself, so nothing else
+changes for kernels whose local structs don't stay in memory.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+(cherry picked from commit 1172510465b01765cec25f6ac0a2252bc07916b9)
+---
+ src/panfrost/clc/pan_compile.c | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/src/panfrost/clc/pan_compile.c b/src/panfrost/clc/pan_compile.c
+index 8528c94f4..38387ae77 100644
+--- a/src/panfrost/clc/pan_compile.c
++++ b/src/panfrost/clc/pan_compile.c
+@@ -52,16 +52,24 @@ get_compiler_options(unsigned arch)
+    return &bifrost_nir_options_v6;
+ }
+ 
+-/* Standard optimization loop */
++/* Standard optimization loop. split_structs must be false while the shader
++ * still has OpenCL variables to lower: their derefs are 64-bit pointers, and
++ * the ones nir_split_struct_vars() builds for the members it splits out are
++ * as wide as the pointers of the shader stage, 32 bits for a compute shader.
++ * A member that has to stay in memory (an array indexed dynamically) would
++ * reach nir_lower_explicit_io() with a pointer of the wrong size. */
+ static void
+-optimize(nir_shader *nir)
++optimize(nir_shader *nir, bool split_structs)
+ {
+    bool progress;
+    do {
+       progress = false;
+ 
+       NIR_PASS(progress, nir, nir_split_var_copies);
+-      NIR_PASS(progress, nir, nir_split_struct_vars, nir_var_function_temp);
++      if (split_structs) {
++         NIR_PASS(progress, nir, nir_split_struct_vars,
++                  nir_var_function_temp);
++      }
+       NIR_PASS(progress, nir, nir_lower_var_copies);
+       NIR_PASS(progress, nir, nir_lower_vars_to_ssa);
+ 
+@@ -393,7 +401,7 @@ main(int argc, const char **argv)
+                      nir_var_mem_shared | nir_var_mem_global,
+                   glsl_get_cl_type_size_align);
+ 
+-         optimize(s);
++         optimize(s, false);
+ 
+          NIR_PASS(_, s, nir_remove_dead_variables, nir_var_all, NULL);
+ 
+@@ -425,7 +433,7 @@ main(int argc, const char **argv)
+                      nir_var_mem_shared | nir_var_mem_global,
+                   nir_address_format_62bit_generic);
+ 
+-         optimize(s);
++         optimize(s, true);
+ 
+          NIR_PASS(_, s, nir_lower_vars_to_explicit_types,
+                   nir_var_shader_temp | nir_var_function_temp,
+-- 
+2.47.3
+

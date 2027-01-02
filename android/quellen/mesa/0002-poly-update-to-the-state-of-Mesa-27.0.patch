@@ -1,0 +1,1077 @@
+From 6a5e99e5101a626a0748342609ff3c682ce8919c Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:42:45 +0100
+Subject: [PATCH 02/35] poly: update to the state of Mesa 27.0
+
+The emulation of geometry and tessellation shaders for panfrost needs the
+fixes of Mesa main and of the panfrost series on top of it. Take over the
+directory as a whole instead of some twenty commits.
+
+The changes are by lexia lim, Olivia Lee, junminlee2004 and others.
+
+---
+ meson.build                                 |   2 +-
+ src/poly/cl/geometry.cl                     |   5 +-
+ src/poly/cl/restart.h                       |  15 +-
+ src/poly/cl/tessellation.cl                 |  10 +-
+ src/poly/cl/tessellator.h                   |   2 +-
+ src/poly/geometry.h                         | 140 ++++++++++----
+ src/poly/nir/meson.build                    |  13 ++
+ src/poly/nir/poly_nir.h                     |  14 ++
+ src/poly/nir/poly_nir_lower_gs.c            | 203 ++++++++++++++++++--
+ src/poly/nir/poly_nir_lower_tess.c          |  13 ++
+ src/poly/nir/poly_nir_lower_vs.c            |   3 +-
+ src/poly/nir/poly_nir_passthrough_gs.c      |  39 ++--
+ src/poly/nir/poly_nir_passthrough_gs_test.c | 125 ++++++++++++
+ src/poly/prim.h                             |  42 ++++
+ src/poly/tessellator.h                      |  14 +-
+ 15 files changed, 550 insertions(+), 90 deletions(-)
+ create mode 100644 src/poly/nir/poly_nir_passthrough_gs_test.c
+
+diff --git a/meson.build b/meson.build
+index a864ed0b2..6ce7fa854 100644
+--- a/meson.build
++++ b/meson.build
+@@ -978,7 +978,7 @@ with_llvm = with_llvm \
+ 
+ with_poly = [
+   with_gallium_asahi, with_asahi_vk, with_tools.contains('asahi'),
+-  with_kosmickrisp_vk,
++  with_kosmickrisp_vk, with_gallium_panfrost,
+ ].contains(true)
+ 
+ dep_clc = null_dep
+diff --git a/src/poly/cl/geometry.cl b/src/poly/cl/geometry.cl
+index b7f48d820..c7582e1f0 100644
+--- a/src/poly/cl/geometry.cl
++++ b/src/poly/cl/geometry.cl
+@@ -199,8 +199,9 @@ setup_xfb_buffer(global struct poly_geometry_params *p, uint i, uint stride,
+     *    floor(P) <= (stride + size - xfb_offset - output_end)
+     *                 // (stride * verts_per_prim)
+     */
+-   int numer_s = p->xfb_size[i] + (stride - max_output_end) - xfb_offset;
+-   uint numer = max(numer_s, 0);
++   ulong room = (ulong)p->xfb_size[i] + stride;
++   ulong used = (ulong)xfb_offset + max_output_end;
++   uint numer = room > used ? (uint)min(room - used, (ulong)UINT_MAX) : 0;
+    return numer / (stride * vertices_per_prim);
+ }
+ 
+diff --git a/src/poly/cl/restart.h b/src/poly/cl/restart.h
+index 995720da0..6931efac0 100644
+--- a/src/poly/cl/restart.h
++++ b/src/poly/cl/restart.h
+@@ -150,7 +150,7 @@ poly_setup_unroll_for_draw(global struct poly_heap *heap,
+     * TODO: For multidraw, should be atomic. But multidraw+unroll isn't
+     * currently wired up in any driver.
+     */
+-   uint old_heap_bottom_B = poly_heap_alloc_offs(heap, alloc_size);
++   uint old_heap_bottom_B = poly_heap_alloc_offs(heap, alloc_size, 16);
+ 
+    /* Setup most of the descriptor. Count will be determined after unroll. */
+    uint vertex_offset_idx = in_index_size_B > 0 ? 3 : 2;
+@@ -173,6 +173,7 @@ poly_unroll_geometry(global uint32_t *out_draw,
+                      uint32_t out_index_size_B,
+                      uint32_t restart_index,
+                      uint32_t flatshade_first,
++                     uint32_t emulate_flatshade_last,
+                      enum mesa_prim mode,
+                      local void *scratch)
+ {
+@@ -196,7 +197,8 @@ poly_unroll_geometry(global uint32_t *out_draw,
+    }
+ 
+    uintptr_t in_ptr = (uintptr_t)(poly_index_buffer(
+-      index_buffer, index_buffer_range_el, in_draw[2], in_index_size_B));
++      index_buffer, index_buffer_range_el, in_draw[2], in_index_size_B,
++      nir_load_ro_sink_address_poly()));
+    uint in_range_el = poly_index_buffer_range_el(
+       index_buffer_range_el, in_draw[2]);
+ 
+@@ -229,7 +231,9 @@ poly_unroll_geometry(global uint32_t *out_draw,
+                                                   vtx, subprims);
+             uint offset = needle + id;
+ 
+-            uint x = ((out_prims_base + i) * per_prim) + vtx;
++            uint vtx_out = poly_output_vertex_id_for_topology(
++               mode, flatshade_first, emulate_flatshade_last, vtx);
++            uint x = ((out_prims_base + i) * per_prim) + vtx_out;
+             uint y = poly_load_index(in_ptr, in_range_el, offset,
+                                      in_index_size_B);
+ 
+@@ -259,7 +263,7 @@ poly_unroll_restart(global uint32_t *out_draw,
+ {
+    poly_unroll_geometry(out_draw, heap, in_draw, index_buffer,
+                         index_buffer_range_el, index_size_B, index_size_B,
+-                        restart_index, flatshade_first, mode, scratch);
++                        restart_index, flatshade_first, false, mode, scratch);
+ }
+ 
+ static inline uint32_t
+@@ -275,7 +279,8 @@ poly_count_restart_prims(constant uint *in_draw,
+    uint count = in_draw[0];
+ 
+    uintptr_t in_ptr = (uintptr_t)(poly_index_buffer(
+-      index_buffer, index_buffer_range_el, in_draw[2], index_size_B));
++      index_buffer, index_buffer_range_el, in_draw[2], index_size_B,
++      nir_load_ro_sink_address_poly()));
+    uint in_range_el = poly_index_buffer_range_el(
+       index_buffer_range_el, in_draw[2]);
+ 
+diff --git a/src/poly/cl/tessellation.cl b/src/poly/cl/tessellation.cl
+index d0004cbf9..5138dba18 100644
+--- a/src/poly/cl/tessellation.cl
++++ b/src/poly/cl/tessellation.cl
+@@ -70,15 +70,15 @@ poly_tcs_out_address(constant struct poly_tess_params *p, uint patch_id,
+ }
+ 
+ static uint
+-tes_unrolled_patch_id(uint raw_id)
++tes_unrolled_patch_id(constant struct poly_tess_params *p, uint raw_id)
+ {
+-   return raw_id / POLY_TES_PATCH_ID_STRIDE;
++   return p->first_patch + (raw_id / POLY_TES_PATCH_ID_STRIDE);
+ }
+ 
+ uint
+ poly_tes_patch_id(constant struct poly_tess_params *p, uint raw_id)
+ {
+-   return tes_unrolled_patch_id(raw_id) % p->patches_per_instance;
++   return tes_unrolled_patch_id(p, raw_id) % p->patches_per_instance;
+ }
+ 
+ static uint
+@@ -90,7 +90,7 @@ tes_vertex_id_in_patch(uint raw_id)
+ float2
+ poly_load_tess_coord(constant struct poly_tess_params *p, uint raw_id)
+ {
+-   uint patch = tes_unrolled_patch_id(raw_id);
++   uint patch = tes_unrolled_patch_id(p, raw_id);
+    uint vtx = tes_vertex_id_in_patch(raw_id);
+ 
+    global struct poly_tess_point *t =
+@@ -107,7 +107,7 @@ uintptr_t
+ poly_tes_in_address(constant struct poly_tess_params *p, uint raw_id, uint vtx_id,
+                     gl_varying_slot location)
+ {
+-   uint patch = tes_unrolled_patch_id(raw_id);
++   uint patch = tes_unrolled_patch_id(p, raw_id);
+ 
+    return poly_tcs_out_address(p, patch, vtx_id, location,
+                                p->tcs_patch_constants, p->output_patch_size,
+diff --git a/src/poly/cl/tessellator.h b/src/poly/cl/tessellator.h
+index 798ca2521..06d03774e 100644
+--- a/src/poly/cl/tessellator.h
++++ b/src/poly/cl/tessellator.h
+@@ -193,7 +193,7 @@ poly_heap_alloc_points(constant struct poly_tess_params *p, uint patch,
+    }
+ 
+    uint32_t elsize_B = sizeof(struct poly_tess_point);
+-   uint32_t alloc_B = poly_heap_alloc_offs(p->heap, elsize_B * count);
++   uint32_t alloc_B = poly_heap_alloc_offs(p->heap, elsize_B * count, 16);
+    uint32_t alloc_el = alloc_B / elsize_B;
+ 
+    p->coord_allocs[patch] = alloc_el;
+diff --git a/src/poly/geometry.h b/src/poly/geometry.h
+index b732add2f..e73afbc93 100644
+--- a/src/poly/geometry.h
++++ b/src/poly/geometry.h
+@@ -117,12 +117,13 @@ static_assert(sizeof(struct poly_heap) == 4 * 4,
+ 
+ #ifdef __OPENCL_VERSION__
+ static inline uint
+-poly_heap_alloc_offs(global struct poly_heap *heap, uint size_B)
++poly_heap_alloc_offs(global struct poly_heap *heap, uint size_B, uint align_B)
+ {
+-   size_B = align(size_B, 16);
+-
+-   uint offs =
+-      atomic_fetch_add((volatile atomic_uint *)(&heap->bottom), size_B);
++   /* We need to overallocate in order to leave room to align the allocation
++    * regardless of the alignment of the heap bottom */
++   uint offs = atomic_fetch_add((volatile atomic_uint *)(&heap->bottom),
++                                size_B + align_B);
++   offs = align(offs, align_B);
+ 
+    /* Use printf+abort because assert is stripped from release builds. */
+    if (heap->bottom >= heap->size) {
+@@ -137,22 +138,15 @@ poly_heap_alloc_offs(global struct poly_heap *heap, uint size_B)
+ }
+ 
+ static inline global void *
+-poly_heap_alloc(global struct poly_heap *heap, uint size_B)
++poly_heap_alloc(global struct poly_heap *heap, uint size_B, uint align_B)
+ {
+-   return heap->base + poly_heap_alloc_offs(heap, size_B);
++   if (size_B == 0)
++      return NULL;
++
++   return heap->base + poly_heap_alloc_offs(heap, size_B, align_B);
+ }
+ 
+ uint64_t nir_load_ro_sink_address_poly(void);
+-
+-static inline uint64_t
+-poly_index_buffer(uint64_t index_buffer, uint size_el, uint offset_el,
+-                  uint elsize_B)
+-{
+-   if (offset_el < size_el)
+-      return index_buffer + (offset_el * elsize_B);
+-   else
+-      return nir_load_ro_sink_address_poly();
+-}
+ #endif
+ 
+ /** Parameters that feed a vertex (or tessellation evaluation) shader.
+@@ -219,6 +213,16 @@ poly_vertex_params_set_draw(struct poly_vertex_params *p,
+    p->grid[1] = instance_count;
+ }
+ 
++static inline uint64_t
++poly_index_buffer(uint64_t index_buffer, uint size_el, uint offset_el,
++                  uint elsize_B, uint64_t ro_sink_address)
++{
++   if (offset_el < size_el)
++      return index_buffer + (offset_el * elsize_B);
++   else
++      return ro_sink_address;
++}
++
+ static inline uint
+ poly_index_buffer_range_el(uint size_el, uint offset_el)
+ {
+@@ -433,6 +437,12 @@ poly_tcs_out_stride(uint nr_patch_out, uint out_patch_size,
+ /* In a tess eval shader, stride for hw vertex ID */
+ #define POLY_TES_PATCH_ID_STRIDE 8192
+ 
++/* Number of patches whose hw vertex IDs are distinct 32-bit values, see
++ * poly_tess_params::first_patch.
++ */
++#define POLY_TES_MAX_PATCHES_PER_DRAW                                          \
++   ((UINT32_MAX / POLY_TES_PATCH_ID_STRIDE) + 1)
++
+ static inline uint
+ poly_compact_prim(enum mesa_prim prim)
+ {
+@@ -508,12 +518,14 @@ static inline uint2
+ poly_work_group_scan_inclusive_add(uint x, local uint *scratch)
+ {
+    uint sg_id = get_sub_group_id();
++   uint sg_size = get_sub_group_size();
++   uint num_sgs = get_num_sub_groups();
+ 
+    /* Partial prefix sum of the subgroup */
+    uint sg = sub_group_scan_inclusive_add(x);
+ 
+    /* Reduction (sum) for the subgroup */
+-   uint sg_sum = sub_group_broadcast(sg, 31);
++   uint sg_sum = sub_group_broadcast(sg, sg_size - 1);
+ 
+    /* Write out all the subgroups sums */
+    barrier(CLK_LOCAL_MEM_FENCE);
+@@ -523,7 +535,8 @@ poly_work_group_scan_inclusive_add(uint x, local uint *scratch)
+    /* Read all the subgroup sums. Thread T in subgroup G reads the sum of all
+     * threads in subgroup T.
+     */
+-   uint other_sum = scratch[get_sub_group_local_id()];
++   uint sg_lid = get_sub_group_local_id();
++   uint other_sum = sg_lid < num_sgs ? scratch[sg_lid] : 0;
+ 
+    /* Exclusive sum the subgroup sums to get the total before the current group,
+     * which can be added to the total for the current group.
+@@ -533,7 +546,7 @@ poly_work_group_scan_inclusive_add(uint x, local uint *scratch)
+    uint prefix = base + sg;
+ 
+    /* Reduce the workgroup using the prefix sum we already did */
+-   uint reduction = sub_group_broadcast(other_sums + other_sum, 31);
++   uint reduction = sub_group_broadcast(other_sums + other_sum, num_sgs - 1);
+ 
+    return (uint2)(prefix, reduction);
+ }
+@@ -600,21 +613,19 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
+ }
+ 
+ static inline void
+-poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+-                       global struct poly_vertex_params *vp /* output */,
+-                       global struct poly_geometry_params *p /* output */,
+-                       global struct poly_heap *heap,
+-                       uint64_t vs_outputs /* Vertex (TES) output mask */,
+-                       uint32_t index_size_B /* 0 if no index bffer */,
+-                       uint32_t index_buffer_range_el,
+-                       uint32_t prim /* Input primitive type, enum mesa_prim */,
+-                       int is_prefix_summing, uint max_indices,
+-                       enum poly_gs_shape shape)
++poly_gs_setup_indirect_inner(uint64_t index_buffer, uint vertex_count,
++                             uint instance_count, uint first_vertex,
++                             global struct poly_vertex_params *vp /* output */,
++                             global struct poly_geometry_params *p /* output */,
++                             global struct poly_heap *heap,
++                             uint64_t vs_outputs /* Vertex (TES) output mask */,
++                             uint32_t index_size_B /* 0 if no index bffer */,
++                             uint32_t index_buffer_range_el,
++                             /* Input primitive type, enum mesa_prim */
++                             uint32_t prim,
++                             int is_prefix_summing, uint max_indices,
++                             enum poly_gs_shape shape)
+ {
+-   /* Determine the (primitives, instances) grid size. */
+-   uint vertex_count = draw[0];
+-   uint instance_count = draw[1];
+-
+    poly_vertex_params_set_draw(vp, vertex_count, instance_count);
+    poly_geometry_params_set_draw(p, prim, shape, max_indices,
+                                  vertex_count, instance_count);
+@@ -626,10 +637,11 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+     */
+    if (index_size_B) {
+       vp->index_buffer = poly_index_buffer(index_buffer, index_buffer_range_el,
+-                                           draw[2], index_size_B);
++                                           first_vertex, index_size_B,
++                                           nir_load_ro_sink_address_poly());
+ 
+       vp->index_buffer_range_el =
+-         poly_index_buffer_range_el(index_buffer_range_el, draw[2]);
++         poly_index_buffer_range_el(index_buffer_range_el, first_vertex);
+    }
+ 
+    /* We need to allocate VS and GS count buffers, do so now */
+@@ -638,21 +650,71 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+ 
+    if (is_prefix_summing) {
+       p->count_buffer = poly_heap_alloc(
+-         heap, p->input_primitives * p->count_buffer_stride);
++         heap, p->input_primitives * p->count_buffer_stride, 16);
+    }
+ 
+-   vp->output_buffer = (uintptr_t)poly_heap_alloc(heap, vertex_buffer_size);
++   vp->output_buffer = (uintptr_t)poly_heap_alloc(heap, vertex_buffer_size, 16);
+ 
+    vp->outputs = vs_outputs;
+ 
+    if (shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
+       const uint32_t index_offset =
+-         poly_heap_alloc_offs(heap, p->draw.index_count * 4);
++         poly_heap_alloc_offs(heap, p->draw.index_count * 4, 16);
+       p->draw.first_index = index_offset / 4;
+       p->output_index_buffer = (global uint *)(heap->base + index_offset);
+    }
+ }
+ 
++
++static inline void
++poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
++                       global struct poly_vertex_params *vp /* output */,
++                       global struct poly_geometry_params *p /* output */,
++                       global struct poly_heap *heap,
++                       uint64_t vs_outputs /* Vertex (TES) output mask */,
++                       uint32_t index_size_B /* 0 if no index bffer */,
++                       uint32_t index_buffer_range_el,
++                       uint32_t prim /* Input primitive type, enum mesa_prim */,
++                       int is_prefix_summing, uint max_indices,
++                       enum poly_gs_shape shape)
++{
++   uint vertex_count = draw[0];
++   uint instance_count = draw[1];
++   uint first_vertex = draw[2];
++
++   poly_gs_setup_indirect_inner(index_buffer, vertex_count,  instance_count,
++                                first_vertex, vp, p, heap, vs_outputs,
++                                index_size_B, index_buffer_range_el, prim,
++                                is_prefix_summing, max_indices, shape);
++}
++
++static inline void
++poly_gs_setup_indirect_byte_count(constant uint32_t *byte_count,
++                                  uint instance_count,
++                                  uint32_t counter_offset,
++                                  uint32_t vertex_stride,
++                                  /* output */
++                                  global struct poly_vertex_params *vp,
++                                  /* output */
++                                  global struct poly_geometry_params *p,
++                                  global struct poly_heap *heap,
++                                  /* Vertex (TES) output mask */
++                                  uint64_t vs_outputs,
++                                  /* Input primitive type, enum mesa_prim */
++                                  uint32_t prim,
++                                  int is_prefix_summing, uint max_indices,
++                                  enum poly_gs_shape shape)
++{
++   uint32_t count = *byte_count;
++   uint32_t vertex_count =
++      count > counter_offset ? (count - counter_offset) / vertex_stride : 0;
++   uint first_vertex = 0;
++
++   poly_gs_setup_indirect_inner(0, vertex_count, instance_count, first_vertex,
++                                vp, p, heap, vs_outputs, 0, 0, prim,
++                                is_prefix_summing, max_indices, shape);
++}
++
+ static uint
+ poly_load_index(uintptr_t index_buffer, uint32_t index_buffer_range_el, uint id,
+                 uint index_size)
+diff --git a/src/poly/nir/meson.build b/src/poly/nir/meson.build
+index a489a5226..2d6ae37ed 100644
+--- a/src/poly/nir/meson.build
++++ b/src/poly/nir/meson.build
+@@ -18,3 +18,16 @@ libpoly_nir = static_library(
+   dependencies: [idep_nir, idep_mesautil, idep_libpoly],
+   build_by_default : false,
+ )
++
++if with_tests
++  test(
++    'poly_nir_passthrough_gs',
++    executable(
++      'poly_nir_passthrough_gs_test',
++      'poly_nir_passthrough_gs_test.c',
++      link_with : libpoly_nir,
++      dependencies : [idep_nir, idep_mesautil],
++    ),
++    suite : ['poly', 'asahi', 'panfrost'],
++  )
++endif
+diff --git a/src/poly/nir/poly_nir.h b/src/poly/nir/poly_nir.h
+index 707156181..882307999 100644
+--- a/src/poly/nir/poly_nir.h
++++ b/src/poly/nir/poly_nir.h
+@@ -52,6 +52,20 @@ bool poly_nir_lower_gs(struct nir_shader *gs, struct nir_shader **gs_count,
+                        struct nir_shader **gs_copy, struct nir_shader **pre_gs,
+                        struct poly_gs_info *info);
+ 
++/* poly_nir_lower_gs() for hardware whose vertex stage can't capture transform
++ * feedback: gs_copy captures nothing, and gs_xfb is a compute shader that
++ * does, NULL if the geometry shader has no transform feedback. It is invoked
++ * as (vertices, instances, 1) of the rasterization draw, after the main
++ * shader and the pre-GS shader, and reads the index buffer of an indexed
++ * draw from poly_geometry_params::output_index_buffer.
++ */
++bool poly_nir_lower_gs_xfb_cs(struct nir_shader *gs,
++                              struct nir_shader **gs_count,
++                              struct nir_shader **gs_copy,
++                              struct nir_shader **gs_xfb,
++                              struct nir_shader **pre_gs,
++                              struct poly_gs_info *info);
++
+ bool poly_nir_lower_tcs(struct nir_shader *tcs,
+                         bool can_ignore_shader_out_barriers);
+ 
+diff --git a/src/poly/nir/poly_nir_lower_gs.c b/src/poly/nir/poly_nir_lower_gs.c
+index e13f4cdd3..d3ed213a9 100644
+--- a/src/poly/nir/poly_nir_lower_gs.c
++++ b/src/poly/nir/poly_nir_lower_gs.c
+@@ -377,6 +377,22 @@ lower_gs_inputs(nir_builder *b, nir_intrinsic_instr *intr, void *_)
+    return true;
+ }
+ 
++static bool
++load_tes_primitive_id(nir_builder *b, nir_intrinsic_instr *intr, void *_)
++{
++   if (intr->intrinsic != nir_intrinsic_load_primitive_id)
++      return false;
++
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *id = nir_load_per_vertex_input(
++      b, 1, 32, nir_imm_int(b, 0), nir_imm_int(b, 0),
++      .dest_type = nir_type_uint32,
++      .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
++      .io_semantics.num_slots = 1);
++   nir_def_replace(&intr->def, id);
++   return true;
++}
++
+ /*
+  * Unrolled ID is the index of the primitive in the count buffer, given as
+  * (instance ID * # vertices/instance) + vertex ID
+@@ -660,32 +676,98 @@ stream_multiplier(const nir_shader *gs)
+    return util_next_power_of_two(nr_streams);
+ }
+ 
++/*
++ * Turn a clone of the geometry shader into the compute shader that captures
++ * transform feedback: it is invoked as (vertices, instances, 1) of the
++ * rasterization draw, and shades one output vertex per invocation like the
++ * rasterization shader does. Returns the vertex and instance IDs that the
++ * hardware gives the rasterization shader.
++ *
++ * For an indexed draw the vertex ID comes from the index buffer of the draw.
++ * Restart indices shade nothing: the shader body ends up in *valid_if, which
++ * the caller closes.
++ */
++static void
++begin_gs_xfb_shader(nir_builder *b, const struct lower_gs_state *state,
++                    nir_cf_list *body, nir_if **valid_if,
++                    nir_def **raw_vertex_id, nir_def **raw_instance_id)
++{
++   nir_shader *shader = b->shader;
++
++   shader->info.stage = MESA_SHADER_COMPUTE;
++   memset(&shader->info.cs, 0, sizeof(shader->info.cs));
++   shader->info.workgroup_size[0] = 1;
++   shader->info.workgroup_size[1] = 1;
++   shader->info.workgroup_size[2] = 1;
++
++   if (poly_gs_indexed(state->info->shape))
++      nir_cf_extract(body, nir_before_impl(b->impl), nir_after_impl(b->impl));
++
++   b->cursor = nir_before_impl(b->impl);
++
++   nir_def *id = nir_load_global_invocation_id(b, 32);
++   *raw_vertex_id = nir_channel(b, id, 0);
++   *raw_instance_id = nir_channel(b, id, 1);
++
++   if (poly_gs_indexed(state->info->shape)) {
++      unsigned index_size = poly_gs_index_size(state->info->shape);
++      nir_def *addr =
++         nir_iadd(b, load_geometry_param(b, output_index_buffer),
++                  nir_u2u64(b, nir_imul_imm(b, *raw_vertex_id, index_size)));
++      nir_def *index = nir_u2u32(
++         b, nir_load_global_constant(b, 1, index_size * 8, addr,
++                                     .align_mul = index_size));
++
++      *raw_vertex_id = index;
++      *valid_if =
++         nir_push_if(b, nir_ine_imm(b, index, u_uintN_max(index_size * 8)));
++   }
++}
++
+ /*
+  * Create a GS rasterization shader. This is a hardware vertex shader that
+  * shades each rasterized output vertex in parallel.
++ *
++ * It also captures transform feedback, unless the driver asks for that part
++ * as a shader of its own (poly_nir_lower_gs_xfb_cs()): then this is called
++ * twice, for a rasterization shader that captures nothing (xfb = false), and
++ * for a compute shader that only captures (rast = false) and has none of the
++ * side effects of the geometry shader, which belong to the rasterization
++ * shader.
+  */
+ static nir_shader *
+-create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
++create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state,
++                      bool rast, bool xfb)
+ {
+    /* Don't muck up the original shader */
+    nir_shader *shader = nir_shader_clone(NULL, gs);
++   nir_cf_list xfb_body;
++   nir_if *xfb_valid_if = NULL;
++
++   assert(rast || xfb);
+ 
+    /* Turn into a vertex shader run only for rasterization. Transform feedback
+     * was handled in the prepass.
+     */
+-   shader->info.stage = MESA_SHADER_VERTEX;
++   if (rast) {
++      shader->info.stage = MESA_SHADER_VERTEX;
++      memset(&shader->info.vs, 0, sizeof(shader->info.vs));
++   }
++
+    shader->info.has_transform_feedback_varyings = false;
+-   memset(&shader->info.vs, 0, sizeof(shader->info.vs));
+    shader->xfb_info = NULL;
+ 
+    if (shader->info.name) {
+-      shader->info.name = ralloc_asprintf(shader, "%s_rast", shader->info.name);
++      shader->info.name = ralloc_asprintf(shader, rast ? "%s_rast" : "%s_xfb",
++                                          shader->info.name);
+    } else {
+-      shader->info.name = "gs rast";
++      shader->info.name = rast ? "gs rast" : "gs xfb";
+    }
+ 
+-   /* Optimize out pointless gl_PointSize outputs. Bizarrely, these occur. */
+-   if (shader->info.gs.output_primitive != MESA_PRIM_POINTS)
++   /* Optimize out pointless gl_PointSize outputs. Bizarrely, these occur.
++    * Transform feedback may capture them though.
++    */
++   if (rast && shader->info.gs.output_primitive != MESA_PRIM_POINTS)
+       shader->info.outputs_written &= ~VARYING_BIT_PSIZ;
+ 
+    nir_builder b_ =
+@@ -693,10 +775,18 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
+    nir_builder *b = &b_;
+ 
+    const glsl_type *T = glsl_uint_type();
+-   nir_def *raw_vertex_id = nir_load_vertex_id(b);
++   nir_def *raw_vertex_id, *raw_instance_id;
++
++   if (rast) {
++      raw_vertex_id = nir_load_vertex_id(b);
++      raw_instance_id = nir_load_instance_id(b);
++   } else {
++      begin_gs_xfb_shader(b, state, &xfb_body, &xfb_valid_if, &raw_vertex_id,
++                          &raw_instance_id);
++   }
+ 
+    struct lower_gs_rast_state rs = {
+-      .raw_instance_id = nir_load_instance_id(b),
++      .raw_instance_id = raw_instance_id,
+       .points = gs->info.gs.output_primitive == MESA_PRIM_POINTS,
+       .stream = nir_umod_imm(b, raw_vertex_id, stream_multiplier(gs)),
+       .output_strip_length = nir_local_variable_create(b->impl, T, NULL),
+@@ -743,6 +833,12 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
+       UNREACHABLE("invalid shape");
+    }
+ 
++   if (xfb_valid_if) {
++      nir_cf_reinsert(&xfb_body, b->cursor);
++      nir_pop_if(b, xfb_valid_if);
++      nir_progress(true, b->impl, nir_metadata_none);
++   }
++
+    nir_shader_intrinsics_pass(shader, collect_output_types, nir_metadata_all,
+                               rs.outputs);
+ 
+@@ -763,11 +859,50 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
+          ralloc_asprintf(shader, "%s-selected", slot_name));
+    }
+ 
+-   nir_shader_intrinsics_pass(shader, lower_to_gs_rast,
+-                              nir_metadata_control_flow, &rs);
++   NIR_PASS(_, shader, nir_shader_intrinsics_pass, lower_to_gs_rast,
++            nir_metadata_control_flow, &rs);
++
++   b->cursor = xfb_valid_if
++                  ? nir_after_block(nir_if_last_then_block(xfb_valid_if))
++                  : nir_after_impl(b->impl);
++
++   if (!rast) {
++      /* Dead code elimination must not take the IDs with it, which nothing
++       * uses until the stores below are built: they go through variables.
++       * Dead control flow is left alone, the stores go at the end of
++       * xfb_valid_if.
++       */
++      nir_def **ids[] = {
++         &rs.instance_id,
++         &rs.primitive_id,
++         &rs.output_id,
++         &rs.stream,
++      };
++      nir_variable *id_vars[ARRAY_SIZE(ids)];
++
++      for (unsigned i = 0; i < ARRAY_SIZE(ids); i++) {
++         id_vars[i] = nir_local_variable_create(b->impl, T, NULL);
++         nir_store_var(b, id_vars[i], *ids[i], 0x1);
++      }
++
++      bool progress;
++      do {
++         progress = false;
++         NIR_PASS(progress, shader, nir_shader_intrinsics_pass,
++                  strip_side_effect_from_main, nir_metadata_control_flow,
++                  (void *)true);
++         NIR_PASS(progress, shader, nir_opt_dce);
++      } while (progress);
++
++      b->cursor = xfb_valid_if
++                     ? nir_after_block(nir_if_last_then_block(xfb_valid_if))
++                     : nir_after_impl(b->impl);
++
++      for (unsigned i = 0; i < ARRAY_SIZE(ids); i++)
++         *ids[i] = nir_load_var(b, id_vars[i]);
++   }
+ 
+-   b->cursor = nir_after_impl(b->impl);
+-   if (gs->xfb_info) {
++   if (xfb && gs->xfb_info) {
+       unsigned n_ = mesa_vertices_per_prim(gs->info.gs.output_primitive);
+       nir_def *zero = nir_imm_int(b, 0);
+       nir_def *strip_length =
+@@ -843,6 +978,11 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
+       }
+    }
+ 
++   if (!rast) {
++      shader->info.outputs_written = 0;
++      return shader;
++   }
++
+    /* Forward each selected output to the rasterizer */
+    u_foreach_bit64(slot, shader->info.outputs_written) {
+       struct lower_output_to_var_slot *output = &rs.outputs[slot];
+@@ -1224,8 +1364,9 @@ optimize_static_topology(struct poly_gs_info *info, nir_shader *gs)
+ }
+ 
+ bool
+-poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
+-                  nir_shader **pre_gs, struct poly_gs_info *info)
++poly_nir_lower_gs_xfb_cs(nir_shader *gs, nir_shader **gs_count,
++                         nir_shader **gs_copy, nir_shader **gs_xfb,
++                         nir_shader **pre_gs, struct poly_gs_info *info)
+ {
+    /* Lower I/O as assumed by the rest of GS lowering */
+    if (gs->xfb_info != NULL) {
+@@ -1240,8 +1381,8 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
+     * appropriately, instead of assuming everything is vec4.
+     */
+    uint8_t component_counts[NUM_TOTAL_VARYING_SLOTS] = {0};
+-   nir_shader_intrinsics_pass(gs, collect_components, nir_metadata_all,
+-                              component_counts);
++   NIR_PASS(_, gs, nir_shader_intrinsics_pass, collect_components,
++            nir_metadata_all, component_counts);
+ 
+    /* If geometry shader instancing is used, lower it away before linking
+     * anything. Otherwise, smash the invocation ID to zero.
+@@ -1252,8 +1393,14 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
+       nir_function_impl *impl = nir_shader_get_entrypoint(gs);
+       nir_builder b = nir_builder_at(nir_before_impl(impl));
+ 
+-      nir_shader_intrinsics_pass(gs, rewrite_invocation_id,
+-                                 nir_metadata_control_flow, nir_imm_int(&b, 0));
++      NIR_PASS(_, gs, nir_shader_intrinsics_pass, rewrite_invocation_id,
++               nir_metadata_control_flow, nir_imm_int(&b, 0));
++   }
++
++   /* After tessellation, the primitive ID is the patch index the TES writes */
++   if (gs->info.prev_stage == MESA_SHADER_TESS_EVAL) {
++      NIR_PASS(_, gs, nir_shader_intrinsics_pass, load_tes_primitive_id,
++               nir_metadata_control_flow, NULL);
+    }
+ 
+    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_gs_inputs,
+@@ -1331,7 +1478,14 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
+    /* Ensure that outputs_written is still accurate after DCE. */
+    nir_shader_gather_info(gs, nir_shader_get_entrypoint(gs));
+ 
+-   *gs_copy = create_gs_rast_shader(gs, &gs_state);
++   if (gs_xfb) {
++      *gs_copy = create_gs_rast_shader(gs, &gs_state, true, false);
++      *gs_xfb = gs->xfb_info
++                   ? create_gs_rast_shader(gs, &gs_state, false, true)
++                   : NULL;
++   } else {
++      *gs_copy = create_gs_rast_shader(gs, &gs_state, true, true);
++   }
+ 
+    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_id,
+             nir_metadata_control_flow, NULL);
+@@ -1363,7 +1517,7 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
+             nir_metadata_none, &gs_state);
+ 
+    /* Clean up after all that lowering we did */
+-   nir_lower_global_vars_to_local(gs);
++   NIR_PASS(_, gs, nir_lower_global_vars_to_local);
+    do {
+       progress = false;
+       NIR_PASS(progress, gs, nir_lower_var_copies);
+@@ -1444,6 +1598,13 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
+    return true;
+ }
+ 
++bool
++poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
++                  nir_shader **pre_gs, struct poly_gs_info *info)
++{
++   return poly_nir_lower_gs_xfb_cs(gs, gs_count, gs_copy, NULL, pre_gs, info);
++}
++
+ /*
+  * Vertex shaders (tessellation evaluation shaders) before a geometry shader run
+  * as a dedicated compute prepass. They are invoked as (count, instances, 1).
+diff --git a/src/poly/nir/poly_nir_lower_tess.c b/src/poly/nir/poly_nir_lower_tess.c
+index c286924ff..fa49e7d79 100644
+--- a/src/poly/nir/poly_nir_lower_tess.c
++++ b/src/poly/nir/poly_nir_lower_tess.c
+@@ -276,6 +276,19 @@ poly_nir_lower_tes(nir_shader *tes, bool to_hw_vs)
+    nir_lower_tess_coord_z(
+       tes, tes->info.tess._primitive_mode == TESS_PRIMITIVE_TRIANGLES);
+ 
++   /* After tessellation, the GS primitive ID is the patch index, which the TES
++    * writes for the GS to read.
++    */
++   if (!to_hw_vs && tes->info.next_stage == MESA_SHADER_GEOMETRY) {
++      nir_builder b =
++         nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(tes)));
++      nir_store_output(&b, nir_load_primitive_id(&b), nir_imm_int(&b, 0),
++                       .src_type = nir_type_uint32,
++                       .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
++                       .io_semantics.num_slots = 1);
++      tes->info.outputs_written |= VARYING_BIT_PRIMITIVE_ID;
++   }
++
+    nir_shader_intrinsics_pass(tes, lower_tes, nir_metadata_control_flow, NULL);
+ 
+    /* Points mode renders as points, make sure we write point size for the HW */
+diff --git a/src/poly/nir/poly_nir_lower_vs.c b/src/poly/nir/poly_nir_lower_vs.c
+index 08a2197df..042f8f566 100644
+--- a/src/poly/nir/poly_nir_lower_vs.c
++++ b/src/poly/nir/poly_nir_lower_vs.c
+@@ -41,7 +41,8 @@ lower(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ {
+    b->cursor = nir_before_instr(&intr->instr);
+ 
+-   if (intr->intrinsic == nir_intrinsic_load_vertex_id) {
++   if (intr->intrinsic == nir_intrinsic_load_vertex_id ||
++       intr->intrinsic == nir_intrinsic_load_raw_vertex_id) {
+       nir_def *id = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
+       nir_def_replace(&intr->def, poly_nir_load_vertex_id(b, id));
+       return true;
+diff --git a/src/poly/nir/poly_nir_passthrough_gs.c b/src/poly/nir/poly_nir_passthrough_gs.c
+index 1c2e9ed90..cb348fce3 100644
+--- a/src/poly/nir/poly_nir_passthrough_gs.c
++++ b/src/poly/nir/poly_nir_passthrough_gs.c
+@@ -48,7 +48,7 @@ poly_nir_passthrough_gs(nir_builder *b, const void *key_)
+    s->info.gs.invocations = 1;
+    s->info.gs.active_stream_mask = 1;
+ 
+-   if (key->xfb_info.output_count) {
++   if (key->xfb_info.output_count || key->xfb_info.buffers_written) {
+       size_t size = nir_xfb_info_size(key->xfb_info.output_count);
+       s->xfb_info = ralloc_memdup(s, &key->xfb_info, size);
+       s->info.has_transform_feedback_varyings = true;
+@@ -71,21 +71,34 @@ poly_nir_passthrough_gs(nir_builder *b, const void *key_)
+          unsigned num_slots = 1;
+          unsigned comps = key->output_components[loc];
+ 
+-         /* We use combined, compact clip/cull */
+-         if (loc == VARYING_SLOT_CLIP_DIST1 || loc == VARYING_SLOT_CULL_DIST1) {
+-            adjusted_loc--;
+-            offset = one;
+-         }
++         /* Clip and cull distances are one combined array, four to a slot. */
++         const bool second_slot = loc == VARYING_SLOT_CLIP_DIST1 ||
++                                  loc == VARYING_SLOT_CULL_DIST1;
+ 
+-         if (adjusted_loc == VARYING_SLOT_CLIP_DIST0 ||
+-             adjusted_loc == VARYING_SLOT_CULL_DIST0) {
+-            num_slots =
++         if (second_slot || loc == VARYING_SLOT_CLIP_DIST0 ||
++             loc == VARYING_SLOT_CULL_DIST0) {
++            const unsigned distances =
+                key->cull_distance_array_size + key->clip_distance_array_size;
+ 
+-            if (loc > adjusted_loc)
+-               comps = num_slots - 4;
+-            else
+-               comps = MIN2(num_slots, 4);
++            if (second_slot) {
++               assert(distances > 4);
++               comps = distances - 4;
++            } else {
++               comps = MIN2(distances, 4);
++            }
++
++            /* With compact arrays the array is addressed as a whole: the
++             * location is that of its first slot, the offset selects the
++             * slot and num_slots is the number of distances. Without them
++             * each slot is an ordinary varying of its own. */
++            if (s->options->compact_arrays) {
++               num_slots = distances;
++
++               if (second_slot) {
++                  adjusted_loc--;
++                  offset = one;
++               }
++            }
+          }
+ 
+          nir_io_semantics sem = {
+diff --git a/src/poly/nir/poly_nir_passthrough_gs_test.c b/src/poly/nir/poly_nir_passthrough_gs_test.c
+new file mode 100644
+index 000000000..173eca2c1
+--- /dev/null
++++ b/src/poly/nir/poly_nir_passthrough_gs_test.c
+@@ -0,0 +1,125 @@
++/*
++ * Copyright © 2026 lexia lim
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "glsl_types.h"
++#include "nir_builder.h"
++#include "poly_nir.h"
++
++/* Check how the passthrough geometry shader addresses the clip and cull
++ * distances: every load and store must name the slot the distances are in,
++ * the way the compiler options ask for, and carry the components of that
++ * slot. */
++static bool
++check_distances(bool compact_arrays, unsigned clip_count, unsigned cull_count)
++{
++   const nir_shader_compiler_options options = {
++      .compact_arrays = compact_arrays,
++   };
++   const unsigned distances = clip_count + cull_count;
++   const unsigned slots = DIV_ROUND_UP(distances, 4);
++   struct poly_passthrough_gs_key key = {
++      .prim = MESA_PRIM_TRIANGLES,
++      .clip_distance_array_size = clip_count,
++      .cull_distance_array_size = cull_count,
++      .outputs = VARYING_BIT_POS | VARYING_BIT_CLIP_DIST0,
++      .output_types = {
++         [VARYING_SLOT_POS] = nir_type_float32,
++         [VARYING_SLOT_CLIP_DIST0] = nir_type_float32,
++         [VARYING_SLOT_CLIP_DIST1] = nir_type_float32,
++      },
++      .output_components = {
++         [VARYING_SLOT_POS] = 4,
++      },
++   };
++
++   if (slots == 2)
++      key.outputs |= VARYING_BIT_CLIP_DIST1;
++
++   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY,
++                                                  &options, "distances");
++   poly_nir_passthrough_gs(&b, &key);
++
++   unsigned loaded[2] = {0}, stored[2] = {0};
++   bool valid = true;
++
++   nir_foreach_block(block, nir_shader_get_entrypoint(b.shader)) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         const bool load =
++            intr->intrinsic == nir_intrinsic_load_per_vertex_input;
++
++         if (!load && intr->intrinsic != nir_intrinsic_store_output)
++            continue;
++
++         const nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++         const unsigned offset = nir_src_as_uint(intr->src[1]);
++
++         if (sem.location == VARYING_SLOT_POS)
++            continue;
++
++         /* The slot the instruction reaches, and how it must say so. */
++         const unsigned slot =
++            sem.location + offset - VARYING_SLOT_CLIP_DIST0;
++
++         if (slot >= slots) {
++            valid = false;
++            continue;
++         }
++
++         if (compact_arrays) {
++            valid &= sem.location == VARYING_SLOT_CLIP_DIST0 &&
++                     sem.num_slots == distances;
++         } else {
++            valid &= offset == 0 && sem.num_slots == 1;
++         }
++
++         const unsigned comps = MIN2(distances - 4 * slot, 4);
++
++         if (load) {
++            valid &= intr->def.num_components == comps;
++            loaded[slot]++;
++         } else {
++            valid &= nir_intrinsic_component(intr) < comps;
++            stored[slot]++;
++         }
++      }
++   }
++
++   /* One load per vertex and slot, one store per vertex and distance. */
++   for (unsigned slot = 0; slot < 2; slot++) {
++      const unsigned comps =
++         slot < slots ? MIN2(distances - 4 * slot, 4) : 0;
++
++      valid &= loaded[slot] == (comps ? 3 : 0);
++      valid &= stored[slot] == 3 * comps;
++   }
++
++   ralloc_free(b.shader);
++   return valid;
++}
++
++int
++main(void)
++{
++   static const struct {
++      unsigned clip, cull;
++   } cases[] = {
++      {1, 0}, {4, 0}, {5, 0}, {8, 0}, {0, 3}, {3, 3}, {2, 6},
++   };
++   bool valid = true;
++
++   glsl_type_singleton_init_or_ref();
++
++   for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
++      valid &= check_distances(false, cases[i].clip, cases[i].cull);
++      valid &= check_distances(true, cases[i].clip, cases[i].cull);
++   }
++
++   glsl_type_singleton_decref();
++   return valid ? 0 : 1;
++}
+diff --git a/src/poly/prim.h b/src/poly/prim.h
+index 1eeb126b5..17d9bbdcf 100644
+--- a/src/poly/prim.h
++++ b/src/poly/prim.h
+@@ -145,3 +145,45 @@ poly_vertex_id_for_topology(enum mesa_prim mode, bool flatshade_first,
+       return 0;
+    }
+ }
++
++static inline uint32_t
++poly_output_vertex_id_for_topology(enum mesa_prim mode, bool flatshade_first,
++                                   bool emulate_flatshade_last, uint vtx)
++{
++   /* No need to adjust vertex ID if not emulating last-vertex provoking */
++   if (flatshade_first || !emulate_flatshade_last)
++      return vtx;
++
++   /* Note that the output vertices are for the decomposed primitive type, so we
++    * don't differentiate between lists, strips, fans, etc. */
++   switch (mode) {
++   case MESA_PRIM_POINTS:
++      return vtx;
++
++   case MESA_PRIM_LINES:
++   case MESA_PRIM_LINE_LOOP:
++   case MESA_PRIM_LINE_STRIP:
++      /* Don't need to worry about winding, just invert vertex order */
++      return 1 - vtx;
++
++   case MESA_PRIM_TRIANGLES:
++   case MESA_PRIM_TRIANGLE_STRIP:
++   case MESA_PRIM_TRIANGLE_FAN:
++      /* Rotate from [a, b, c] to [c, a, b] to move last vertex to be provoking
++       * while preserving the winding order */
++      return (vtx == 2) ? 0 : vtx + 1;
++
++   case MESA_PRIM_LINES_ADJACENCY:
++   case MESA_PRIM_LINE_STRIP_ADJACENCY:
++      /* Same as regular lines, but accounting for adjacency vertices */
++      return 3 - vtx;
++
++   case MESA_PRIM_TRIANGLES_ADJACENCY:
++   case MESA_PRIM_TRIANGLE_STRIP_ADJACENCY:
++      /* Same as regular triangles, but accounting for adjacency vertices */
++      return (vtx > 3) ? vtx & 1 : vtx + 2;
++
++   default:
++      return 0;
++   }
++}
+diff --git a/src/poly/tessellator.h b/src/poly/tessellator.h
+index 6087d97d4..500566bd3 100644
+--- a/src/poly/tessellator.h
++++ b/src/poly/tessellator.h
+@@ -100,6 +100,16 @@ struct poly_tess_params {
+     * dynamically in the TES.
+     */
+    uint32_t ccw;
++
++   /* Unrolled ID of the patch that hardware vertex ID 0 belongs to. The
++    * vertex IDs of POLY_TES_MAX_PATCHES_PER_DRAW patches fit in 32 bits, and
++    * the tessellator lets the IDs of the patches after those wrap around: a
++    * driver that tessellates more patches at once draws them
++    * POLY_TES_MAX_PATCHES_PER_DRAW at a time, each draw with a copy of the
++    * parameters that says where it starts. Zero when the draw has them all.
++    */
++   uint32_t first_patch;
++   uint32_t _pad;
+ } PACKED;
+-static_assert(sizeof(struct poly_tess_params) == 34 * 4,
+-              "struct poly_tess_params must be 34 words");
++static_assert(sizeof(struct poly_tess_params) == 36 * 4,
++              "struct poly_tess_params must be 36 words");
+-- 
+2.47.3
+

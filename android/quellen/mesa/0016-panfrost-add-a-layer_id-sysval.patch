@@ -1,0 +1,96 @@
+From 70b9f7e12f5881a7ac142188fc047eb36e805249 Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 19:27:37 +0900
+Subject: [PATCH 16/35] panfrost: add a layer_id sysval
+
+Add a sysval holding the layer of a layered framebuffer a draw is queued
+for on JM (panfrost_jm_batch::layers), and 0 when the framebuffer isn't
+layered. It is a draw parameter: it is uploaded again whenever the
+parameters are.
+
+Shaders read it as load_view_index. nir_divergence_analysis() only accepts
+load_layer_id in fragment and internal shaders, and it runs before the
+sysvals are lowered, so a vertex stage cannot read the layer it is queued
+for through that intrinsic. The view index may be read in vertex stages,
+and nothing else uses it without multiview. PanVK passes the views it
+replays on v9 in its layer_id sysval the same way.
+
+Nothing reads it yet. The rasterization variant of a geometry shader will
+compare it with gl_Layer to keep the primitives of one layer when its
+draws are queued once per layer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit bba3f284bdeb39cb726f1a9710017af0aa365412)
+---
+ src/gallium/drivers/panfrost/pan_cmdstream.c         | 7 +++++++
+ src/gallium/drivers/panfrost/pan_context.h           | 4 ++++
+ src/gallium/drivers/panfrost/pan_helpers.c           | 1 +
+ src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c | 7 +++++++
+ 4 files changed, 19 insertions(+)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index cacb81ea9..c394ecee6 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -1439,6 +1439,13 @@ panfrost_upload_sysvals(struct panfrost_batch *batch, void *ptr_cpu,
+       case PAN_SYSVAL_FIRST_VERTEX:
+          uniforms[i].i[0] = batch->ctx->poly.first_vertex;
+          break;
++      case PAN_SYSVAL_LAYER_ID:
++#if PAN_ARCH <= 9
++         uniforms[i].u[0] = batch->jm.layers.current;
++#else
++         uniforms[i].u[0] = 0;
++#endif
++         break;
+       default:
+          assert(0);
+       }
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index 5c9772546..12c255cbd 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -363,6 +363,10 @@ enum {
+    PAN_SYSVAL_PROVOKING_LAST = 23,
+    PAN_SYSVAL_FIRST_VERTEX = 24,
+    PAN_SYSVAL_POLY_TESS_PARAMS = 25,
++
++   /* Layer of a layered framebuffer a draw is queued for (see
++    * panfrost_jm_batch::layers), 0 when the framebuffer isn't layered */
++   PAN_SYSVAL_LAYER_ID = 26,
+ };
+ 
+ #define PAN_TXS_SYSVAL_ID(texidx, dim, is_array)                               \
+diff --git a/src/gallium/drivers/panfrost/pan_helpers.c b/src/gallium/drivers/panfrost/pan_helpers.c
+index 6013ff9b3..d096a50c0 100644
+--- a/src/gallium/drivers/panfrost/pan_helpers.c
++++ b/src/gallium/drivers/panfrost/pan_helpers.c
+@@ -50,6 +50,7 @@ panfrost_analyze_sysvals(struct panfrost_compiled_shader *ss)
+       case PAN_SYSVAL_POLY_GEOMETRY_PARAMS:
+       case PAN_SYSVAL_POLY_TESS_PARAMS:
+       case PAN_SYSVAL_FIRST_VERTEX:
++      case PAN_SYSVAL_LAYER_ID:
+          dirty |= PAN_DIRTY_PARAMS;
+          break;
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c b/src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c
+index 20efca98b..cc5bbae85 100644
+--- a/src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c
++++ b/src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c
+@@ -97,6 +97,13 @@ sysval_for_intrinsic(unsigned arch, nir_intrinsic_instr *intr, unsigned *offset)
+    case nir_intrinsic_load_provoking_last:
+       return PAN_SYSVAL_PROVOKING_LAST;
+ 
++   /* Without multiview, the view index of a vertex stage is free to hold
++    * the layer its draw is queued for. The view index is accepted in vertex
++    * stages, where the layer ID is not, and PanVK replays its views on v9
++    * with the view index in a layer_id sysval too. */
++   case nir_intrinsic_load_view_index:
++      return PAN_SYSVAL_LAYER_ID;
++
+    case nir_intrinsic_load_multisampled_pan:
+       return PAN_SYSVAL_MULTISAMPLED;
+ 
+-- 
+2.47.3
+

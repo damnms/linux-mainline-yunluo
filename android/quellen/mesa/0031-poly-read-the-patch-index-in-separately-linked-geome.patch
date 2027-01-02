@@ -1,0 +1,47 @@
+From fef9146d89843c5a545401d8cc3a0b50d04b126e Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:42:45 +0100
+Subject: [PATCH 31/35] poly: read the patch index in separately linked
+ geometry shaders
+
+The stage in front of a separately linked geometry shader is only known at
+draw time. Look at the outputs of that stage: only an evaluation shader
+writes the primitive ID.
+
+---
+ src/poly/nir/poly_nir_lower_gs.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/poly/nir/poly_nir_lower_gs.c b/src/poly/nir/poly_nir_lower_gs.c
+index d3ed213a9..1100260a5 100644
+--- a/src/poly/nir/poly_nir_lower_gs.c
++++ b/src/poly/nir/poly_nir_lower_gs.c
+@@ -389,6 +389,15 @@ load_tes_primitive_id(nir_builder *b, nir_intrinsic_instr *intr, void *_)
+       .dest_type = nir_type_uint32,
+       .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
+       .io_semantics.num_slots = 1);
++
++   /* A separate shader may follow either stage. Only the TES writes it. */
++   if (b->shader->info.prev_stage != MESA_SHADER_TESS_EVAL) {
++      nir_def *from_tes =
++         nir_test_mask(b, load_vertex_param(b, outputs),
++                       VARYING_BIT_PRIMITIVE_ID);
++      id = nir_bcsel(b, from_tes, id, nir_load_primitive_id(b));
++   }
++
+    nir_def_replace(&intr->def, id);
+    return true;
+ }
+@@ -1398,7 +1407,8 @@ poly_nir_lower_gs_xfb_cs(nir_shader *gs, nir_shader **gs_count,
+    }
+ 
+    /* After tessellation, the primitive ID is the patch index the TES writes */
+-   if (gs->info.prev_stage == MESA_SHADER_TESS_EVAL) {
++   if (gs->info.prev_stage == MESA_SHADER_TESS_EVAL ||
++       gs->info.prev_stage == MESA_SHADER_NONE) {
+       NIR_PASS(_, gs, nir_shader_intrinsics_pass, load_tes_primitive_id,
+                nir_metadata_control_flow, NULL);
+    }
+-- 
+2.47.3
+

@@ -1,0 +1,36 @@
+From dfbfd4a73c302f7a1b83b20c31d38ef40ee1282c Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Wed, 2 Dec 2026 20:11:05 +0900
+Subject: [PATCH 06/35] panfrost: let fragment shaders read gl_PrimitiveID on
+ v9
+
+The fragment shader gets the primitive counter of the tiler only when
+the primitive descriptor enables it, as PanVK does. When a geometry
+shader writes gl_PrimitiveID, the linker turns it into a flat varying,
+which needs nothing from the descriptor.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+(cherry picked from commit 4ad0a86c43387074bb838ae943c7a0416ecfd20b)
+---
+ src/gallium/drivers/panfrost/pan_jm.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/gallium/drivers/panfrost/pan_jm.c b/src/gallium/drivers/panfrost/pan_jm.c
+index 8f5e96804..ef3648b3b 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.c
++++ b/src/gallium/drivers/panfrost/pan_jm.c
+@@ -834,6 +834,11 @@ jm_emit_primitive(struct panfrost_batch *batch,
+       cfg.allow_rotating_primitives = allow_rotating_primitives(fs, info);
+       cfg.primitive_restart = info->primitive_restart;
+ 
++      /* gl_PrimitiveID of the fragment shader is the primitive counter of
++       * the tiler. When a geometry shader writes it, the linker makes it an
++       * ordinary flat varying. */
++      cfg.primitive_index_enable = fs->info.fs.reads_primitive_id;
++
+       /* Non-fixed restart indices should have been lowered */
+       assert(!cfg.primitive_restart || panfrost_is_implicit_prim_restart(info));
+ #endif
+-- 
+2.47.3
+

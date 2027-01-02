@@ -1,0 +1,37 @@
+From c298777ee58dc34e28f8af8dbdfd36d0e1d74c0a Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 19:36:58 +0900
+Subject: [PATCH 22/35] panfrost: look at the hardware vertex stage to skip
+ rasterization
+
+panfrost_batch_skip_rasterization() skips the draws of a batch without a
+vertex shader program descriptor. With a geometry shader, the vertex
+shader runs as a compute job, and is empty when the geometry shader reads
+none of its outputs, as with a geometry shader that only emits constant
+positions: such draws were dropped. Look at the shader of the hardware
+vertex stage instead, the rasterization variant of the geometry shader
+when there is one. Nothing changes without a geometry shader.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 61e0acbd9d45095c28d1580fe3b74af2dab6b968)
+---
+ src/gallium/drivers/panfrost/pan_job.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/gallium/drivers/panfrost/pan_job.c b/src/gallium/drivers/panfrost/pan_job.c
+index 59641ffb6..404a2f089 100644
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -908,6 +908,9 @@ panfrost_batch_union_scissor(struct panfrost_batch *batch, unsigned minx,
+  *
+  * As a special case, if there is no vertex shader, no primitives are generated,
+  * meaning the whole pipeline (including rasterization) should be skipped.
++ * With a geometry shader, the shader of the hardware vertex stage is the
++ * rasterization variant of the geometry shader: the vertex shader runs as a
++ * compute job, which can be empty when the geometry shader reads nothing.
+  */
+ bool
+ panfrost_batch_skip_rasterization(struct panfrost_batch *batch)
+-- 
+2.47.3
+

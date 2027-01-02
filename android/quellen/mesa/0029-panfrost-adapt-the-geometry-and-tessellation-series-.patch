@@ -1,0 +1,309 @@
+From 38e162aca414e1bae8a98d4597970eff7894c827 Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:42:45 +0100
+Subject: [PATCH 29/35] panfrost: adapt the geometry and tessellation series to
+ Mesa 26.2.3
+
+- build the shaders of layered clears in NIR, as the TGSI ones of 26.2
+  have no lowered I/O, which the emulation expects
+- use the names and the shader key of 26.2
+
+---
+ src/gallium/drivers/panfrost/pan_context.c    |  4 +-
+ src/gallium/drivers/panfrost/pan_jm_poly.c    |  6 +-
+ src/gallium/drivers/panfrost/pan_jm_tess.c    |  4 +-
+ src/gallium/drivers/panfrost/pan_precomp.c    |  4 --
+ src/gallium/drivers/panfrost/pan_shader.c     | 21 ++++--
+ src/mesa/state_tracker/st_cb_clear.c          |  6 +-
+ src/mesa/state_tracker/st_nir.h               |  6 ++
+ src/mesa/state_tracker/st_nir_builtins.c      | 70 +++++++++++++++++++
+ .../compiler/bifrost/bifrost_compile.c        |  5 +-
+ src/poly/nir/poly_nir_lower_vs.c              |  2 +-
+ 10 files changed, 103 insertions(+), 25 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index 89e79ba29..6fda766bf 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -968,7 +968,7 @@ panfrost_get_query_result(struct pipe_context *pipe, struct pipe_query *q,
+ 
+    case PIPE_QUERY_PRIMITIVES_GENERATED: {
+       panfrost_flush_writer(ctx, rsrc, "Primitive count query");
+-      panfrost_resource_wait(rsrc, ctx, INT64_MAX, false);
++      panfrost_bo_wait(rsrc->bo, INT64_MAX, false);
+ 
+       const uint8_t *counters = rsrc->bo->ptr.cpu;
+       uint32_t gs_count;
+@@ -986,7 +986,7 @@ panfrost_get_query_result(struct pipe_context *pipe, struct pipe_query *q,
+       vresult->u64 = query->end - query->start;
+ 
+       if (rsrc) {
+-         panfrost_resource_wait(rsrc, ctx, INT64_MAX, false);
++         panfrost_bo_wait(rsrc->bo, INT64_MAX, false);
+          vresult->u64 += *(const uint32_t *)rsrc->bo->ptr.cpu;
+       }
+       break;
+diff --git a/src/gallium/drivers/panfrost/pan_jm_poly.c b/src/gallium/drivers/panfrost/pan_jm_poly.c
+index bdd8523d2..788bdd5c0 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_poly.c
++++ b/src/gallium/drivers/panfrost/pan_jm_poly.c
+@@ -346,7 +346,7 @@ poly_query_counter(struct panfrost_batch *batch,
+ {
+    struct panfrost_resource *rsrc = pan_resource(query->rsrc);
+ 
+-   panfrost_batch_write_rsrc(batch, rsrc);
++   panfrost_batch_write_rsrc(batch, rsrc, MESA_SHADER_VERTEX);
+    return rsrc->plane.base;
+ }
+ 
+@@ -413,8 +413,8 @@ poly_prepare_pre_gs(struct panfrost_batch *batch,
+          util_range_add(&rsrc->base, &rsrc->valid_buffer_range,
+                         target->buffer_offset,
+                         target->buffer_offset + target->buffer_size);
+-         panfrost_batch_write_rsrc(batch, rsrc);
+-         panfrost_batch_write_rsrc(batch, offset);
++         panfrost_batch_write_rsrc(batch, rsrc, MESA_SHADER_VERTEX);
++         panfrost_batch_write_rsrc(batch, offset, MESA_SHADER_VERTEX);
+ 
+          gp->xfb_base_original[i] = rsrc->plane.base + target->buffer_offset;
+          gp->xfb_size[i] = target->buffer_size;
+diff --git a/src/gallium/drivers/panfrost/pan_jm_tess.c b/src/gallium/drivers/panfrost/pan_jm_tess.c
+index 6a555f55a..878908350 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_tess.c
++++ b/src/gallium/drivers/panfrost/pan_jm_tess.c
+@@ -281,13 +281,13 @@ GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+    td->heap_size = panfrost_bo_size(heap);
+ 
+    /* The kernels write the heap and the tiler jobs read it. */
+-   panfrost_batch_write_bo(batch, heap);
++   panfrost_batch_write_bo(batch, heap, MESA_SHADER_VERTEX);
+ 
+    if (td->count_prims) {
+       struct panfrost_resource *rsrc =
+          pan_resource(ctx->prims_generated_query->rsrc);
+ 
+-      panfrost_batch_write_rsrc(batch, rsrc);
++      panfrost_batch_write_rsrc(batch, rsrc, MESA_SHADER_VERTEX);
+       td->prims_generated = rsrc->plane.base + PAN_QUERY_TESS_PRIMS_OFFSET;
+    }
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_precomp.c b/src/gallium/drivers/panfrost/pan_precomp.c
+index 9da495c5b..6f25d1f1a 100644
+--- a/src/gallium/drivers/panfrost/pan_precomp.c
++++ b/src/gallium/drivers/panfrost/pan_precomp.c
+@@ -240,10 +240,6 @@ GENX(panfrost_prepare_precomp_job)(struct panfrost_batch *batch,
+    if (!shader)
+       return (struct pan_ptr){0};
+ 
+-   /* A kernel whose size the GPU writes is not told how many workgroups
+-    * there are, so it can't be one that asks. */
+-   assert(!gpu_grid || !shader->info.cs.precomp_num_workgroups_mask);
+-
+    const size_t fau_size = BIFROST_PRECOMPILED_KERNEL_SYSVALS_SIZE + data_size;
+    struct pan_ptr push_uniforms =
+       pan_pool_alloc_aligned(&batch->pool.base, fau_size, 16);
+diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
+index 6e0f7aaeb..934fe76df 100644
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -110,18 +110,26 @@ make_compute_variant(nir_shader *nir)
+ }
+ 
+ static bool
+-lower_compute_vs_attrib_handle(nir_builder *b, nir_intrinsic_instr *intr,
+-                               void *data)
++lower_compute_vs_attrib(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ {
+    if (intr->intrinsic != nir_intrinsic_load_input)
+       return false;
+ 
++   b->cursor = nir_before_instr(&intr->instr);
++
+    /* Vertex attributes come from the attribute table, as for the hardware
+     * vertex stage. panfrost_nir_lower_res_indices() only does this for
+     * vertex and fragment shaders, and this one is compiled as a compute
+     * shader. */
+-   nir_intrinsic_set_base(
+-      intr, pan_res_handle(PAN_TABLE_ATTRIBUTE, nir_intrinsic_base(intr)));
++   nir_def *attrib = nir_load_attribute_pan(
++      b, intr->def.num_components, intr->def.bit_size,
++      nir_load_raw_vertex_id_pan(b), nir_load_instance_id(b),
++      intr->src[0].ssa,
++      .base = pan_res_handle(PAN_TABLE_ATTRIBUTE, nir_intrinsic_base(intr)),
++      .component = nir_intrinsic_component(intr),
++      .dest_type = nir_intrinsic_dest_type(intr),
++      .io_semantics = nir_intrinsic_io_semantics(intr));
++   nir_def_replace(&intr->def, attrib);
+    return true;
+ }
+ 
+@@ -186,9 +194,8 @@ widen_16bit_outputs(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ static void
+ panfrost_lower_compute_vs(nir_shader *nir)
+ {
+-   NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_compute_vs_attrib_handle,
+-            nir_metadata_all, NULL);
+-   NIR_PASS(_, nir, pan_nir_lower_vs_inputs);
++   NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_compute_vs_attrib,
++            nir_metadata_control_flow, NULL);
+ 
+    /* Attribute loads all start with the same vertex ID computation */
+    NIR_PASS(_, nir, nir_opt_cse);
+diff --git a/src/mesa/state_tracker/st_cb_clear.c b/src/mesa/state_tracker/st_cb_clear.c
+index 9d83ce478..9efaefaf9 100644
+--- a/src/mesa/state_tracker/st_cb_clear.c
++++ b/src/mesa/state_tracker/st_cb_clear.c
+@@ -161,8 +161,6 @@ set_vertex_shader(struct st_context *st)
+ static void
+ set_vertex_shader_layered(struct st_context *st)
+ {
+-   struct pipe_context *pipe = st->pipe;
+-
+    if (!st->screen->caps.vs_instanceid) {
+       assert(!"Got layered clear, but VS instancing is unsupported");
+       set_vertex_shader(st);
+@@ -175,8 +173,8 @@ set_vertex_shader_layered(struct st_context *st)
+       if (vs_layer) {
+          st->clear.vs_layered = make_nir_clear_vertex_shader(st, true);
+       } else {
+-         st->clear.vs_layered = util_make_layered_clear_helper_vertex_shader(pipe);
+-         st->clear.gs_layered = util_make_layered_clear_geometry_shader(pipe);
++         st->clear.vs_layered = st_nir_make_layered_clear_helper_vs(st);
++         st->clear.gs_layered = st_nir_make_layered_clear_gs(st);
+       }
+    }
+ 
+diff --git a/src/mesa/state_tracker/st_nir.h b/src/mesa/state_tracker/st_nir.h
+index 21150302e..96e9843a3 100644
+--- a/src/mesa/state_tracker/st_nir.h
++++ b/src/mesa/state_tracker/st_nir.h
+@@ -100,6 +100,12 @@ st_nir_make_passthrough_vs(struct st_context *st,
+ void *
+ st_nir_make_clearcolor_shader(struct st_context *st);
+ 
++void *
++st_nir_make_layered_clear_helper_vs(struct st_context *st);
++
++void *
++st_nir_make_layered_clear_gs(struct st_context *st);
++
+ struct nir_variable *
+ st_nir_state_variable_create(struct nir_shader *shader,
+                              const struct glsl_type *type,
+diff --git a/src/mesa/state_tracker/st_nir_builtins.c b/src/mesa/state_tracker/st_nir_builtins.c
+index 664209b91..43a1962ff 100644
+--- a/src/mesa/state_tracker/st_nir_builtins.c
++++ b/src/mesa/state_tracker/st_nir_builtins.c
+@@ -157,3 +157,73 @@ st_nir_make_clearcolor_shader(struct st_context *st)
+ 
+    return st_nir_finish_builtin_shader(st, b.shader);
+ }
++
++/**
++ * Make the vertex shader of a layered clear that goes through a geometry
++ * shader: the position, and the instance ID in the first generic varying.
++ */
++void *
++st_nir_make_layered_clear_helper_vs(struct st_context *st)
++{
++   nir_builder b = nir_builder_init_simple_shader(
++      MESA_SHADER_VERTEX, st->screen->nir_options[MESA_SHADER_VERTEX],
++      "layered clear helper VS");
++   b.shader->info.io_lowered = true;
++   b.shader->info.next_stage = MESA_SHADER_GEOMETRY;
++
++   nir_def *zero = nir_imm_int(&b, 0);
++   nir_def *pos = nir_load_input(&b, 4, 32, zero,
++                                 .io_semantics.location = VERT_ATTRIB_POS);
++
++   nir_store_output(&b, pos, zero,
++                    .src_type = nir_type_float32,
++                    .io_semantics.location = VARYING_SLOT_POS);
++   nir_store_output(&b, nir_load_instance_id(&b), zero,
++                    .src_type = nir_type_uint32,
++                    .io_semantics.location = VARYING_SLOT_VAR0);
++
++   return st_nir_finish_builtin_shader(st, b.shader);
++}
++
++/**
++ * Make the geometry shader of a layered clear: each instance of the quad goes
++ * to the layer of its index.
++ */
++void *
++st_nir_make_layered_clear_gs(struct st_context *st)
++{
++   nir_builder b = nir_builder_init_simple_shader(
++      MESA_SHADER_GEOMETRY, st->screen->nir_options[MESA_SHADER_GEOMETRY],
++      "layered clear GS");
++   nir_shader *nir = b.shader;
++
++   nir->info.io_lowered = true;
++   nir->info.gs.input_primitive = MESA_PRIM_TRIANGLES;
++   nir->info.gs.output_primitive = MESA_PRIM_TRIANGLE_STRIP;
++   nir->info.gs.vertices_in = 3;
++   nir->info.gs.vertices_out = 3;
++   nir->info.gs.invocations = 1;
++   nir->info.gs.active_stream_mask = 1;
++
++   nir_def *zero = nir_imm_int(&b, 0);
++
++   for (unsigned i = 0; i < 3; i++) {
++      nir_def *vertex = nir_imm_int(&b, i);
++      nir_def *pos = nir_load_per_vertex_input(
++         &b, 4, 32, vertex, zero, .io_semantics.location = VARYING_SLOT_POS);
++      nir_def *layer = nir_load_per_vertex_input(
++         &b, 1, 32, vertex, zero, .dest_type = nir_type_uint32,
++         .io_semantics.location = VARYING_SLOT_VAR0);
++
++      nir_store_output(&b, pos, zero,
++                       .src_type = nir_type_float32,
++                       .io_semantics.location = VARYING_SLOT_POS);
++      nir_store_output(&b, layer, zero,
++                       .src_type = nir_type_int32,
++                       .io_semantics.location = VARYING_SLOT_LAYER);
++      nir_emit_vertex(&b, 0);
++   }
++   nir_end_primitive(&b, 0);
++
++   return st_nir_finish_builtin_shader(st, nir);
++}
+diff --git a/src/panfrost/compiler/bifrost/bifrost_compile.c b/src/panfrost/compiler/bifrost/bifrost_compile.c
+index d3ec0ccb1..36ea18dd4 100644
+--- a/src/panfrost/compiler/bifrost/bifrost_compile.c
++++ b/src/panfrost/compiler/bifrost/bifrost_compile.c
+@@ -544,7 +544,7 @@ bi_emit_load_attr(bi_builder *b, nir_intrinsic_instr *instr)
+       if (b->shader->arch >= 9)
+          I->table = va_res_fold_table_idx(pan_res_handle_get_table(base));
+    } else {
+-      bi_index idx = bi_src_index(&instr->src[0]);
++      bi_index idx = bi_src_index(offset);
+ 
+       if (constant)
+          idx = bi_imm_u32(imm_index);
+@@ -1592,7 +1592,8 @@ bi_emit_intrinsic(bi_builder *b, nir_intrinsic_instr *instr)
+       /* handled later via load_fs_input */
+       break;
+    case nir_intrinsic_load_attribute_pan:
+-      assert(stage == MESA_SHADER_VERTEX);
++      /* A vertex shader may run as a compute job */
++      assert(stage == MESA_SHADER_VERTEX || stage == MESA_SHADER_COMPUTE);
+       bi_emit_load_attr(b, instr);
+       break;
+ 
+diff --git a/src/poly/nir/poly_nir_lower_vs.c b/src/poly/nir/poly_nir_lower_vs.c
+index 042f8f566..67cbc4df8 100644
+--- a/src/poly/nir/poly_nir_lower_vs.c
++++ b/src/poly/nir/poly_nir_lower_vs.c
+@@ -42,7 +42,7 @@ lower(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+    b->cursor = nir_before_instr(&intr->instr);
+ 
+    if (intr->intrinsic == nir_intrinsic_load_vertex_id ||
+-       intr->intrinsic == nir_intrinsic_load_raw_vertex_id) {
++       intr->intrinsic == nir_intrinsic_load_raw_vertex_id_pan) {
+       nir_def *id = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
+       nir_def_replace(&intr->def, poly_nir_load_vertex_id(b, id));
+       return true;
+-- 
+2.47.3
+

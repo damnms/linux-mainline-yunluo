@@ -1,0 +1,213 @@
+From 67ea9e6bce0bad16f9b950e7fe5b447ffb5f856e Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Thu, 3 Dec 2026 23:29:30 +0900
+Subject: [PATCH 09/35] panfrost: pass gl_Layer to fragment shaders in a
+ generic varying
+
+OpenGL ES requires a fragment shader reading gl_Layer to observe the
+32-bit value written by the geometry shader, even when that value is out
+of range for the framebuffer, and 0 when no pre-rasterization stage
+writes gl_Layer.
+
+Hardware vertex packets store VARYING_SLOT_LAYER as an 8-bit attribute,
+which truncates values above 255 and does not match the 32-bit fragment
+input lowering. When the rasterization variant of a geometry shader
+writes gl_Layer, also store it in the first unused generic varying slot
+(panfrost_gs_shader::layer_varying). Fragment shader compilation lowers
+VARYING_SLOT_LAYER reads to that generic varying slot, or to 0 when no
+bound geometry shader writes gl_Layer, and replaces any read of the
+unwritten generic slot with 0.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+(cherry picked from commit 081a61de83265577eeb8e4092466a220b4f235e6)
+---
+ src/gallium/drivers/panfrost/pan_context.h |  8 ++
+ src/gallium/drivers/panfrost/pan_poly.h    |  6 ++
+ src/gallium/drivers/panfrost/pan_shader.c  | 86 ++++++++++++++++++++++
+ 3 files changed, 100 insertions(+)
+
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index 95273a762..5b2387625 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -392,6 +392,10 @@ struct panfrost_fs_key {
+     * binaries compiled against different VS layouts.
+     */
+    struct pan_varying_layout vs_varying_layout;
++
++   /* The generic varying gl_Layer is read from (see
++    * panfrost_gs_shader::layer_varying), 0 when gl_Layer is 0. */
++   uint8_t layer_varying;
+ };
+ 
+ struct panfrost_vs_key {
+@@ -468,6 +472,10 @@ struct panfrost_uncompiled_shader {
+    /* Geometry shaders: the variants that emulate the stage, see pan_poly.h */
+    struct panfrost_gs_shader *gs;
+ 
++   /* On fragment shaders, the generic varying the linked geometry shader
++    * writes gl_Layer to (panfrost_gs_shader::layer_varying). */
++   uint8_t vs_layer_varying;
++
+    /* On fragments shaders, bit mask of varyings using noprespective
+     * interpolation, starting at VARYING_SLOT_VAR0 */
+    uint32_t noperspective_varyings;
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index 942c88407..e3a9911b4 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -57,6 +57,12 @@ struct panfrost_gs_shader {
+    /* The rasterization variant, a vertex shader. */
+    struct panfrost_uncompiled_shader *rast;
+ 
++   /* The generic varying the rasterization variant also writes gl_Layer to,
++    * 0 if it doesn't write gl_Layer. The vertex packets hold gl_Layer as an
++    * 8-bit attribute (hw_varying_slots in pan_nir_collect_varyings.c), and
++    * fragment shaders read the 32-bit value the geometry shader wrote. */
++   uint8_t layer_varying;
++
+    /* The compute variants, NULL when poly_nir_lower_gs() didn't make one. */
+    struct panfrost_uncompiled_shader *cs[PANFROST_GS_NUM_COMPUTE_VARIANTS];
+ };
+diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
+index 114498cb5..b03915fa5 100644
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -241,6 +241,38 @@ lower_poly_constants(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+    return true;
+ }
+ 
++/* gl_Layer of a fragment shader is the value the geometry shader wrote, out
++ * of range or not, which the rasterization variant copies to a generic
++ * varying (panfrost_gs_shader::layer_varying), and 0 when the hardware
++ * vertex stage doesn't write it. A varying of the fragment shader at the
++ * location of that copy has no writer, its value is undefined. */
++static bool
++lower_fs_layer_input(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const unsigned layer_varying = *(const uint8_t *)data;
++
++   if (intr->intrinsic != nir_intrinsic_load_input &&
++       intr->intrinsic != nir_intrinsic_load_interpolated_input)
++      return false;
++
++   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++
++   if (sem.location == VARYING_SLOT_LAYER && layer_varying) {
++      sem.location = layer_varying;
++      nir_intrinsic_set_io_semantics(intr, sem);
++      return true;
++   }
++
++   if (sem.location != VARYING_SLOT_LAYER &&
++       !(layer_varying && sem.location == layer_varying))
++      return false;
++
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def_replace(&intr->def, nir_imm_zero(b, intr->def.num_components,
++                                            intr->def.bit_size));
++   return true;
++}
++
+ static void
+ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
+                         struct util_debug_callback *dbg,
+@@ -298,6 +330,12 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
+                   key->fs.nr_cbufs_for_fragcolor);
+       }
+ 
++      if (s->info.inputs_read & VARYING_BIT_LAYER) {
++         NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_fs_layer_input,
++                  nir_metadata_control_flow, &key->fs.layer_varying);
++         nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
++      }
++
+       if (key->fs.sprite_coord_enable) {
+          NIR_PASS(_, s, nir_lower_texcoord_replace_late,
+                   key->fs.sprite_coord_enable,
+@@ -503,6 +541,15 @@ panfrost_build_fs_key(struct panfrost_context *ctx,
+    if (!key->clip_plane_enable)
+       key->vs_varying_layout = uncompiled->vs_varying_layout;
+ 
++   /* Vertex shaders don't write gl_Layer (no vs_layer_viewport), the
++    * rasterization variant of a geometry shader may. */
++   if (nir->info.inputs_read & VARYING_BIT_LAYER) {
++      const struct panfrost_uncompiled_shader *gs =
++         ctx->uncompiled[MESA_SHADER_GEOMETRY];
++
++      key->layer_varying = gs ? gs->gs->layer_varying : 0;
++   }
++
+    if (dev->arch <= 5) {
+       u_foreach_bit(i, (nir->info.outputs_read >> FRAG_RESULT_DATA0)) {
+          enum pipe_format fmt = PIPE_FORMAT_R8G8B8A8_UNORM;
+@@ -687,6 +734,9 @@ panfrost_default_shader_key(struct panfrost_uncompiled_shader *so)
+          key.fs.nr_cbufs_for_fragcolor = 1;
+ 
+       key.fs.vs_varying_layout = so->vs_varying_layout;
++
++      if (so->nir->info.inputs_read & VARYING_BIT_LAYER)
++         key.fs.layer_varying = so->vs_layer_varying;
+    }
+ 
+    return key;
+@@ -714,6 +764,25 @@ remove_gs_xfb_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+    return true;
+ }
+ 
++static bool
++copy_layer_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const uint8_t *layer_varying = data;
++
++   if (intr->intrinsic != nir_intrinsic_store_output ||
++       nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_LAYER)
++      return false;
++
++   b->cursor = nir_after_instr(&intr->instr);
++   nir_store_output(b, intr->src[0].ssa, intr->src[1].ssa,
++                    .write_mask = nir_intrinsic_write_mask(intr),
++                    .component = nir_intrinsic_component(intr),
++                    .src_type = nir_intrinsic_src_type(intr),
++                    .io_semantics.location = *layer_varying,
++                    .io_semantics.num_slots = 1);
++   return true;
++}
++
+ /* A shader made by the emulation of a stage, see pan_poly.h. It is compiled
+  * right away with the default key; a vertex shader gets more variants when
+  * it is linked. */
+@@ -786,6 +855,21 @@ panfrost_create_gs_variants(struct panfrost_context *ctx,
+ 
+    assert(rast->info.stage == MESA_SHADER_VERTEX);
+ 
++   /* gl_Layer also goes to the first generic varying the rasterization
++    * variant doesn't write, for fragment shaders (lower_fs_layer_input()).
++    * The output limits leave one free when gl_Layer is written. */
++   nir_shader_gather_info(rast, nir_shader_get_entrypoint(rast));
++   const uint32_t generic_outputs =
++      rast->info.outputs_written >> VARYING_SLOT_VAR0;
++
++   if ((rast->info.outputs_written & VARYING_BIT_LAYER) &&
++       ~generic_outputs != 0) {
++      gs->layer_varying = VARYING_SLOT_VAR0 + ffs(~generic_outputs) - 1;
++      NIR_PASS(_, rast, nir_shader_intrinsics_pass, copy_layer_output,
++               nir_metadata_control_flow, &gs->layer_varying);
++      nir_shader_gather_info(rast, nir_shader_get_entrypoint(rast));
++   }
++
+    /* The outputs of the rasterization variant are written with a zero base,
+     * the varying layout needs real ones. */
+    NIR_PASS(_, rast, nir_recompute_io_bases, nir_var_shader_out);
+@@ -1009,6 +1093,8 @@ panfrost_link_shader(struct pipe_context *pctx, void** handles)
+    else if (vs)
+       fs->vs_varying_layout = vs->vs_varying_layout;
+ 
++   fs->vs_layer_varying = gs ? gs->gs->layer_varying : 0;
++
+    simple_mtx_lock(&fs->lock);
+ 
+    struct panfrost_shader_key key = panfrost_default_shader_key(fs);
+-- 
+2.47.3
+

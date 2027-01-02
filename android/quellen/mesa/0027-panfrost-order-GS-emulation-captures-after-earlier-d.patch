@@ -1,0 +1,114 @@
+From 8d3d0c8b70d56e0e12ee6b03ff1a6459119a3f38 Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 20:15:17 +0900
+Subject: [PATCH 27/35] panfrost: order GS emulation captures after earlier
+ draws on v9
+
+The jobs that emulate geometry shaders on v9, which also capture the
+transform feedback of vertex shaders while geometry shaders are
+exposed, only wait for the last compute job of the batch. The vertex and
+tiler jobs of hardware draws queued earlier in the same batch wait for
+nothing but the previous tiler job, so the transform feedback job could
+store to a buffer that such a draw still reads as a vertex attribute,
+an index buffer, a uniform buffer or a texture of its vertex stage. The
+transform feedback job of jm_launch_xfb(), which the emulation replaces
+for vertex shaders, has the job barrier set, which keeps it behind such
+draws.
+
+Set the job barrier on the transform feedback job of the chain, the only
+job of it that stores to memory such a draw may read, in both the
+direct and the GPU-sized chains. The jobs in front of it keep running
+alongside earlier draws: they write memory of the draw itself, the
+transform feedback offsets and the query counters, which only the
+pre-GS jobs of the chains touch and which last_compute_job orders, and
+what shaders store to buffers and images, which a memory barrier orders
+by flushing the batch. The dependency on last_compute_job and the
+Suppress Prefetch rules of patched jobs are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 14fcc6fcc10f279b7aa214056e6397be83ca1525)
+---
+ src/gallium/drivers/panfrost/pan_jm_poly.c | 32 ++++++++++++++++------
+ 1 file changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_jm_poly.c b/src/gallium/drivers/panfrost/pan_jm_poly.c
+index 0cbdcb7b3..bdd8523d2 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_poly.c
++++ b/src/gallium/drivers/panfrost/pan_jm_poly.c
+@@ -12,7 +12,8 @@
+  * Geometry shaders on Valhall GPUs with a Job Manager frontend (v9), see
+  * pan_poly.h for the shaders. A draw with a geometry shader becomes a chain
+  * of jobs in the vertex/tiler/compute chain of the batch. "SP" is Suppress
+- * Prefetch, "d1"/"d2" are the dependency slots of the job header:
++ * Prefetch, "barrier" the job barrier, "d1"/"d2" are the dependency slots of
++ * the job header:
+  *
+  *    direct draw (the CPU knows the size of everything):
+  *
+@@ -32,9 +33,9 @@
+  *       [GS main]      COMPUTE, one workgroup per input primitive and
+  *                      instance, writes the index buffer of dynamic
+  *                      topologies, d2 = previous job
+- *       [XFB]          COMPUTE, one workgroup per vertex and instance of the
+- *                      rasterized draw, stores what transform feedback
+- *                      captures, d2 = previous job
++ *       [XFB]          COMPUTE (barrier), one workgroup per vertex and
++ *                      instance of the rasterized draw, stores what
++ *                      transform feedback captures, d2 = previous job
+  *       draw           MALLOC_VERTEX running the rasterization variant,
+  *                      d1 = last compute job (d2 chains the tiler jobs)
+  *
+@@ -65,7 +66,7 @@
+  *       [pre-GS]       COMPUTE (SP), d2 = previous job
+  *       [GS main]      COMPUTE (SP if more follows), d1 = setup,
+  *                      d2 = previous job
+- *       [XFB]          COMPUTE, d1 = setup, d2 = previous job
++ *       [XFB]          COMPUTE (barrier), d1 = setup, d2 = previous job
+  *       helper         COMPUTE panlib_draw_indirect_array_helper (SP),
+  *                      d2 = last compute job: completes the draw from
+  *                      poly_geometry_params::draw
+@@ -86,6 +87,19 @@
+  * in the batch (panfrost_jm_batch::last_compute_job): the job manager
+  * doesn't promise to run independent jobs in the order they were queued,
+  * and the chain may read what a transform feedback or compute job wrote.
++ * That orders the chain after the earlier chains and transform feedback jobs
++ * of the batch, but not after the hardware draws queued before it, whose
++ * vertex and tiler jobs only wait for the previous tiler job. The transform
++ * feedback job stores to buffers that such a draw may still be reading, as
++ * vertex attributes, indices, uniforms or textures of its vertex stage, so
++ * it has the job barrier set: it waits for every job queued before it in the
++ * batch, as the transform feedback job of jm_launch_xfb() does. The jobs in
++ * front of it write memory of the draw itself, the offsets of the transform
++ * feedback buffers and the counters of the queries, which only the pre-GS
++ * jobs of the chains touch, and what shaders store to buffers and images,
++ * which only a memory barrier orders against other draws
++ * (panfrost_memory_barrier() flushes the batch). They don't wait for the
++ * earlier draws.
+  *
+  * Memory: the CPU sizes every buffer of a draw with 64 bits and takes it
+  * from the invisible pool of the batch, the parameters from its pool. When
+@@ -1081,8 +1095,8 @@ poly_launch_direct(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+          if (prefix_sum)
+             dep = poly_prefix_sum(batch, pd, dep, false);
+       } else if (jobs[i].gpu) {
+-         dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, false, false, 0, dep,
+-                              &jobs[i], false);
++         dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, i == POLY_JOB_XFB,
++                              false, 0, dep, &jobs[i], false);
+       }
+    }
+ 
+@@ -1152,8 +1166,8 @@ poly_launch_gpu_sized(struct panfrost_batch *batch,
+       const unsigned dep1 = patched[i] ? setup : 0;
+       const unsigned dep2 = dep != setup || !patched[i] ? dep : 0;
+ 
+-      dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, false, i < last_patched,
+-                           dep1, dep2, &jobs[i], false);
++      dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, i == POLY_JOB_XFB,
++                           i < last_patched, dep1, dep2, &jobs[i], false);
+    }
+ 
+    batch->jm.last_compute_job = dep;
+-- 
+2.47.3
+

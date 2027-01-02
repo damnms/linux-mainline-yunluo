@@ -1,0 +1,60 @@
+From 391bd2b49340a66ba7bf3d10dba060b5283855ca Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 19:44:10 +0900
+Subject: [PATCH 24/35] panfrost: let the scratchpad of a batch grow
+
+The descriptors of precompiled kernels and compute dispatches take the
+scratchpad of the batch as soon as their job is made, sized for their
+own stack, while the local storage descriptor of the batch takes it when
+the batch is submitted. A job that needs more stack than the jobs that
+came before it, such as the tessellator kernel after the kernel that
+counts the indices of each patch, then got a scratchpad too small for it.
+
+Give such a job a new, larger scratchpad. The descriptors made before it
+keep the previous one, which the batch holds until it is done.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 9156b7878081e9ad45c76b1416c3202b0cd11897)
+---
+ src/gallium/drivers/panfrost/pan_job.c | 24 ++++++++++++++----------
+ 1 file changed, 14 insertions(+), 10 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_job.c b/src/gallium/drivers/panfrost/pan_job.c
+index 404a2f089..3fa7c6449 100644
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -426,17 +426,21 @@ panfrost_batch_get_scratchpad(struct panfrost_batch *batch,
+    unsigned size = pan_get_total_stack_size(size_per_thread, thread_tls_alloc,
+                                             core_id_range);
+ 
+-   if (batch->scratchpad) {
+-      assert(panfrost_bo_size(batch->scratchpad) >= size);
+-   } else {
+-      batch->scratchpad =
+-         panfrost_batch_create_bo(batch, size, PAN_BO_INVISIBLE,
+-                                  MESA_SHADER_VERTEX, "Thread local storage");
+-
+-      if (batch->scratchpad)
+-         panfrost_batch_add_bo(batch, batch->scratchpad, MESA_SHADER_FRAGMENT);
+-   }
++   if (batch->scratchpad && panfrost_bo_size(batch->scratchpad) >= size)
++      return batch->scratchpad;
++
++   /* A job may need more stack than the jobs that came before it, such as a
++    * precompiled kernel queued after a smaller one: it gets a larger
++    * scratchpad, and the descriptors that point to the previous one keep it,
++    * since the batch holds on to its BOs until it is done. */
++   struct panfrost_bo *bo =
++      panfrost_batch_create_bo(batch, size, PAN_BO_INVISIBLE,
++                               MESA_SHADER_VERTEX, "Thread local storage");
++   if (!bo)
++      return NULL;
+ 
++   panfrost_batch_add_bo(batch, bo, MESA_SHADER_FRAGMENT);
++   batch->scratchpad = bo;
+    return batch->scratchpad;
+ }
+ 
+-- 
+2.47.3
+

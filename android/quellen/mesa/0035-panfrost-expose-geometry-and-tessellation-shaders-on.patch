@@ -1,0 +1,99 @@
+From 187a792bc4faf1d33034ccdd3831b370287409dd Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:42:45 +0100
+Subject: [PATCH 35/35] panfrost: expose geometry and tessellation shaders on
+ v9
+
+This completes GL_ANDROID_extension_pack_es31a and OpenGL ES 3.2.
+PAN_MESA_DEBUG=nogs and notess hide the stages again.
+
+---
+ src/gallium/drivers/panfrost/pan_device.h | 6 ++----
+ src/gallium/drivers/panfrost/pan_screen.c | 6 +++---
+ src/gallium/drivers/panfrost/pan_screen.h | 5 ++---
+ src/panfrost/lib/pan_util.h               | 4 ++--
+ 4 files changed, 9 insertions(+), 12 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_device.h b/src/gallium/drivers/panfrost/pan_device.h
+index 1915f1eb8..384876c58 100644
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -217,13 +217,11 @@ pan_is_bifrost(const struct panfrost_device *dev)
+ }
+ 
+ /* Geometry shaders are emulated with compute jobs in front of the draw (see
+- * pan_poly.h), which is only wired up for the job chains of Valhall. With
+- * them, transform feedback is captured by the GPU, which keeps the offsets
+- * in the buffers and counts the primitives written. */
++ * pan_poly.h), which is only wired up for the job chains of Valhall. */
+ static inline bool
+ panfrost_has_geometry_shaders(const struct panfrost_device *dev)
+ {
+-   return dev->arch == 9 && (dev->debug & PAN_DBG_GS);
++   return dev->arch == 9 && !(dev->debug & PAN_DBG_NO_GS);
+ }
+ 
+ static inline uint64_t
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index 9231c0fba..9880db97b 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -63,8 +63,8 @@ static const struct debug_named_value panfrost_debug_options[] = {
+    {"yuv",        PAN_DBG_YUV,        "Tint YUV textures with blue for 1-plane and green for 2-plane"},
+    {"forcepack",  PAN_DBG_FORCE_PACK, "Pack AFBC textures progressively in the background"},
+    {"cs",         PAN_DBG_CS,         "Enable extra checks in command stream"},
+-   {"gs",         PAN_DBG_GS,         "Expose geometry shaders on v9, without layered rendering"},
+-   {"tess",       PAN_DBG_TESS,       "Expose tessellation shaders on v9, without transform feedback"},
++   {"nogs",       PAN_DBG_NO_GS,      "Don't expose geometry shaders and layered rendering on v9"},
++   {"notess",     PAN_DBG_NO_TESS,    "Don't expose tessellation shaders on v9"},
+    DEBUG_NAMED_VALUE_END
+ };
+ /* clang-format on */
+@@ -545,7 +545,7 @@ panfrost_get_dmabuf_modifier_planes(struct pipe_screen *pscreen, uint64_t modifi
+ static bool
+ panfrost_has_tessellation(const struct panfrost_device *dev)
+ {
+-   return dev->arch == 9 && (dev->debug & PAN_DBG_TESS);
++   return dev->arch == 9 && !(dev->debug & PAN_DBG_NO_TESS);
+ }
+ 
+ static void
+diff --git a/src/gallium/drivers/panfrost/pan_screen.h b/src/gallium/drivers/panfrost/pan_screen.h
+index fa3f17bef..0dcb8107a 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.h
++++ b/src/gallium/drivers/panfrost/pan_screen.h
+@@ -166,14 +166,13 @@ pan_device(struct pipe_screen *p)
+ 
+ /* Number of layers of a framebuffer that draws can reach. The JM backend of
+  * v9 renders each layer of a layered framebuffer (pan_jm.c) for the geometry
+- * shaders, which it only exposes with PAN_DBG_GS. Otherwise only the first
+- * layer is rendered.
++ * shaders it exposes. Otherwise only the first layer is rendered.
+  */
+ static inline unsigned
+ panfrost_fb_layer_count(const struct panfrost_device *dev,
+                         const struct pipe_framebuffer_state *fb)
+ {
+-   if (dev->arch != 9 || !(dev->debug & PAN_DBG_GS))
++   if (dev->arch != 9 || (dev->debug & PAN_DBG_NO_GS))
+       return 1;
+ 
+    return MAX2(util_framebuffer_get_num_layers(fb), 1);
+diff --git a/src/panfrost/lib/pan_util.h b/src/panfrost/lib/pan_util.h
+index 7e2b4a01c..bb1ce6efe 100644
+--- a/src/panfrost/lib/pan_util.h
++++ b/src/panfrost/lib/pan_util.h
+@@ -33,8 +33,8 @@
+ #define PAN_DBG_YUV        0x20000
+ #define PAN_DBG_FORCE_PACK 0x40000
+ #define PAN_DBG_CS         0x80000
+-#define PAN_DBG_GS         0x100000
+-#define PAN_DBG_TESS       0x200000
++#define PAN_DBG_NO_GS      0x100000
++#define PAN_DBG_NO_TESS    0x200000
+ 
+ struct pan_blendable_format;
+ 
+-- 
+2.47.3
+

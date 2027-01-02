@@ -1,0 +1,303 @@
+From 8454b264a6c32a0a45b69ed358d196abd6fc3aa6 Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 19:36:13 +0900
+Subject: [PATCH 19/35] panfrost: queue geometry shader draws once per layer on
+ v9
+
+When the geometry shader writes gl_Layer and the framebuffer is layered,
+the rasterization variant filters the primitives of a layer, and its
+draw becomes one MALLOC_VERTEX job per layer. Each job goes to the tiler
+context of its layer, with the layer in the layer_id sysval: the
+constant buffers of the stage are emitted again for each layer. When the
+GPU sizes the draw, the helper completes all of these jobs, and all of
+them but the last suppress prefetch, as for the other jobs a helper
+patches.
+
+Binding a framebuffer doesn't select vertex shader variants, so the
+variant is selected again at draw time when the framebuffer starts or
+stops being layered. A batch is split early enough to leave room for a
+job per layer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit b4552d0bb09a63d02ed6588aeb1eb195658ea95e)
+---
+ src/gallium/drivers/panfrost/pan_cmdstream.c |  27 ++++-
+ src/gallium/drivers/panfrost/pan_cmdstream.h |   4 +
+ src/gallium/drivers/panfrost/pan_jm_poly.c   | 100 +++++++++++++++----
+ src/gallium/drivers/panfrost/pan_poly.h      |   6 ++
+ src/gallium/drivers/panfrost/pan_shader.c    |  18 ++++
+ 5 files changed, 133 insertions(+), 22 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 4a73cf9f5..e6021e60f 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3489,6 +3489,17 @@ GENX(panfrost_emit_stage_uniforms)(struct panfrost_batch *batch,
+ }
+ #endif
+ 
++#if PAN_ARCH == 9
++void
++GENX(panfrost_emit_stage_consts)(struct panfrost_batch *batch,
++                                 mesa_shader_stage stage)
++{
++   batch->uniform_buffers[stage] = panfrost_emit_const_buf(
++      batch, stage, &batch->nr_uniform_buffers[stage],
++      &batch->push_uniforms[stage], &batch->nr_push_uniforms[stage]);
++}
++#endif
++
+ /* The primitive type the rasterizer gets for a draw of this mode */
+ static enum mesa_prim
+ panfrost_rast_prim(const struct panfrost_context *ctx, enum mesa_prim mode)
+@@ -3521,6 +3532,16 @@ panfrost_single_draw_poly(struct panfrost_batch *batch,
+ 
+    panfrost_update_active_prim(ctx, panfrost_rast_prim(ctx, info->mode));
+ 
++   /* Whether the rasterization variant filters the primitives of a layer
++    * depends on the framebuffer, which binding a framebuffer doesn't look
++    * at. */
++   if (ctx->prog[MESA_SHADER_GEOMETRY]->key.vs.layer_filter !=
++       panfrost_gs_layer_filter(ctx)) {
++      panfrost_update_shader_variant(ctx, MESA_SHADER_GEOMETRY);
++      ctx->dirty_shader[MESA_SHADER_GEOMETRY] |= PAN_DIRTY_STAGE_SHADER;
++      ctx->dirty_shader[MESA_SHADER_FRAGMENT] |= PAN_DIRTY_STAGE_SHADER;
++   }
++
+    ctx->vertex_count = draw->count;
+    ctx->instance_count = info->instance_count;
+    ctx->base_vertex = info->index_size ? draw->index_bias : 0;
+@@ -3771,8 +3792,10 @@ prepare_draw(struct pipe_context *pipe, enum mesa_prim prim)
+ 
+ #if PAN_ARCH <= 9
+    /* Jobs are numbered with 16 bits. A draw with a geometry shader queues a
+-    * chain of jobs (pan_jm_poly.c), which draw_count doesn't see. */
+-   if (unlikely(batch->jm.jobs.vtc_jc.job_index > UINT16_MAX - 64)) {
++    * chain of jobs (pan_jm_poly.c), which draw_count doesn't see, with a
++    * draw per layer of a layered framebuffer. */
++   if (unlikely(batch->jm.jobs.vtc_jc.job_index >
++                UINT16_MAX - 64 - (batch->jm.layers.count - 1))) {
+       batch = panfrost_get_fresh_batch_for_fbo(ctx, "Too many jobs");
+       if (!batch)
+          return NULL;
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.h b/src/gallium/drivers/panfrost/pan_cmdstream.h
+index 586fa5297..6f2c1a64b 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.h
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.h
+@@ -318,6 +318,10 @@ void GENX(panfrost_emit_variant_env)(struct panfrost_batch *batch,
+ 
+ void GENX(panfrost_emit_stage_uniforms)(struct panfrost_batch *batch,
+                                         mesa_shader_stage stage);
++/* Emit the constant buffers and FAUs of a stage again, for the sysvals that
++ * change from one job of a draw to the next (PAN_SYSVAL_LAYER_ID). */
++void GENX(panfrost_emit_stage_consts)(struct panfrost_batch *batch,
++                                      mesa_shader_stage stage);
+ #endif /* PAN_ARCH >= 9 */
+ 
+ static inline bool
+diff --git a/src/gallium/drivers/panfrost/pan_jm_poly.c b/src/gallium/drivers/panfrost/pan_jm_poly.c
+index 3d0ed6b08..523b28fa0 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_poly.c
++++ b/src/gallium/drivers/panfrost/pan_jm_poly.c
+@@ -64,6 +64,12 @@
+  *                      poly_geometry_params::draw
+  *       draw           MALLOC_VERTEX, d1 = helper
+  *
++ * When the geometry shader writes gl_Layer and the framebuffer is layered,
++ * the draw is one MALLOC_VERTEX job per layer, all depending on the job the
++ * draw depends on, each going to the tiler context of its layer and keeping
++ * the primitives of that layer (panfrost_vs_key::layer_filter). The helper
++ * completes all of them, and all but the last have SP.
++ *
+  * A job patched by an earlier one comes right after its patcher, or after
+  * jobs that have Suppress Prefetch set, and depends on the patcher: the job
+  * manager must not read a job descriptor before it is patched (the same
+@@ -862,17 +868,18 @@ poly_prefix_sum(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+    return poly_last_job(batch);
+ }
+ 
+-/* Complete the MALLOC_VERTEX job from poly_geometry_params::draw */
++/* Complete the MALLOC_VERTEX jobs of the draw, one per layer, from
++ * poly_geometry_params::draw */
+ static unsigned
+ poly_draw_helper(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+-                 uint64_t job, unsigned dep)
++                 uint64_t jobs, unsigned layers, unsigned dep)
+ {
+    const unsigned index_size = pd->rast_info.index_size;
+ 
+    const struct panlib_draw_indirect_array_helper_args args = {
+-      .jobs = job,
++      .jobs = jobs,
+       .job_stride = pan_size(MALLOC_VERTEX_JOB),
+-      .jobs_per_draw = 1,
++      .jobs_per_draw = layers,
+       .cmds = pd->gp_addr + offsetof(struct poly_geometry_params, draw),
+       .cmd_stride = 0,
+       .max_draw_count = 1,
+@@ -892,21 +899,61 @@ poly_draw_helper(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+    return poly_last_job(batch);
+ }
+ 
+-/* Queue the MALLOC_VERTEX job of the rasterization variant, depending on the
+- * job whose index is dep */
++/* The layers the draw is queued for: all the layers of the framebuffer when
++ * the rasterization variant keeps the primitives of one layer, the first one
++ * otherwise. */
++static unsigned
++poly_draw_layers(const struct panfrost_batch *batch)
++{
++   const struct panfrost_compiled_shader *rast =
++      batch->ctx->prog[MESA_SHADER_GEOMETRY];
++
++   return rast->key.vs.layer_filter ? batch->jm.layers.count : 1;
++}
++
++/* Queue the MALLOC_VERTEX jobs of the rasterization variant, one per layer,
++ * depending on the job whose index is dep. A helper that patches them comes
++ * right before them: all of them but the last suppress prefetch. */
+ static void
+ poly_queue_draw(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+-                const struct pan_ptr *job, unsigned dep)
++                const struct pan_ptr *jobs, unsigned layers, unsigned dep,
++                bool patched)
+ {
+-   struct panfrost_compiled_shader *rast =
+-      batch->ctx->prog[MESA_SHADER_GEOMETRY];
++   const mesa_shader_stage stage = MESA_SHADER_GEOMETRY;
++   struct panfrost_compiled_shader *rast = batch->ctx->prog[stage];
++   const uint32_t job_stride = pan_size(MALLOC_VERTEX_JOB);
++
++   /* The layer_id sysval changes from one layer to the next. The constants
++    * of the stage are put back afterwards. */
++   const uint64_t saved_ubos = batch->uniform_buffers[stage];
++   const unsigned saved_nr_ubos = batch->nr_uniform_buffers[stage];
++   const uint64_t saved_push = batch->push_uniforms[stage];
++   const unsigned saved_nr_push = batch->nr_push_uniforms[stage];
+ 
+    batch->indices = pd->rast_indices;
+-   GENX(jm_emit_malloc_vertex_job)(batch, &pd->rast_info, &pd->rast_draw,
+-                                   rast->info.vs.secondary_enable, job->cpu);
+ 
+-   pan_jc_add_job(&batch->jm.jobs.vtc_jc, MALI_JOB_TYPE_MALLOC_VERTEX, false,
+-                  false, dep, 0, job, false);
++   for (unsigned l = 0; l < layers; l++) {
++      const struct pan_ptr job = {
++         .cpu = (uint8_t *)jobs->cpu + ((size_t)l * job_stride),
++         .gpu = jobs->gpu + ((uint64_t)l * job_stride),
++      };
++
++      batch->jm.layers.current = l;
++      if (layers > 1)
++         GENX(panfrost_emit_stage_consts)(batch, stage);
++
++      GENX(jm_emit_malloc_vertex_job)(batch, &pd->rast_info, &pd->rast_draw,
++                                      rast->info.vs.secondary_enable, job.cpu);
++
++      pan_jc_add_job(&batch->jm.jobs.vtc_jc, MALI_JOB_TYPE_MALLOC_VERTEX,
++                     false, patched && l + 1 < layers, dep, 0, &job, false);
++   }
++
++   batch->jm.layers.current = 0;
++   batch->uniform_buffers[stage] = saved_ubos;
++   batch->nr_uniform_buffers[stage] = saved_nr_ubos;
++   batch->push_uniforms[stage] = saved_push;
++   batch->nr_push_uniforms[stage] = saved_nr_push;
+ }
+ 
+ /* The jobs of the chain in front of the draw, in the order they run */
+@@ -984,9 +1031,15 @@ poly_launch_direct(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+    batch->jm.last_compute_job = dep;
+ 
+    if (rasterize) {
+-      struct pan_ptr job =
+-         pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
+-      poly_queue_draw(batch, pd, &job, dep);
++      const unsigned layers = poly_draw_layers(batch);
++      struct pan_ptr draw_jobs = pan_pool_alloc_desc_array(
++         &batch->pool.base, layers, MALLOC_VERTEX_JOB);
++      if (!draw_jobs.cpu) {
++         mesa_loge("jm_poly_launch: out of memory for the draw");
++         return;
++      }
++
++      poly_queue_draw(batch, pd, &draw_jobs, layers, dep, false);
+    }
+ }
+ 
+@@ -1048,10 +1101,17 @@ poly_launch_gpu_sized(struct panfrost_batch *batch,
+    batch->jm.last_compute_job = dep;
+ 
+    if (rasterize) {
+-      struct pan_ptr job =
+-         pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
+-      const unsigned helper = poly_draw_helper(batch, pd, job.gpu, dep);
+-      poly_queue_draw(batch, pd, &job, helper);
++      const unsigned layers = poly_draw_layers(batch);
++      struct pan_ptr draw_jobs = pan_pool_alloc_desc_array(
++         &batch->pool.base, layers, MALLOC_VERTEX_JOB);
++      if (!draw_jobs.cpu) {
++         mesa_loge("jm_poly_launch: out of memory for the draw");
++         return;
++      }
++
++      const unsigned helper =
++         poly_draw_helper(batch, pd, draw_jobs.gpu, layers, dep);
++      poly_queue_draw(batch, pd, &draw_jobs, layers, helper, true);
+    }
+ }
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index b75d4ab24..9d327171c 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -228,4 +228,10 @@ struct panfrost_compiled_shader *
+ panfrost_gs_compute_variant(const struct panfrost_gs_shader *gs,
+                             enum panfrost_gs_variant variant);
+ 
++/* Whether the draws with the geometry shader of the context are queued once
++ * per layer of the framebuffer, each keeping the primitives of its layer
++ * (panfrost_vs_key::layer_filter): the geometry shader writes gl_Layer and
++ * the framebuffer is layered. */
++bool panfrost_gs_layer_filter(struct panfrost_context *ctx);
++
+ #endif
+diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
+index 2807f8bbf..300a49b7a 100644
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -634,6 +634,12 @@ panfrost_build_vs_key(struct panfrost_context *ctx,
+ 
+    assert(fs != NULL && "too early");
+    key->noperspective_varyings = fs->noperspective_varyings;
++
++   const struct panfrost_uncompiled_shader *gs =
++      ctx->uncompiled[MESA_SHADER_GEOMETRY];
++
++   if (gs && uncompiled == gs->gs->rast)
++      key->layer_filter = panfrost_gs_layer_filter(ctx);
+ }
+ 
+ static void
+@@ -1079,6 +1085,18 @@ panfrost_create_gs_variants(struct panfrost_context *ctx,
+    so->gs = gs;
+ }
+ 
++bool
++panfrost_gs_layer_filter(struct panfrost_context *ctx)
++{
++   const struct panfrost_uncompiled_shader *gs =
++      ctx->uncompiled[MESA_SHADER_GEOMETRY];
++
++   return gs &&
++          (gs->gs->rast->nir->info.outputs_written & VARYING_BIT_LAYER) &&
++          panfrost_fb_layer_count(pan_device(ctx->base.screen),
++                                  &ctx->pipe_framebuffer) > 1;
++}
++
+ struct panfrost_compiled_shader *
+ panfrost_gs_compute_variant(const struct panfrost_gs_shader *gs,
+                             enum panfrost_gs_variant variant)
+-- 
+2.47.3
+

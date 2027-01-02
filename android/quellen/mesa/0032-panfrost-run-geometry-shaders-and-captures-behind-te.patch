@@ -1,0 +1,1235 @@
+From 14dc71a9174195b839c7c7c5c33087cc03f5737d Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:42:45 +0100
+Subject: [PATCH 32/35] panfrost: run geometry shaders and captures behind
+ tessellation on v9
+
+Each draw the tessellator generates feeds a job chain of its own, in which
+the evaluation shader runs as a compute shader in front of the geometry
+shader. Transform feedback of an evaluation shader uses the same path with
+a passthrough geometry shader.
+
+For programs without these stages nothing gets more expensive:
+
+- variants of an evaluation or vertex shader which only the emulation
+  needs are made on first use
+- a vertex shader is captured as before, with the offset kept by the CPU.
+  The emulation only takes over when the result depends on the indices or
+  on the space left in a buffer
+
+---
+ src/gallium/drivers/panfrost/pan_cmdstream.c | 117 ++++++++---
+ src/gallium/drivers/panfrost/pan_context.c   |  56 ++---
+ src/gallium/drivers/panfrost/pan_context.h   |  17 +-
+ src/gallium/drivers/panfrost/pan_jm.h        |   6 +-
+ src/gallium/drivers/panfrost/pan_jm_poly.c   | 126 +++++++++---
+ src/gallium/drivers/panfrost/pan_jm_tess.c   |  70 +++++--
+ src/gallium/drivers/panfrost/pan_poly.h      |  97 ++++++---
+ src/gallium/drivers/panfrost/pan_shader.c    | 203 ++++++++++++++-----
+ 8 files changed, 502 insertions(+), 190 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 2c7f16e11..74b8ef1fd 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3080,7 +3080,8 @@ panfrost_statistics_record(struct panfrost_context *ctx,
+    if (!ctx->active_queries)
+       return;
+ 
+-   uint32_t prims = u_prims_for_vertices(info->mode, draw->count);
++   uint64_t prims = (uint64_t)u_prims_for_vertices(info->mode, draw->count) *
++                    info->instance_count;
+    ctx->prims_generated += prims;
+ 
+    if (!ctx->streamout.num_targets || gpu_xfb)
+@@ -3093,8 +3094,12 @@ panfrost_statistics_record(struct panfrost_context *ctx,
+ static void
+ panfrost_update_streamout_offsets(struct panfrost_context *ctx)
+ {
++   if (!ctx->streamout.num_targets)
++      return;
++
+    unsigned count =
+-      u_stream_outputs_for_vertices(ctx->active_prim, ctx->vertex_count);
++      u_stream_outputs_for_vertices(ctx->active_prim, ctx->vertex_count) *
++      ctx->instance_count;
+ 
+    for (unsigned i = 0; i < ctx->streamout.num_targets; ++i) {
+       if (!ctx->streamout.targets[i])
+@@ -3502,11 +3507,11 @@ GENX(panfrost_emit_stage_consts)(struct panfrost_batch *batch,
+ }
+ #endif
+ 
+-/* Whether a draw of this mode without a geometry shader captures transform
++/* Whether a draw of this mode without a geometry shader can capture transform
+  * feedback through the emulation of geometry shaders (pan_poly.h) */
+ static bool
+-panfrost_captures_vs_xfb(const struct panfrost_context *ctx,
+-                         enum mesa_prim mode)
++panfrost_can_emulate_vs_xfb(const struct panfrost_context *ctx,
++                            enum mesa_prim mode)
+ {
+ #if PAN_ARCH == 9
+    return ctx->streamout.num_targets &&
+@@ -3517,6 +3522,45 @@ panfrost_captures_vs_xfb(const struct panfrost_context *ctx,
+ #endif
+ }
+ 
++/* Whether it does. The transform feedback program captures lists that are not
++ * indexed and fit in the buffers, and is left to do so as long as the CPU
++ * knows the offsets in the buffers. */
++static bool
++panfrost_captures_vs_xfb(const struct panfrost_context *ctx,
++                         const struct pipe_draw_info *info,
++                         const struct pipe_draw_start_count_bias *draw)
++{
++   if (!panfrost_can_emulate_vs_xfb(ctx, info->mode))
++      return false;
++
++   if (info->index_size ||
++       (info->mode != MESA_PRIM_POINTS && info->mode != MESA_PRIM_LINES &&
++        info->mode != MESA_PRIM_TRIANGLES))
++      return true;
++
++   const struct pipe_stream_output_info *so =
++      &ctx->uncompiled[MESA_SHADER_VERTEX]->stream_output;
++   const uint64_t vertices =
++      (uint64_t)u_stream_outputs_for_vertices(info->mode, draw->count) *
++      info->instance_count;
++
++   for (unsigned i = 0; i < ctx->streamout.num_targets; i++) {
++      struct pipe_stream_output_target *target = ctx->streamout.targets[i];
++
++      if (!target)
++         continue;
++
++      if (pan_so_target(target)->gpu_offset)
++         return true;
++
++      if ((pan_so_target(target)->offset + vertices) * so->stride[i] * 4 >
++          target->buffer_size)
++         return true;
++   }
++
++   return false;
++}
++
+ /* The primitive type the rasterizer gets for a draw of this mode */
+ static enum mesa_prim
+ panfrost_rast_prim(const struct panfrost_context *ctx, enum mesa_prim mode)
+@@ -3538,6 +3582,19 @@ panfrost_rast_prim(const struct panfrost_context *ctx, enum mesa_prim mode)
+ }
+ 
+ #if PAN_ARCH == 9
++/* Whether the rasterization variant filters the primitives of a layer depends
++ * on the framebuffer, which binding a framebuffer doesn't look at. */
++static void
++panfrost_update_gs_layer_filter(struct panfrost_context *ctx)
++{
++   if (ctx->prog[MESA_SHADER_GEOMETRY]->key.vs.layer_filter !=
++       panfrost_gs_layer_filter(ctx)) {
++      panfrost_update_shader_variant(ctx, MESA_SHADER_GEOMETRY);
++      ctx->dirty_shader[MESA_SHADER_GEOMETRY] |= PAN_DIRTY_STAGE_SHADER;
++      ctx->dirty_shader[MESA_SHADER_FRAGMENT] |= PAN_DIRTY_STAGE_SHADER;
++   }
++}
++
+ /* A draw with a geometry shader bound, see pan_poly.h and pan_jm_poly.c */
+ static void
+ panfrost_single_draw_poly(struct panfrost_batch *batch,
+@@ -3549,15 +3606,7 @@ panfrost_single_draw_poly(struct panfrost_batch *batch,
+ 
+    panfrost_update_active_prim(ctx, panfrost_rast_prim(ctx, info->mode));
+ 
+-   /* Whether the rasterization variant filters the primitives of a layer
+-    * depends on the framebuffer, which binding a framebuffer doesn't look
+-    * at. */
+-   if (ctx->prog[MESA_SHADER_GEOMETRY]->key.vs.layer_filter !=
+-       panfrost_gs_layer_filter(ctx)) {
+-      panfrost_update_shader_variant(ctx, MESA_SHADER_GEOMETRY);
+-      ctx->dirty_shader[MESA_SHADER_GEOMETRY] |= PAN_DIRTY_STAGE_SHADER;
+-      ctx->dirty_shader[MESA_SHADER_FRAGMENT] |= PAN_DIRTY_STAGE_SHADER;
+-   }
++   panfrost_update_gs_layer_filter(ctx);
+ 
+    ctx->vertex_count = draw->count;
+    ctx->instance_count = info->instance_count;
+@@ -3635,11 +3684,7 @@ panfrost_single_draw_tess(struct panfrost_batch *batch,
+ {
+    struct panfrost_context *ctx = batch->ctx;
+ 
+-   if (unlikely(ctx->uncompiled[MESA_SHADER_GEOMETRY] ||
+-                !ctx->uncompiled[MESA_SHADER_TESS_EVAL]->tess->variant)) {
+-      mesa_loge("tessellated draw with a geometry shader, skipped");
+-      return;
+-   }
++   const bool has_gs = ctx->uncompiled[MESA_SHADER_GEOMETRY] != NULL;
+ 
+    if (unlikely(!ctx->uncompiled[MESA_SHADER_TESS_CTRL])) {
+       mesa_loge("tessellated draw without a tessellation control shader, "
+@@ -3651,6 +3696,9 @@ panfrost_single_draw_tess(struct panfrost_batch *batch,
+ 
+    panfrost_update_active_prim(ctx, panfrost_rast_prim(ctx, info->mode));
+ 
++   if (has_gs)
++      panfrost_update_gs_layer_filter(ctx);
++
+    ctx->vertex_count = draw->count;
+    ctx->instance_count = info->instance_count;
+    ctx->base_vertex = info->index_size ? draw->index_bias : 0;
+@@ -3681,16 +3729,30 @@ panfrost_single_draw_tess(struct panfrost_batch *batch,
+    panfrost_update_shader_state(batch, MESA_SHADER_TESS_EVAL);
+    ctx->dirty = dirty_3d;
+ 
++   if (has_gs) {
++      /* So does the geometry stage, see panfrost_single_draw_poly() */
++      ctx->dirty |= ctx->poly.dirty_3d;
++      panfrost_update_shader_state(batch, MESA_SHADER_GEOMETRY);
++      ctx->dirty = dirty_3d;
++   }
++
+    panfrost_update_shader_state(batch, MESA_SHADER_FRAGMENT);
+    panfrost_clean_state_3d(ctx);
+    ctx->poly.tess_dirty_3d = 0;
++   if (has_gs) {
++      ctx->poly.dirty_3d = 0;
++      ctx->dirty_shader[MESA_SHADER_GEOMETRY] = 0;
++   }
+    ctx->dirty_shader[MESA_SHADER_TESS_CTRL] = 0;
+    ctx->dirty_shader[MESA_SHADER_TESS_EVAL] = 0;
+ 
+-   /* Counting primitives is the only effect of the stages in front of the
+-    * rasterizer. */
++   /* Counting and capturing primitives are the only effects of the stages
++    * in front of the rasterizer. */
+    const bool rasterize = !panfrost_batch_skip_rasterization(batch);
+-   if (!rasterize && !td.count_prims)
++   const bool counts = ctx->active_queries && ctx->prims_generated_query;
++   const bool captures =
++      td.gs && td.gs->info.xfb && ctx->streamout.num_targets > 0;
++   if (!rasterize && !counts && !captures)
+       return;
+ 
+    GENX(jm_tess_launch)(batch, &td, rasterize);
+@@ -3739,7 +3801,7 @@ panfrost_single_draw_direct(struct panfrost_batch *batch,
+    unsigned vertex_count =
+       panfrost_draw_get_vertex_count(batch, info, draw, idvs);
+ 
+-   const bool capture_xfb = panfrost_captures_vs_xfb(ctx, info->mode);
++   const bool capture_xfb = panfrost_captures_vs_xfb(ctx, info, draw);
+ 
+    panfrost_statistics_record(ctx, info, draw, capture_xfb);
+ 
+@@ -3836,9 +3898,12 @@ prepare_draw(struct pipe_context *pipe, enum mesa_prim prim)
+ #if PAN_ARCH <= 9
+    /* Jobs are numbered with 16 bits. A draw with a geometry shader queues a
+     * chain of jobs (pan_jm_poly.c), which draw_count doesn't see, with a
+-    * draw per layer of a layered framebuffer. */
++    * draw per layer of a layered framebuffer. Behind the tessellator there
++    * is such a chain for each draw it generates (pan_jm_tess.c). */
++   const unsigned chains =
++      ctx->uncompiled[MESA_SHADER_TESS_EVAL] ? PAN_TESS_MAX_DRAWS : 1;
+    if (unlikely(batch->jm.jobs.vtc_jc.job_index >
+-                UINT16_MAX - 64 - (batch->jm.layers.count - 1))) {
++                UINT16_MAX - 64 - (chains * (batch->jm.layers.count + 9)))) {
+       batch = panfrost_get_fresh_batch_for_fbo(ctx, "Too many jobs");
+       if (!batch)
+          return NULL;
+@@ -3960,7 +4025,7 @@ panfrost_multi_draw_direct(struct pipe_context *pipe,
+        * batch */
+       if (i > 0 && (ctx->uncompiled[MESA_SHADER_GEOMETRY] ||
+                     ctx->uncompiled[MESA_SHADER_TESS_EVAL] ||
+-                    panfrost_captures_vs_xfb(ctx, info->mode))) {
++                    panfrost_can_emulate_vs_xfb(ctx, info->mode))) {
+          batch = prepare_draw(pipe, panfrost_rast_prim(ctx, info->mode));
+          if (!batch) {
+             mesa_loge("prepare_draw failed");
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index 6fda766bf..73f98592a 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -1060,44 +1060,31 @@ panfrost_stream_output_target_destroy(struct pipe_context *pctx,
+    ralloc_free(target);
+ }
+ 
+-/* Set the offset the GPU keeps for a stream output target. A resource that
+- * a batch may still read or write is not written in place, which would
+- * wait for the batch: a new one takes its place. */
+-static void
+-panfrost_streamout_reset_offset(struct panfrost_context *ctx,
+-                                struct panfrost_streamout_target *target,
+-                                uint32_t offset)
+-{
+-   if (target->offset_rsrc && !target->offset_rsrc_used) {
+-      pipe_buffer_write(&ctx->base, target->offset_rsrc, 0, sizeof(offset),
+-                        &offset);
+-      return;
+-   }
+-
+-   pipe_resource_reference(&target->offset_rsrc, NULL);
+-   target->offset_rsrc = pipe_buffer_create_with_data(
+-      &ctx->base, PIPE_BIND_CUSTOM, PIPE_USAGE_DEFAULT, sizeof(offset),
+-      &offset);
+-   target->offset_rsrc_used = false;
+-}
+-
+ /* The resource holding the offset capture has reached in the buffer of a
+- * stream output target, for a batch that reads and advances it. NULL if it
+- * can't be allocated. */
++ * stream output target, for a batch that reads and advances it. The first
++ * such batch after a reset takes over the offset the CPU kept until then, in
++ * a resource of its own: another batch may still use the last one. NULL if
++ * it can't be allocated. */
+ struct panfrost_resource *
+ panfrost_streamout_offset(struct panfrost_context *ctx,
+-                          struct pipe_stream_output_target *target)
++                          struct pipe_stream_output_target *target,
++                          unsigned stride_B)
+ {
+    struct panfrost_streamout_target *so = pan_so_target(target);
+ 
+-   /* Appending to a target that was never reset starts at its beginning */
+-   if (!so->offset_rsrc)
+-      panfrost_streamout_reset_offset(ctx, so, 0);
++   if (!so->gpu_offset) {
++      const uint32_t offset = so->offset * stride_B;
+ 
+-   if (!so->offset_rsrc)
+-      return NULL;
++      pipe_resource_reference(&so->offset_rsrc, NULL);
++      so->offset_rsrc = pipe_buffer_create_with_data(
++         &ctx->base, PIPE_BIND_CUSTOM, PIPE_USAGE_DEFAULT, sizeof(offset),
++         &offset);
++      if (!so->offset_rsrc)
++         return NULL;
++
++      so->gpu_offset = true;
++   }
+ 
+-   so->offset_rsrc_used = true;
+    return pan_resource(so->offset_rsrc);
+ }
+ 
+@@ -1113,17 +1100,10 @@ panfrost_set_stream_output_targets(struct pipe_context *pctx,
+ 
+    assert(num_targets <= ARRAY_SIZE(so->targets));
+ 
+-   const bool gpu_offsets =
+-      panfrost_has_geometry_shaders(pan_device(pctx->screen));
+-
+    for (unsigned i = 0; i < num_targets; i++) {
+       if (targets[i] && offsets[i] != -1) {
+          pan_so_target(targets[i])->offset = offsets[i];
+-
+-         if (gpu_offsets) {
+-            panfrost_streamout_reset_offset(ctx, pan_so_target(targets[i]),
+-                                            offsets[i]);
+-         }
++         pan_so_target(targets[i])->gpu_offset = false;
+       }
+ 
+       pipe_so_target_reference(&so->targets[i], targets[i]);
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index 1fe91b1d8..1c2b4367d 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -114,14 +114,14 @@ struct panfrost_streamout_target {
+    struct pipe_stream_output_target base;
+    uint32_t offset;
+ 
+-   /* With geometry shaders exposed (panfrost_has_geometry_shaders()), the
+-    * offset capture has reached in the buffer lives on the GPU: a 32-bit
+-    * byte offset from buffer_offset, which the jobs that capture read and
+-    * advance (pan_jm_poly.c). Created on first use, replaced when the
+-    * offset is reset after a batch used it, see
+-    * panfrost_streamout_offset(). */
++   /* Once a draw is captured through the emulation of geometry shaders, the
++    * offset capture has reached in the buffer lives on the GPU (gpu_offset),
++    * until it is reset: a 32-bit byte offset from buffer_offset, which the
++    * jobs that capture read and advance (pan_jm_poly.c), see
++    * panfrost_streamout_offset(). Before that it is in offset, in
++    * vertices. */
+    struct pipe_resource *offset_rsrc;
+-   bool offset_rsrc_used;
++   bool gpu_offset;
+ };
+ 
+ struct panfrost_streamout {
+@@ -631,7 +631,8 @@ pan_so_target(struct pipe_stream_output_target *target)
+ 
+ struct panfrost_resource *
+ panfrost_streamout_offset(struct panfrost_context *ctx,
+-                          struct pipe_stream_output_target *target);
++                          struct pipe_stream_output_target *target,
++                          unsigned stride_B);
+ 
+ struct pipe_context *panfrost_create_context(struct pipe_screen *screen,
+                                              void *priv, unsigned flags);
+diff --git a/src/gallium/drivers/panfrost/pan_jm.h b/src/gallium/drivers/panfrost/pan_jm.h
+index 91b3199d5..304f019de 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.h
++++ b/src/gallium/drivers/panfrost/pan_jm.h
+@@ -144,6 +144,7 @@ void GENX(jm_emit_malloc_vertex_job)(struct panfrost_batch *batch,
+                                      bool secondary_shader, void *job);
+ 
+ struct panfrost_poly_draw;
++struct panfrost_tess_draw;
+ 
+ bool GENX(jm_poly_prepare)(struct panfrost_batch *batch,
+                            const struct pipe_draw_info *info,
+@@ -155,10 +156,13 @@ bool GENX(jm_poly_prepare_xfb)(struct panfrost_batch *batch,
+                                const struct pipe_draw_start_count_bias *draw,
+                                struct panfrost_poly_draw *pd);
+ 
++bool GENX(jm_poly_prepare_generated)(struct panfrost_batch *batch,
++                                     const struct panfrost_tess_draw *td,
++                                     unsigned i, struct panfrost_poly_draw *pd);
++
+ void GENX(jm_poly_launch)(struct panfrost_batch *batch,
+                           struct panfrost_poly_draw *pd, bool rasterize);
+ 
+-struct panfrost_tess_draw;
+ 
+ bool GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+                            const struct pipe_draw_info *info,
+diff --git a/src/gallium/drivers/panfrost/pan_jm_poly.c b/src/gallium/drivers/panfrost/pan_jm_poly.c
+index 788bdd5c0..fa05870ae 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_poly.c
++++ b/src/gallium/drivers/panfrost/pan_jm_poly.c
+@@ -400,8 +400,12 @@ poly_prepare_pre_gs(struct panfrost_batch *batch,
+       for (unsigned i = 0; i < POLY_MAX_SO_BUFFERS; i++) {
+          struct pipe_stream_output_target *target =
+             i < ctx->streamout.num_targets ? ctx->streamout.targets[i] : NULL;
++
++         /* Only vertex shaders are captured with offsets of the CPU */
++         const unsigned stride =
++            ctx->uncompiled[MESA_SHADER_VERTEX]->stream_output.stride[i] * 4;
+          struct panfrost_resource *offset =
+-            target ? panfrost_streamout_offset(ctx, target) : NULL;
++            target ? panfrost_streamout_offset(ctx, target, stride) : NULL;
+ 
+          if (!offset) {
+             gp->xfb_size[i] = 0;
+@@ -616,14 +620,17 @@ poly_prepare(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+ {
+    struct panfrost_context *ctx = batch->ctx;
+ 
+-   struct poly_draw_size size;
+-   if (!poly_size_draw(pd, vs_outputs, &size)) {
++   /* The setup kernel checks that what a generated draw needs fits in the
++    * poly heap. */
++   struct poly_draw_size size = {0};
++   if (!pd->generated_draw && !poly_size_draw(pd, vs_outputs, &size)) {
+       mesa_loge("jm_poly_prepare: draw too large for the geometry shader "
+                 "emulation, skipped");
+       return false;
+    }
+ 
+-   if ((pd->gpu_params && !poly_prepare_heap(batch, pd, &size)) ||
++   if ((pd->gpu_params && !pd->generated_draw &&
++        !poly_prepare_heap(batch, pd, &size)) ||
+        !poly_prepare_vertex_params(batch, pd, vs_outputs, &size) ||
+        !poly_prepare_geometry_params(batch, pd, &size)) {
+       mesa_loge("jm_poly_prepare: out of memory for the geometry shader "
+@@ -688,7 +695,7 @@ GENX(jm_poly_prepare_xfb)(struct panfrost_batch *batch,
+    struct panfrost_uncompiled_shader *vs = ctx->uncompiled[MESA_SHADER_VERTEX];
+    const struct panfrost_gs_shader *gs =
+       panfrost_xfb_gs(ctx, vs, u_decomposed_prim(info->mode));
+-   struct panfrost_compiled_shader *capture_vs = panfrost_xfb_vs_variant(vs);
++   struct panfrost_compiled_shader *capture_vs = panfrost_xfb_vs_variant(ctx, vs);
+ 
+    if (!gs || !capture_vs)
+       return false;
+@@ -700,7 +707,8 @@ GENX(jm_poly_prepare_xfb)(struct panfrost_batch *batch,
+       .draw = draw,
+       .gs = gs,
+       .gs_stage = MESA_SHADER_VERTEX,
+-      .capture_vs = capture_vs,
++      .sw_vs = capture_vs,
++      .sw_vs_stage = MESA_SHADER_VERTEX,
+       .gpu_params = poly_needs_unroll(info, draw),
+       .xfb = true,
+       .count_emitted = ctx->active_queries && ctx->prims_emitted_query,
+@@ -711,6 +719,47 @@ GENX(jm_poly_prepare_xfb)(struct panfrost_batch *batch,
+    return poly_prepare(batch, pd, vs->xfb_vs->nir->info.outputs_written);
+ }
+ 
++/* Draw i of a tessellated draw is the input of its geometry shader, behind
++ * the compute variant of the evaluation shader. */
++bool
++GENX(jm_poly_prepare_generated)(struct panfrost_batch *batch,
++                                const struct panfrost_tess_draw *td,
++                                unsigned i, struct panfrost_poly_draw *pd)
++{
++   struct panfrost_context *ctx = batch->ctx;
++   struct panfrost_uncompiled_shader *tes =
++      ctx->uncompiled[MESA_SHADER_TESS_EVAL];
++
++   *pd = (struct panfrost_poly_draw){
++      .info = &td->generated_info,
++      .gs = td->gs,
++      .gs_stage = td->xfb ? MESA_SHADER_TESS_EVAL : MESA_SHADER_GEOMETRY,
++      .sw_vs = panfrost_tes_sw_variant(ctx, tes),
++      .sw_vs_stage = MESA_SHADER_TESS_EVAL,
++      .generated_draw =
++         td->out_draws + ((uint64_t)i * sizeof(struct poly_indirect_draw)),
++      .gpu_params = true,
++      .heap = td->heap,
++      .heap_base = td->heap_base,
++      .heap_size = td->heap_size,
++
++      /* What the evaluation shader generates is counted from the commands,
++       * see jm_tess_launch(). */
++      .count_prims =
++         !td->xfb && ctx->active_queries && ctx->prims_generated_query,
++      .xfb = td->gs->info.xfb && ctx->streamout.num_targets > 0,
++   };
++
++   pd->count_emitted =
++      pd->xfb && ctx->active_queries && ctx->prims_emitted_query;
++   pd->pre_gs = pd->count_prims || pd->xfb;
++
++   ctx->poly.tess_params =
++      td->tp_addr + ((uint64_t)i * sizeof(struct poly_tess_params));
++
++   return poly_prepare(batch, pd, tes->tess->sw_outputs);
++}
++
+ /* Fill the COMPUTE job of a compute variant: one 1x1x1 workgroup per item.
+  * The resources, FAUs and shader program descriptor are emitted for the
+  * variant (see panfrost_emit_variant_env()). A job whose workgroup counts
+@@ -755,24 +804,22 @@ poly_fill_compute_job(struct panfrost_batch *batch,
+ 
+ /* Allocate and fill the job of the compute variant of the vertex shader. Its
+  * descriptors are those of the vertex stage, attributes included, which the
+- * draw prepared. The variant that captures the transform feedback of a
+- * vertex shader is not the vertex stage of the draw, and gets descriptors
+- * of its own. Returns a null pointer if the variant does nothing. */
++ * draw prepared. Another shader in its place (panfrost_poly_draw::sw_vs) gets
++ * descriptors of its own. Returns a null pointer if the variant does nothing. */
+ static struct pan_ptr
+ poly_prepare_vs_job(struct panfrost_batch *batch,
+                     struct panfrost_poly_draw *pd)
+ {
+    struct panfrost_compiled_shader *vs =
+-      pd->capture_vs ? pd->capture_vs : batch->ctx->prog[MESA_SHADER_VERTEX];
+-   assert(vs->key.vs.compute);
++      pd->sw_vs ? pd->sw_vs : batch->ctx->prog[MESA_SHADER_VERTEX];
+ 
+    if (!vs->bin.gpu)
+       return (struct pan_ptr){0};
+ 
+    struct panfrost_variant_env env;
+ 
+-   if (pd->capture_vs) {
+-      GENX(panfrost_emit_variant_env)(batch, MESA_SHADER_VERTEX, vs, &env);
++   if (pd->sw_vs) {
++      GENX(panfrost_emit_variant_env)(batch, pd->sw_vs_stage, vs, &env);
+    } else {
+       env = (struct panfrost_variant_env){
+          .resources = panfrost_emit_resources(batch, MESA_SHADER_VERTEX),
+@@ -884,12 +931,41 @@ poly_unroll_restart(struct panfrost_batch *batch,
+  * setup job. */
+ static unsigned
+ poly_setup(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+-           uint64_t draw, uint64_t vs_job, uint64_t count_job, uint64_t gs_job,
+-           uint64_t xfb_job, unsigned dep)
++           uint64_t draw, uint64_t vs_job, uint64_t count_job, uint64_t pre_job,
++           uint64_t gs_job, uint64_t xfb_job, unsigned dep)
+ {
+    const struct poly_gs_info *gsi = &pd->gs->info;
+    const struct pipe_draw_info *info = pd->info;
+ 
++   /* The jobs it patches come right after it */
++   const enum panlib_barrier barrier =
++      (vs_job || count_job || pre_job || gs_job || xfb_job)
++         ? PANLIB_BARRIER_JM_SUPPRESS_PREFETCH
++         : PANLIB_BARRIER_NONE;
++
++   if (pd->generated_draw) {
++      const struct panlib_tess_gs_setup_jm_args args = {
++         .vp = pd->vp_addr,
++         .gp = pd->gp_addr,
++         .heap = pd->heap,
++         .draw = draw,
++         .vs_outputs = pd->vp.outputs,
++         .prim = info->mode,
++         .is_prefix_summing = pd->pre_gs && gsi->prefix_sum,
++         .max_indices = gsi->max_indices,
++         .shape = gsi->shape,
++         .vs_job = vs_job,
++         .gs_job = gs_job,
++         .count_job = count_job,
++         .pre_gs_job = pre_job,
++         .xfb_job = xfb_job,
++      };
++
++      panlib_tess_gs_setup_jm_struct(
++         batch, panlib_1d_with_jm_deps(1, 0, dep), barrier, args);
++      return poly_last_job(batch);
++   }
++
+    /* Unrolled indices are in the heap, with the index size of the draw */
+    const struct panlib_gs_setup_indirect_jm_args args = {
+       .vp = pd->vp_addr,
+@@ -911,12 +987,6 @@ poly_setup(struct panfrost_batch *batch, struct panfrost_poly_draw *pd,
+       .xfb_job = xfb_job,
+    };
+ 
+-   /* The jobs it patches come right after it */
+-   const enum panlib_barrier barrier =
+-      (vs_job || count_job || gs_job || xfb_job)
+-         ? PANLIB_BARRIER_JM_SUPPRESS_PREFETCH
+-         : PANLIB_BARRIER_NONE;
+-
+    panlib_gs_setup_indirect_jm_struct(
+       batch, panlib_1d_with_jm_deps(1, 0, dep), barrier, args);
+    return poly_last_job(batch);
+@@ -1122,11 +1192,15 @@ poly_launch_gpu_sized(struct panfrost_batch *batch,
+    struct pan_jc *jc = &batch->jm.jobs.vtc_jc;
+    unsigned dep = batch->jm.last_compute_job;
+ 
+-   const uint64_t draw = poly_unroll_restart(batch, pd, &dep);
++   const uint64_t draw = pd->generated_draw
++                            ? pd->generated_draw
++                            : poly_unroll_restart(batch, pd, &dep);
+ 
+    /* The jobs the setup kernel completes must exist before it is queued,
+     * and be queued right after it. The prefix sum and the pre-GS variant,
+-    * whose sizes are fixed, are not among them but sit between them. */
++    * whose sizes are fixed, are not among them but sit between them. The
++    * pre-GS variant of a generated draw is turned off when the heap is
++    * full, though. */
+    struct pan_ptr jobs[POLY_NUM_JOBS];
+    bool prefix_sum;
+    poly_prepare_jobs(batch, pd, rasterize, jobs, &prefix_sum);
+@@ -1134,14 +1208,16 @@ poly_launch_gpu_sized(struct panfrost_batch *batch,
+    const bool patched[POLY_NUM_JOBS] = {
+       [POLY_JOB_VS] = true,
+       [POLY_JOB_COUNT] = true,
++      [POLY_JOB_PRE] = pd->generated_draw != 0,
+       [POLY_JOB_MAIN] = true,
+       [POLY_JOB_XFB] = true,
+    };
+ 
+    const unsigned setup =
+       poly_setup(batch, pd, draw, jobs[POLY_JOB_VS].gpu,
+-                 jobs[POLY_JOB_COUNT].gpu, jobs[POLY_JOB_MAIN].gpu,
+-                 jobs[POLY_JOB_XFB].gpu, dep);
++                 jobs[POLY_JOB_COUNT].gpu,
++                 patched[POLY_JOB_PRE] ? jobs[POLY_JOB_PRE].gpu : 0,
++                 jobs[POLY_JOB_MAIN].gpu, jobs[POLY_JOB_XFB].gpu, dep);
+    dep = setup;
+ 
+    /* The last job the setup kernel completes. Until it is queued, the job
+diff --git a/src/gallium/drivers/panfrost/pan_jm_tess.c b/src/gallium/drivers/panfrost/pan_jm_tess.c
+index 878908350..af8703ae0 100644
+--- a/src/gallium/drivers/panfrost/pan_jm_tess.c
++++ b/src/gallium/drivers/panfrost/pan_jm_tess.c
+@@ -83,9 +83,6 @@ static_assert((uint64_t)POLY_TES_MAX_PATCHES_PER_DRAW *
+  * tessellator writes is backed by memory. */
+ #define PAN_TESS_HEAP_SIZE (128u * 1024 * 1024)
+ 
+-/* How many draws a tessellated draw may become: they all have to fit in the
+- * job chain of a batch, see prepare_draw(). That makes for 8M patches. */
+-#define PAN_TESS_MAX_DRAWS 16
+ 
+ static const uint32_t tess_vs_wg_size[3] = {1, 1, 1};
+ 
+@@ -130,14 +127,35 @@ GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+    const struct panfrost_tess_shader *tes =
+       ctx->uncompiled[MESA_SHADER_TESS_EVAL]->tess;
+    const uint32_t patch_size = ctx->tess.patch_vertices;
++   const enum mesa_prim out_prim = panfrost_tess_output_prim(tcs, tes);
++
++   /* With a geometry shader, that shader counts and captures what it emits */
++   const struct panfrost_gs_shader *gs = NULL;
++   bool xfb = false;
++
++   if (ctx->uncompiled[MESA_SHADER_GEOMETRY]) {
++      gs = ctx->uncompiled[MESA_SHADER_GEOMETRY]->gs;
++   } else if (ctx->streamout.num_targets) {
++      gs = panfrost_xfb_gs(ctx, ctx->uncompiled[MESA_SHADER_TESS_EVAL],
++                           out_prim);
++      xfb = gs != NULL;
++   }
+ 
+    *td = (struct panfrost_tess_draw){
+       .info = info,
+       .draw = draw,
+       .mode = MAX2(tcs->mode, tes->mode),
+-      .out_prim = panfrost_tess_output_prim(tcs, tes),
++      .out_prim = out_prim,
++      .generated_info =
++         {
++            .mode = out_prim,
++            .instance_count = 1,
++         },
+       .output_patch_size = tcs->output_patch_size,
+-      .count_prims = ctx->active_queries && ctx->prims_generated_query,
++      .gs = gs,
++      .xfb = xfb,
++      .count_prims =
++         (!gs || xfb) && ctx->active_queries && ctx->prims_generated_query,
+    };
+ 
+    /* Vertices that don't make a whole patch are dropped. */
+@@ -251,9 +269,12 @@ GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+       .points_mode = tcs->point_mode || tes->point_mode,
+       .isolines = td->mode == TESS_PRIMITIVE_ISOLINES,
+ 
+-      /* Without a geometry shader the winding is the tessellator's, and the
+-       * rasterizer is told (jm_tess_flips_front_face()). */
+-      .ccw = false,
++      /* The compute variant of the evaluation shader gives the triangles
++       * the winding of the shader: the tessellator makes counter-clockwise
++       * ones, and the kernel flips them if this is set. The hardware variant
++       * keeps the winding of the tessellator, and the rasterizer is told
++       * (jm_tess_flips_front_face()). */
++      .ccw = out_prim == MESA_PRIM_TRIANGLES && !tes->ccw,
+    };
+ 
+    assert((tcs->output_stride % 4) == 0 && "must be aligned");
+@@ -277,6 +298,7 @@ GENX(jm_tess_prepare)(struct panfrost_batch *batch,
+    td->tp_addr = tp_mem.gpu;
+    td->out_draws = out_draws.gpu;
+    td->draw_count = draw_count;
++   td->heap = heap_addr;
+    td->heap_base = heap->ptr.gpu;
+    td->heap_size = panfrost_bo_size(heap);
+ 
+@@ -407,11 +429,10 @@ tess_queue_draw(struct panfrost_batch *batch, struct panfrost_tess_draw *td,
+    const mesa_shader_stage hw_stage = MESA_SHADER_TESS_EVAL;
+    struct panfrost_compiled_shader *tes = ctx->prog[hw_stage];
+ 
+-   if (i > 0) {
+-      ctx->poly.tess_params =
+-         td->tp_addr + ((uint64_t)i * sizeof(struct poly_tess_params));
++   ctx->poly.tess_params =
++      td->tp_addr + ((uint64_t)i * sizeof(struct poly_tess_params));
++   if (i > 0)
+       GENX(panfrost_emit_stage_uniforms)(batch, hw_stage);
+-   }
+ 
+    struct pan_ptr job =
+       pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
+@@ -546,11 +567,28 @@ GENX(jm_tess_launch)(struct panfrost_batch *batch,
+ 
+    batch->jm.last_compute_job = dep;
+ 
+-   if (!rasterize)
+-      return;
++   /* The stages of a geometry shader wait for the last compute job, and
++    * become it. */
++   if (td->gs) {
++      const bool gs_rasterizes = rasterize && !td->xfb;
++
++      for (unsigned i = 0; i < td->draw_count; i++) {
++         struct panfrost_poly_draw pd;
++         if (!GENX(jm_poly_prepare_generated)(batch, td, i, &pd))
++            break;
++
++         /* The rasterization variant reads the parameters of this draw */
++         if (gs_rasterizes)
++            GENX(panfrost_emit_stage_uniforms)(batch, MESA_SHADER_GEOMETRY);
+ 
+-   for (unsigned i = 0; i < td->draw_count; i++)
+-      tess_queue_draw(batch, td, i, dep);
++         GENX(jm_poly_launch)(batch, &pd, gs_rasterizes);
++      }
++   }
++
++   if (rasterize && (!td->gs || td->xfb)) {
++      for (unsigned i = 0; i < td->draw_count; i++)
++         tess_queue_draw(batch, td, i, dep);
++   }
+ 
+    batch->ctx->poly.tess_params = td->tp_addr;
+ }
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index 4c21f0c84..201bf9cca 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -50,15 +50,22 @@ struct panfrost_uncompiled_shader;
+  * Transform feedback of a vertex shader
+  * =====================================
+  *
+- * While geometry shaders are exposed, the offsets in the transform feedback
+- * buffers live on the GPU, and the vertex shader captures through the same
+- * machinery, as PanVK does on v9: a geometry shader that passes the outputs
+- * of the vertex shader through (poly_nir_passthrough_gs()) is made for each
+- * decomposed primitive type the vertex shader is drawn with, and only its
+- * pre-GS and transform feedback variants run, after a compute variant of
+- * the vertex shader that writes the outputs transform feedback reads. That
+- * handles indexed draws, strips and primitive restart, and stops at the end
+- * of the buffers. The draw itself is the usual hardware draw of the vertex
++ * The transform feedback program of a vertex shader (pan_nir_lower_xfb())
++ * captures lists that are not indexed and fit in the buffers, with offsets
++ * the CPU keeps. While geometry shaders are exposed, all the draws are
++ * valid, and the others are captured through the same machinery as a
++ * geometry shader, as PanVK does on v9: a geometry shader that passes the
++ * outputs of the vertex shader through (poly_nir_passthrough_gs()) is made
++ * for each decomposed primitive type the vertex shader is drawn with, and
++ * only its pre-GS and transform feedback variants run, after a compute
++ * variant of the vertex shader that writes the outputs transform feedback
++ * reads. That handles indexed draws, strips and primitive restart, and stops
++ * at the end of the buffers. From then on the GPU keeps the offsets, until
++ * they are reset (panfrost_streamout_offset()). The draw itself is the usual
++ * hardware draw of the vertex shader. Those shaders are made on first use.
++ *
++ * The transform feedback of a tessellation evaluation shader always goes
++ * that way, with its compute variant in the place of the one of the vertex
+  * shader.
+  */
+ 
+@@ -108,6 +115,11 @@ struct panfrost_gs_shader {
+  *    which is where it fetches the tessellation coordinate and the outputs of
+  *    the control shader from.
+  *
++ * With a geometry shader, each generated draw is the input of a geometry
++ * shader instead (pan_jm_poly.c), and the compute variant of the evaluation
++ * shader takes the place of the one of the vertex shader: it runs for each
++ * index of the draw and writes its outputs to memory.
++ *
+  * Each variant is a shader of its own, made when the CSO is created. The
+  * hardware variant of the evaluation shader is a vertex shader with its own
+  * varying layout, which the fragment shader is linked against. The control
+@@ -130,9 +142,14 @@ struct panfrost_tess_shader {
+    uint64_t per_vertex_outputs;
+ 
+    /* The compute variant of a control shader, the hardware variant (a
+-    * vertex shader) of an evaluation shader. An evaluation shader linked
+-    * with a geometry shader has none. */
++    * vertex shader) of an evaluation shader. */
+    struct panfrost_uncompiled_shader *variant;
++
++   /* The compute variant of an evaluation shader, for geometry shaders and
++    * transform feedback, and the outputs it writes, packed in location
++    * order. The variants of an evaluation shader are made on first use. */
++   struct panfrost_uncompiled_shader *sw_variant;
++   uint64_t sw_outputs;
+ };
+ 
+ /* The primitives the tessellator generates */
+@@ -148,6 +165,10 @@ panfrost_tess_output_prim(const struct panfrost_tess_shader *tcs,
+       return MESA_PRIM_TRIANGLES;
+ }
+ 
++/* How many draws a tessellated draw may become: they all have to fit in the
++ * job chain of a batch, see prepare_draw(). That makes for 8M patches. */
++#define PAN_TESS_MAX_DRAWS 16
++
+ /* One tessellated draw of the application, on its way through the job chain
+  * (pan_jm_tess.c). */
+ struct panfrost_tess_draw {
+@@ -159,6 +180,9 @@ struct panfrost_tess_draw {
+    enum tess_primitive_mode mode;
+    enum mesa_prim out_prim;
+ 
++   /* The draws of the tessellator as the input of a geometry shader */
++   struct pipe_draw_info generated_info;
++
+    /* Size of the output patch, the workgroup size of the control shader */
+    unsigned output_patch_size;
+ 
+@@ -183,7 +207,14 @@ struct panfrost_tess_draw {
+     * VkDrawIndexedIndirectCommand */
+    uint64_t out_draws;
+ 
+-   /* The poly heap, where the indices and domain points go */
++   /* The geometry shader of the draw, or the one that captures the transform
++    * feedback of the evaluation shader (xfb), if any */
++   const struct panfrost_gs_shader *gs;
++   bool xfb;
++
++   /* The poly heap, where the indices and domain points go: its struct
++    * poly_heap, its base and its size */
++   uint64_t heap;
+    uint64_t heap_base;
+    uint32_t heap_size;
+ };
+@@ -198,23 +229,31 @@ struct panfrost_poly_draw {
+    const struct panfrost_gs_shader *gs;
+ 
+    /* The stage whose resources the compute variants of the geometry shader
+-    * use: the geometry stage, or the vertex stage for the geometry shader
+-    * that captures the transform feedback of a vertex shader, which uses
+-    * none. */
++    * use: the geometry stage, or the captured stage for the geometry shader
++    * that captures the transform feedback of a vertex or evaluation shader,
++    * which uses none. */
+    mesa_shader_stage gs_stage;
+ 
+-   /* For the transform feedback of a vertex shader, its compute variant.
+-    * Otherwise the compute variant of the vertex shader is the vertex
+-    * stage of the draw. */
+-   struct panfrost_compiled_shader *capture_vs;
++   /* What runs in front of the geometry shader when it is not the vertex
++    * stage of the draw, and the stage whose resources it uses: the compute
++    * variant of a vertex shader that captures its transform feedback, or the
++    * one of an evaluation shader. */
++   struct panfrost_compiled_shader *sw_vs;
++   mesa_shader_stage sw_vs_stage;
++
++   /* For a draw the tessellator generates, the address of its command,
++    * VkDrawIndexedIndirectCommand. Its indices are only read by the
++    * evaluation shader, through its tessellation parameters. */
++   uint64_t generated_draw;
+ 
+    /* The GPU fills the vertex and geometry parameters and sizes the jobs of
+     * the draw: primitive restart is unrolled first. */
+    bool gpu_params;
+ 
+    /* With gpu_params, the memory the GPU allocates the buffers of the draw
+-    * from: the GPU address of its struct poly_heap, and its base and size,
+-    * which cover the worst case. */
++    * from: the GPU address of its struct poly_heap, and its base and size.
++    * They cover the worst case, but for generated draws, which share the
++    * poly heap with the tessellator. */
+    uint64_t heap;
+    uint64_t heap_base;
+    uint32_t heap_size;
+@@ -262,16 +301,22 @@ panfrost_gs_compute_variant(const struct panfrost_gs_shader *gs,
+  * the framebuffer is layered. */
+ bool panfrost_gs_layer_filter(struct panfrost_context *ctx);
+ 
+-/* For a vertex shader that captures transform feedback, the geometry shader
+- * that captures it for draws whose primitive type decomposes into prim,
+- * made on first use, and the compute variant of the vertex shader that runs
+- * in front of it. NULL if the vertex shader doesn't capture that way, or
++/* For a vertex or evaluation shader that captures transform feedback, the
++ * geometry shader that captures it for draws whose primitive type decomposes
++ * into prim, made on first use, and the compute variant of the vertex shader
++ * that runs in front of it. NULL if the shader doesn't capture that way, or
+  * if the geometry shader can't be made. */
+ const struct panfrost_gs_shader *
+ panfrost_xfb_gs(struct panfrost_context *ctx,
+                 struct panfrost_uncompiled_shader *vs, enum mesa_prim prim);
+ 
+ struct panfrost_compiled_shader *
+-panfrost_xfb_vs_variant(struct panfrost_uncompiled_shader *vs);
++panfrost_xfb_vs_variant(struct panfrost_context *ctx,
++                        struct panfrost_uncompiled_shader *vs);
++
++/* The compute variant of a tessellation evaluation shader */
++struct panfrost_compiled_shader *
++panfrost_tes_sw_variant(struct panfrost_context *ctx,
++                        struct panfrost_uncompiled_shader *tes);
+ 
+ #endif
+diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
+index 934fe76df..57d9d6a05 100644
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -760,6 +760,10 @@ panfrost_bind_shader_state(struct pipe_context *pctx, void *hwcso,
+       panfrost_update_shader_variant(ctx, type);
+ }
+ 
++static struct panfrost_uncompiled_shader *
++panfrost_tes_hw_variant(struct panfrost_context *ctx,
++                        struct panfrost_uncompiled_shader *so);
++
+ void
+ panfrost_update_shader_variant(struct panfrost_context *ctx,
+                                mesa_shader_stage type)
+@@ -793,10 +797,18 @@ panfrost_update_shader_variant(struct panfrost_context *ctx,
+     * rasterization variant, a tessellation evaluation shader by its hardware
+     * variant: the hardware vertex stage of their draws. */
+    struct panfrost_uncompiled_shader *uncompiled = ctx->uncompiled[type];
+-   if (type == MESA_SHADER_GEOMETRY)
++   if (type == MESA_SHADER_GEOMETRY) {
+       uncompiled = uncompiled->gs->rast;
+-   else if (type == MESA_SHADER_TESS_EVAL)
+-      uncompiled = uncompiled->tess->variant;
++   } else if (type == MESA_SHADER_TESS_EVAL) {
++      /* In front of a geometry shader it is the compute variant, which has
++       * no key. */
++      if (ctx->uncompiled[MESA_SHADER_GEOMETRY]) {
++         ctx->prog[type] = panfrost_tes_sw_variant(ctx, uncompiled);
++         return;
++      }
++
++      uncompiled = panfrost_tes_hw_variant(ctx, uncompiled);
++   }
+ 
+    if (!uncompiled) {
+       ctx->prog[type] = NULL;
+@@ -844,8 +856,10 @@ panfrost_bind_fs_state(struct pipe_context *pctx, void *hwcso)
+    /* Vertex shaders are linked with fragment shaders */
+    struct panfrost_context *ctx = pan_context(pctx);
+    panfrost_update_shader_variant(ctx, MESA_SHADER_VERTEX);
+-   panfrost_update_shader_variant(ctx, MESA_SHADER_TESS_EVAL);
+-   panfrost_update_shader_variant(ctx, MESA_SHADER_GEOMETRY);
++   if (ctx->uncompiled[MESA_SHADER_TESS_EVAL])
++      panfrost_update_shader_variant(ctx, MESA_SHADER_TESS_EVAL);
++   if (ctx->uncompiled[MESA_SHADER_GEOMETRY])
++      panfrost_update_shader_variant(ctx, MESA_SHADER_GEOMETRY);
+ }
+ 
+ static void
+@@ -857,10 +871,13 @@ panfrost_bind_gs_state(struct pipe_context *pctx, void *hwcso)
+ 
+    /* The vertex shader runs as a compute job in front of a geometry shader,
+     * and the hardware vertex stage the fragment shader is linked with is the
+-    * rasterization variant of the geometry shader. */
++    * rasterization variant of the geometry shader. So does a tessellation
++    * evaluation shader. */
+    panfrost_update_shader_variant(ctx, MESA_SHADER_VERTEX);
++   panfrost_update_shader_variant(ctx, MESA_SHADER_TESS_EVAL);
+    panfrost_update_shader_variant(ctx, MESA_SHADER_FRAGMENT);
+    ctx->dirty_shader[MESA_SHADER_VERTEX] |= PAN_DIRTY_STAGE_SHADER;
++   ctx->dirty_shader[MESA_SHADER_TESS_EVAL] |= PAN_DIRTY_STAGE_SHADER;
+    ctx->dirty_shader[MESA_SHADER_FRAGMENT] |= PAN_DIRTY_STAGE_SHADER;
+ }
+ 
+@@ -1175,17 +1192,47 @@ panfrost_create_tess_variant(struct panfrost_context *ctx,
+ 
+       make_compute_variant(nir);
+       nir->info.workgroup_size[0] = tess->output_patch_size;
++      tess->variant = panfrost_create_emulation_shader(ctx, nir);
+    } else {
+       assert(nir->info.stage == MESA_SHADER_TESS_EVAL);
++      ralloc_free(nir);
++   }
+ 
+-      /* Linked with a geometry shader, the outputs are those that shader
+-       * reads, gl_Position included, and the draws are not supported (see
+-       * panfrost_single_draw_tess()): there is no hardware variant. */
+-      if (nir->info.next_stage == MESA_SHADER_GEOMETRY) {
+-         ralloc_free(nir);
+-         so->tess = tess;
+-         return;
+-      }
++   so->tess = tess;
++
++   /* The variant the program is going to draw with. Separate programs may
++    * need the other one, which is made when they do. */
++   if (so->nir->info.stage == MESA_SHADER_TESS_EVAL) {
++      if (so->nir->info.next_stage == MESA_SHADER_GEOMETRY)
++         panfrost_tes_sw_variant(ctx, so);
++      else
++         panfrost_tes_hw_variant(ctx, so);
++   }
++}
++
++static void
++drop_xfb_info(nir_shader *nir)
++{
++   nir->info.has_transform_feedback_varyings = false;
++   ralloc_free(nir->xfb_info);
++   nir->xfb_info = NULL;
++   memset(nir->info.xfb_stride, 0, sizeof(nir->info.xfb_stride));
++}
++
++/* The hardware variant of a tessellation evaluation shader, see pan_poly.h */
++static struct panfrost_uncompiled_shader *
++panfrost_tes_hw_variant(struct panfrost_context *ctx,
++                        struct panfrost_uncompiled_shader *so)
++{
++   struct panfrost_tess_shader *tess = so->tess;
++
++   simple_mtx_lock(&so->lock);
++
++   if (!tess->variant) {
++      nir_shader *nir = nir_shader_clone(NULL, so->nir);
++
++      /* Transform feedback is captured by the compute variant */
++      drop_xfb_info(nir);
+ 
+       /* The variant is a vertex shader, where the per-vertex inputs of an
+        * evaluation shader are not valid declarations, and nothing refers to
+@@ -1204,10 +1251,56 @@ panfrost_create_tess_variant(struct panfrost_context *ctx,
+ 
+       NIR_PASS(_, nir, nir_recompute_io_bases, nir_var_shader_out);
+       NIR_PASS(_, nir, nir_opt_constant_folding);
++
++      tess->variant = panfrost_create_emulation_shader(ctx, nir);
+    }
+ 
+-   tess->variant = panfrost_create_emulation_shader(ctx, nir);
+-   so->tess = tess;
++   struct panfrost_uncompiled_shader *variant = tess->variant;
++
++   simple_mtx_unlock(&so->lock);
++   return variant;
++}
++
++struct panfrost_compiled_shader *
++panfrost_tes_sw_variant(struct panfrost_context *ctx,
++                        struct panfrost_uncompiled_shader *so)
++{
++   struct panfrost_tess_shader *tess = so->tess;
++
++   simple_mtx_lock(&so->lock);
++
++   if (!tess->sw_variant) {
++      nir_shader *nir = nir_shader_clone(NULL, so->nir);
++
++      drop_xfb_info(nir);
++
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, widen_16bit_outputs,
++               nir_metadata_control_flow, NULL);
++
++      /* The geometry shader reads the ID of the patch as its primitive ID,
++       * from an output the evaluation shader writes when it knows what
++       * follows. */
++      nir->info.next_stage = MESA_SHADER_GEOMETRY;
++
++      /* One invocation per index of the generated draw: the index is read
++       * from the buffer the tessellator wrote, and the outputs go to the
++       * buffer the geometry shader reads its inputs from. */
++      NIR_PASS(_, nir, poly_nir_lower_tes, false);
++      tess->sw_outputs = nir->info.outputs_written;
++      NIR_PASS(_, nir, poly_nir_lower_vs_before_gs);
++
++      NIR_PASS(_, nir, nir_remove_dead_variables,
++               nir_var_shader_in | nir_var_shader_out, NULL);
++      NIR_PASS(_, nir, nir_opt_constant_folding);
++
++      make_compute_variant(nir);
++      tess->sw_variant = panfrost_create_emulation_shader(ctx, nir);
++   }
++
++   struct panfrost_uncompiled_shader *variant = tess->sw_variant;
++
++   simple_mtx_unlock(&so->lock);
++   return util_dynarray_begin(&variant->variants);
+ }
+ 
+ static bool
+@@ -1246,14 +1339,13 @@ collect_xfb_gs_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+    return false;
+ }
+ 
+-/* Prepare a vertex shader that captures transform feedback to do it like a
+- * geometry shader does (pan_poly.h): the key of the geometry shader that
+- * passes its outputs through, and its compute variant. nir is the shader
+- * with its I/O lowered and its transform feedback stores still there. */
++/* Prepare a vertex or tessellation evaluation shader that captures transform
++ * feedback to do it like a geometry shader does (pan_poly.h): make the key
++ * of the geometry shader that passes its outputs through. nir is the shader
++ * with its I/O lowered and its transform feedback information still there. */
+ static void
+-panfrost_create_xfb_capture(struct panfrost_context *ctx,
+-                            struct panfrost_uncompiled_shader *so,
+-                            const nir_shader *nir)
++panfrost_create_xfb_gs_key(struct panfrost_uncompiled_shader *so,
++                           const nir_shader *nir)
+ {
+    const uint16_t output_count = nir->xfb_info->output_count;
+    const size_t key_size = poly_passthrough_gs_key_size(output_count);
+@@ -1286,22 +1378,6 @@ panfrost_create_xfb_capture(struct panfrost_context *ctx,
+ 
+    so->xfb_gs_key = key;
+    so->xfb_gs_key_size = key_size;
+-
+-   /* The compute variant writes every output, the ones only transform
+-    * feedback reads included, to memory. */
+-   nir_shader *vs = nir_shader_clone(NULL, nir);
+-   vs->info.next_stage = MESA_SHADER_GEOMETRY;
+-   vs->info.has_transform_feedback_varyings = false;
+-   ralloc_free(vs->xfb_info);
+-   vs->xfb_info = NULL;
+-   memset(vs->info.xfb_stride, 0, sizeof(vs->info.xfb_stride));
+-
+-   so->xfb_vs = panfrost_alloc_shader(vs);
+-   ralloc_steal(so->xfb_vs, vs);
+-
+-   struct panfrost_shader_key vs_key = panfrost_default_shader_key(so->xfb_vs);
+-   assert(vs_key.vs.compute);
+-   panfrost_new_variant_locked(ctx, so->xfb_vs, &vs_key);
+ }
+ 
+ /* Make the geometry shader that captures the transform feedback of vs for
+@@ -1321,7 +1397,7 @@ panfrost_create_xfb_gs(struct panfrost_context *ctx,
+       MESA_SHADER_GEOMETRY,
+       pan_get_nir_shader_compiler_options(dev->arch, MESA_SHADER_GEOMETRY,
+                                           false),
+-      "transform feedback of a vertex shader");
++      "transform feedback of a vertex stage");
+    poly_nir_passthrough_gs(&b, key);
+    ralloc_free(key);
+ 
+@@ -1383,9 +1459,33 @@ panfrost_xfb_gs(struct panfrost_context *ctx,
+ }
+ 
+ struct panfrost_compiled_shader *
+-panfrost_xfb_vs_variant(struct panfrost_uncompiled_shader *vs)
++panfrost_xfb_vs_variant(struct panfrost_context *ctx,
++                        struct panfrost_uncompiled_shader *vs)
+ {
+-   return vs->xfb_vs ? util_dynarray_begin(&vs->xfb_vs->variants) : NULL;
++   if (!vs->xfb_gs_key)
++      return NULL;
++
++   simple_mtx_lock(&vs->lock);
++
++   if (!vs->xfb_vs) {
++      /* The compute variant writes every output, the ones only transform
++       * feedback reads included, to memory. */
++      nir_shader *nir = nir_shader_clone(NULL, vs->nir);
++      nir->info.next_stage = MESA_SHADER_GEOMETRY;
++      drop_xfb_info(nir);
++
++      vs->xfb_vs = panfrost_alloc_shader(nir);
++      ralloc_steal(vs->xfb_vs, nir);
++
++      struct panfrost_shader_key key = panfrost_default_shader_key(vs->xfb_vs);
++      assert(key.vs.compute);
++      panfrost_new_variant_locked(ctx, vs->xfb_vs, &key);
++   }
++
++   struct panfrost_uncompiled_shader *variant = vs->xfb_vs;
++
++   simple_mtx_unlock(&vs->lock);
++   return util_dynarray_begin(&variant->variants);
+ }
+ 
+ static void *
+@@ -1493,10 +1593,12 @@ panfrost_create_shader_state(struct pipe_context *pctx,
+       return so;
+    }
+ 
+-   /* Same for tessellation shaders. Transform feedback captures nothing from
+-    * them. */
++   /* Same for tessellation shaders. */
+    if (nir->info.stage == MESA_SHADER_TESS_CTRL ||
+        nir->info.stage == MESA_SHADER_TESS_EVAL) {
++      if (nir->xfb_info && nir->info.stage == MESA_SHADER_TESS_EVAL)
++         panfrost_create_xfb_gs_key(so, nir);
++
+       panfrost_create_tess_variant(ctx, so);
+       return so;
+    }
+@@ -1506,14 +1608,12 @@ panfrost_create_shader_state(struct pipe_context *pctx,
+     */
+ 
+    if (so->nir->xfb_info) {
+-      /* With geometry shaders exposed, the GPU keeps the offsets in the
+-       * transform feedback buffers, and the vertex shader captures the way
+-       * a geometry shader does. The transform feedback program still
+-       * captures the primitive types the emulation of geometry shaders
+-       * doesn't take. */
++      /* With geometry shaders exposed, the draws the transform feedback
++       * program can't capture are captured the way a geometry shader does,
++       * see panfrost_captures_vs_xfb(). */
+       if (nir->info.stage == MESA_SHADER_VERTEX &&
+           panfrost_has_geometry_shaders(dev))
+-         panfrost_create_xfb_capture(ctx, so, nir);
++         panfrost_create_xfb_gs_key(so, nir);
+ 
+       so->xfb = calloc(1, sizeof(struct panfrost_compiled_shader));
+       so->xfb->key.vs.is_xfb = true;
+@@ -1578,6 +1678,9 @@ panfrost_delete_shader_state(struct pipe_context *pctx, void *so)
+    if (cso->tess && cso->tess->variant)
+       panfrost_delete_shader_state(pctx, cso->tess->variant);
+ 
++   if (cso->tess && cso->tess->sw_variant)
++      panfrost_delete_shader_state(pctx, cso->tess->sw_variant);
++
+    if (cso->gs)
+       panfrost_delete_gs_variants(pctx, cso->gs);
+ 
+-- 
+2.47.3
+

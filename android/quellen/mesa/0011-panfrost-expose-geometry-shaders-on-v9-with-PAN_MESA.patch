@@ -1,0 +1,144 @@
+From 6d27467f1abd5eaa1b5d1fbd38e4dcf82f1b0373 Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Thu, 3 Dec 2026 23:29:30 +0900
+Subject: [PATCH 11/35] panfrost: expose geometry shaders on v9 with
+ PAN_MESA_DEBUG=gs
+
+Geometry shaders run through the job chain of pan_jm_poly.c on v9.
+Layered rendering and transform feedback of what a geometry shader emits
+are not implemented, and OES_geometry_shader requires them, so the stage
+is only exposed with the gs debug flag, with the OpenGL ES 3.2 minimums
+for the output vertices, the total output components and the
+invocations. Geometry shaders have no buffer or image access, as vertex
+shaders.
+
+When geometry shaders are enabled, advertise the four adjacency primitive
+modes natively in supported_prim_modes and
+supported_prim_modes_with_restart so they go straight to src/poly instead
+of CPU primitive conversion, and skip any non-GLES adjacency draw when no
+geometry shader is bound.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+(cherry picked from commit 531134cca047dee16f9cef4f09dea6239b51ec75)
+---
+ src/gallium/drivers/panfrost/pan_cmdstream.c | 12 ++++++++
+ src/gallium/drivers/panfrost/pan_screen.c    | 32 +++++++++++++++++++-
+ src/panfrost/lib/pan_util.h                  |  1 +
+ 3 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 532819aae..51d9bba26 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3812,6 +3812,18 @@ panfrost_draw_vbo(struct pipe_context *pipe, const struct pipe_draw_info *info,
+ 
+    ctx->draw_calls++;
+ 
++#if PAN_ARCH == 9
++   /* Primitives with adjacency only go through the emulation of geometry
++    * shaders. A draw of them without a geometry shader, whose adjacent
++    * vertices are to be ignored, is left out. */
++   if (unlikely(mesa_prim_has_adjacency(info->mode) &&
++                !ctx->uncompiled[MESA_SHADER_GEOMETRY])) {
++      mesa_loge("draw of primitives with adjacency without a geometry "
++                "shader, skipped");
++      return;
++   }
++#endif
++
+    if (indirect && indirect->buffer) {
+       assert(num_draws == 1);
+       panfrost_draw_indirect(pipe, info, drawid_offset, indirect);
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index c054a2bab..1874c87cd 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -63,6 +63,7 @@ static const struct debug_named_value panfrost_debug_options[] = {
+    {"yuv",        PAN_DBG_YUV,        "Tint YUV textures with blue for 1-plane and green for 2-plane"},
+    {"forcepack",  PAN_DBG_FORCE_PACK, "Pack AFBC textures progressively in the background"},
+    {"cs",         PAN_DBG_CS,         "Enable extra checks in command stream"},
++   {"gs",         PAN_DBG_GS,         "Expose geometry shaders on v9, without layered rendering or transform feedback"},
+    DEBUG_NAMED_VALUE_END
+ };
+ /* clang-format on */
+@@ -539,6 +540,14 @@ panfrost_get_dmabuf_modifier_planes(struct pipe_screen *pscreen, uint64_t modifi
+    return planes;
+ }
+ 
++/* Geometry shaders are emulated with compute jobs in front of the draw (see
++ * pan_poly.h), which is only wired up for the job chains of Valhall. */
++static bool
++panfrost_has_geometry_shaders(const struct panfrost_device *dev)
++{
++   return dev->arch == 9 && (dev->debug & PAN_DBG_GS);
++}
++
+ static void
+ panfrost_init_shader_caps(struct panfrost_screen *screen)
+ {
+@@ -554,6 +563,10 @@ panfrost_init_shader_caps(struct panfrost_screen *screen)
+       case MESA_SHADER_FRAGMENT:
+       case MESA_SHADER_COMPUTE:
+          break;
++      case MESA_SHADER_GEOMETRY:
++         if (panfrost_has_geometry_shaders(dev))
++            break;
++         continue;
+       default:
+          continue;
+       }
+@@ -562,7 +575,8 @@ panfrost_init_shader_caps(struct panfrost_screen *screen)
+        * fragment shaders. Side effects in the geometry pipeline cause
+        * trouble with IDVS and conflict with our transform feedback lowering.
+        */
+-      bool allow_side_effects = (i != MESA_SHADER_VERTEX);
++      bool allow_side_effects =
++         (i == MESA_SHADER_FRAGMENT || i == MESA_SHADER_COMPUTE);
+ 
+       caps->max_instructions =
+       caps->max_alu_instructions =
+@@ -762,6 +776,13 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+ 
+    caps->copy_between_compressed_and_plain_formats = true;
+ 
++   if (panfrost_has_geometry_shaders(dev)) {
++      /* The minimums of OpenGL ES 3.2 */
++      caps->max_geometry_output_vertices = 256;
++      caps->max_geometry_total_output_components = 1024;
++      caps->max_gs_invocations = 32;
++   }
++
+    caps->max_stream_output_buffers = PIPE_MAX_SO_BUFFERS;
+ 
+    caps->max_stream_output_separate_components =
+@@ -900,6 +921,15 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+       modes &= ~BITFIELD_BIT(MESA_PRIM_QUADS);
+    }
+ 
++   /* The emulation of geometry shaders reads primitives with adjacency as
++    * they are, restart included (pan_jm_poly.c). */
++   if (panfrost_has_geometry_shaders(dev)) {
++      modes |= BITFIELD_BIT(MESA_PRIM_LINES_ADJACENCY) |
++               BITFIELD_BIT(MESA_PRIM_LINE_STRIP_ADJACENCY) |
++               BITFIELD_BIT(MESA_PRIM_TRIANGLES_ADJACENCY) |
++               BITFIELD_BIT(MESA_PRIM_TRIANGLE_STRIP_ADJACENCY);
++   }
++
+    caps->supported_prim_modes =
+    caps->supported_prim_modes_with_restart = modes;
+ 
+diff --git a/src/panfrost/lib/pan_util.h b/src/panfrost/lib/pan_util.h
+index da09f1fd1..49b249c30 100644
+--- a/src/panfrost/lib/pan_util.h
++++ b/src/panfrost/lib/pan_util.h
+@@ -33,6 +33,7 @@
+ #define PAN_DBG_YUV        0x20000
+ #define PAN_DBG_FORCE_PACK 0x40000
+ #define PAN_DBG_CS         0x80000
++#define PAN_DBG_GS         0x100000
+ 
+ struct pan_blendable_format;
+ 
+-- 
+2.47.3
+

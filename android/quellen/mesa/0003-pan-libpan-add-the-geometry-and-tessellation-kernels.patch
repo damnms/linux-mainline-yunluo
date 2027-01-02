@@ -1,0 +1,1156 @@
+From f5ee345ad8de941e336aa7f9646aaba0b96bb72f Mon Sep 17 00:00:00 2001
+From: damnms <40913090+damnms@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:42:45 +0100
+Subject: [PATCH 03/35] pan/libpan: add the geometry and tessellation kernels
+ for v9
+
+These are the kernels which the job chains of geometry and tessellation
+shaders run in front of a draw, without the parts only panvk uses.
+
+The kernels are by lexia lim.
+
+---
+ src/panfrost/libpan/draw_helper.cl  | 157 +++++++++
+ src/panfrost/libpan/draw_helper.h   |  20 ++
+ src/panfrost/libpan/geometry.cl     | 185 +++++++++++
+ src/panfrost/libpan/jm_patch.h      | 214 ++++++++++++
+ src/panfrost/libpan/meson.build     |   2 +
+ src/panfrost/libpan/tessellation.cl | 499 ++++++++++++++++++++++++++++
+ 6 files changed, 1077 insertions(+)
+ create mode 100644 src/panfrost/libpan/geometry.cl
+ create mode 100644 src/panfrost/libpan/jm_patch.h
+ create mode 100644 src/panfrost/libpan/tessellation.cl
+
+diff --git a/src/panfrost/libpan/draw_helper.cl b/src/panfrost/libpan/draw_helper.cl
+index a61aa3296..b99bbc1a1 100644
+--- a/src/panfrost/libpan/draw_helper.cl
++++ b/src/panfrost/libpan/draw_helper.cl
+@@ -10,6 +10,8 @@
+ #include "lib/pan_encoder.h"
+ #include "poly/cl/restart.h"
+ #include "draw_helper.h"
++#include "jm_patch.h"
++#include "poly/geometry.h"
+ 
+ #if PAN_ARCH >= 10
+ 
+@@ -641,4 +643,159 @@ panlib_draw_index_minmax_search_helper(global uint8_t *index_buffer_ptr,
+    atomic_fetch_max(max_ptr, local_max);
+ }
+ 
++#elif PAN_ARCH == 9
++
++/* Valhall JM has no indirect draw support in hardware either, but unlike
++ * Bifrost, a draw is a single MALLOC_VERTEX job whose varying memory is
++ * allocated by the tiler from the heap, so there's no need to know the vertex
++ * range ahead of time. The CPU emits the whole job, and the helper below
++ * patches the few fields that depend on the indirect parameters, along with
++ * what the vertex shader reads of them.
++ *
++ * The patching primitives live in jm_patch.h.
++ */
++
++/* GPU-side draw parameters for an array of draws: one invocation per draw,
++ * dispatched with panlib_1d(number of draws in the array). Invocation i
++ * completes everything the CPU could not know about draw i:
++ *
++ *  - Jobs. The MALLOC_VERTEX jobs of the draws are laid out as an array,
++ *    jobs_per_draw consecutive jobs for each draw (one per layer or view the
++ *    draw is replayed on), job_stride bytes apart. All the jobs of a draw get
++ *    the same counts, base vertex and index address. A draw that has nothing
++ *    to draw, that is past the draw count or that fails the predicate has
++ *    its jobs turned into Null jobs. jobs_per_draw may be zero, to only
++ *    patch what the shaders read.
++ *
++ *  - Commands. Draw i reads its command at cmds + i * cmd_stride, a
++ *    VkDrawIndirectCommand, or a VkDrawIndexedIndirectCommand for the indexed
++ *    variant of the kernel (indexed__2). A zero stride gives the same command
++ *    to all the draws. struct poly_indirect_draw has the layout of both, so
++ *    the draw a geometry or tessellation kernel wrote in struct
++ *    poly_geometry_params can be passed as is, see below.
++ *
++ *  - Draw count. Draw i has index first_draw + i in its draw call: that is
++ *    its gl_DrawID, and it is only drawn if this is less than max_draw_count
++ *    and than the count at draw_count_addr if there is a count buffer (a null
++ *    address means none). first_draw lets a draw call be split over several
++ *    arrays: pass the index of the first draw of the array and
++ *    max_draw_count for the whole call.
++ *
++ *  - Indices. v9 has no index buffer size in the job, so the helper is what
++ *    keeps indexed draws inside the index buffer: indexCount is clamped to
++ *    index_range_el - firstIndex, both in indices, and the index address is
++ *    index_buffer + (firstIndex << index_size_log2). index_range_el is the
++ *    size of the bound range, not what is left after firstIndex.
++ *
++ *  - FAUs. Each draw owns faus_per_draw consecutive FAU blocks (one if all
++ *    the jobs of a draw share their push uniforms, jobs_per_draw if each job
++ *    has its own), fau_stride bytes apart, at faus. The helper writes
++ *    gl_BaseVertex, gl_BaseInstance and gl_DrawID at first_vertex_offset,
++ *    base_instance_offset and draw_id_offset in each block,
++ *    PANLIB_JM_NO_SYSVAL meaning the shader doesn't read the value.
++ *
++ *  - Attribute descriptors. Per-instance attributes (instance_attribs_mask)
++ *    get the base instance folded in their offset, see
++ *    panlib_jm_patch_instance_attribs(). Each draw has its own copy of the
++ *    descriptors, attribs_stride bytes apart, at attribs.
++ *
++ * Draws that are not drawn only get their job type written, their FAUs and
++ * attribute descriptors are left alone.
++ *
++ * Everything is written, nothing is accumulated, so the helper can run again
++ * on the same memory when the batch is submitted again.
++ *
++ * Generated draws: when the draw comes out of the geometry/tessellation
++ * kernels of src/poly, pass the address of poly_geometry_params::draw as
++ * cmds with a zero cmd_stride and max_draw_count = 1. If the draw is indexed
++ * (poly_gs_indexed()), index_buffer is the base of the poly heap,
++ * index_range_el its size in indices and index_size_log2 is 2: first_index
++ * is an offset in the heap. The base instance reads as zero, and so does the
++ * vertex offset of an indexed draw. The job that writes the command must be
++ * done before this one starts: make the helper depend on it (struct
++ * panvk_jm_draw::indirect_dep in PanVK).
++ *
++ * The CPU side of the contract is in src/panfrost/vulkan/jm/panvk_cmd_jobs.h,
++ * rule 4: the helper is queued with Suppress Prefetch, the jobs right after
++ * it, depending on it through slot 1, all but the last with Suppress Prefetch
++ * as well.
++ */
++KERNEL(1)
++panlib_draw_indirect_array_helper(
++   global uint8_t *jobs, uint32_t job_stride, uint32_t jobs_per_draw,
++   uint64_t cmds, uint32_t cmd_stride, uint32_t max_draw_count,
++   uint64_t draw_count_addr, uint32_t first_draw, uint32_t index_size_log2,
++   uint64_t index_buffer, uint32_t index_range_el, uint32_t indexed__2,
++   global uint8_t *faus,
++   uint32_t fau_stride, uint32_t faus_per_draw, uint32_t first_vertex_offset,
++   uint32_t base_instance_offset, uint32_t draw_id_offset,
++   uint32_t attribs_stride, uint64_t attribs,
++   constant struct panlib_jm_instance_attrib *instance_attribs,
++   uint32_t instance_attribs_mask, uint64_t pred_addr, uint32_t pred_inverted)
++{
++   const uint32_t draw = cl_global_id.x;
++   const uint32_t draw_id = first_draw + draw;
++   global uint8_t *job = jobs + ((uint64_t)draw * jobs_per_draw * job_stride);
++
++   bool enabled =
++      draw_id < panlib_jm_draw_count(draw_count_addr, max_draw_count) &&
++      panlib_jm_predicate_pass(pred_addr, pred_inverted);
++
++   uint32_t index_count = 0, instance_count = 0, first_instance = 0;
++   int32_t vertex_offset = 0;
++   uint64_t indices = 0;
++
++   if (enabled) {
++      /* VkDrawIndirectCommand and VkDrawIndexedIndirectCommand only have
++       * 32-bit members and agree on the first two. */
++      constant uint32_t *cmd =
++         (constant uint32_t *)(cmds + ((uint64_t)draw * cmd_stride));
++
++      index_count = cmd[0];
++      instance_count = cmd[1];
++
++      if (indexed__2) {
++         const uint32_t first_index = cmd[2];
++
++         vertex_offset = cmd[3];
++         first_instance = cmd[4];
++
++         indices = index_buffer + ((uint64_t)first_index << index_size_log2);
++         index_count = min(index_count, poly_index_buffer_range_el(
++                                           index_range_el, first_index));
++      } else {
++         vertex_offset = cmd[2];
++         first_instance = cmd[3];
++      }
++
++      enabled = index_count != 0 && instance_count != 0;
++   }
++
++   for (uint32_t i = 0; i < jobs_per_draw; i++, job += job_stride) {
++      if (enabled) {
++         panlib_patch_malloc_vertex_job(job, index_count, instance_count,
++                                        vertex_offset, indices);
++      } else {
++         panlib_jm_job_set_enabled(job, MALI_JOB_TYPE_MALLOC_VERTEX, false);
++      }
++   }
++
++   if (!enabled)
++      return;
++
++   global uint8_t *fau = faus + ((uint64_t)draw * faus_per_draw * fau_stride);
++
++   for (uint32_t i = 0; i < faus_per_draw; i++, fau += fau_stride) {
++      panlib_jm_write_sysval(fau, first_vertex_offset, vertex_offset);
++      panlib_jm_write_sysval(fau, base_instance_offset, first_instance);
++      panlib_jm_write_sysval(fau, draw_id_offset, draw_id);
++   }
++
++   if (instance_attribs_mask) {
++      panlib_jm_patch_instance_attribs(
++         (global uint32_t *)(attribs + ((uint64_t)draw * attribs_stride)),
++         instance_attribs, instance_attribs_mask, first_instance);
++   }
++}
++
+ #endif
+diff --git a/src/panfrost/libpan/draw_helper.h b/src/panfrost/libpan/draw_helper.h
+index bcdab62a2..9f2cd7608 100644
+--- a/src/panfrost/libpan/draw_helper.h
++++ b/src/panfrost/libpan/draw_helper.h
+@@ -45,3 +45,23 @@ struct libpan_draw_helper_attrib_info {
+     uint32_t stride;
+ };
+ #endif
++
++#if PAN_ARCH == 9
++/* Offset to pass to panlib_draw_indirect_array_helper() for a draw parameter
++ * that the shader doesn't read: nothing is written. */
++#define PANLIB_JM_NO_SYSVAL (~0u)
++
++/* What the draw helper needs to know about a per-instance vertex attribute
++ * to fold the base instance in its attribute descriptor:
++ *
++ *    descriptor offset = offset + firstInstance * stride
++ *
++ * The helper takes a table of those, indexed by attribute location. */
++struct panlib_jm_instance_attrib {
++   /* Offset of the attribute in its vertex buffer for base instance 0. */
++   uint32_t offset;
++
++   /* Stride of the vertex buffer binding. */
++   uint32_t stride;
++};
++#endif
+diff --git a/src/panfrost/libpan/geometry.cl b/src/panfrost/libpan/geometry.cl
+new file mode 100644
+index 000000000..274f380ba
+--- /dev/null
++++ b/src/panfrost/libpan/geometry.cl
+@@ -0,0 +1,185 @@
++/*
++ * Copyright 2026 Collabora Ltd.
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "poly/cl/restart.h"
++#include "poly/geometry.h"
++#include "jm_patch.h"
++
++/* Geometry and tessellation shaders are emulated with compute through
++ * src/poly. Bifrost (v6/v7) doesn't go there, the kernels below are for
++ * Valhall and later. */
++
++#if PAN_ARCH >= 9
++/* Turn an indexed draw with primitive restart into a list draw without. The
++ * new indices are allocated from the heap and the new draw is written to
++ * out_draw as a VkDrawIndexedIndirectCommand whose firstIndex is an offset in
++ * the heap, in indices of the same size as the input.
++ *
++ * Dispatch with panlib_1d(1): the workgroup is one subgroup wide, which is
++ * what poly_unroll_restart() expects when it is given no scratch memory. */
++KERNEL(16)
++panlib_unroll_restart(global uint32_t *out_draw,
++                      global struct poly_heap *heap,
++                      constant uint *in_draw,
++                      uint64_t index_buffer,
++                      uint32_t index_buffer_range_el,
++                      uint32_t index_size_log2,
++                      uint32_t restart_index,
++                      uint32_t flatshade_first,
++                      uint mode__11)
++{
++   const uint32_t index_size_B = 1 << index_size_log2;
++   const enum mesa_prim mode = poly_uncompact_prim(mode__11);
++
++   poly_unroll_restart(out_draw, heap, in_draw, index_buffer,
++                       index_buffer_range_el, index_size_B, restart_index,
++                       flatshade_first, mode, NULL);
++}
++#endif
++
++#if PAN_ARCH >= 10
++KERNEL(1)
++panlib_gs_setup_indirect(global struct poly_vertex_params *vp /* output */,
++                         global struct poly_geometry_params *gp /* output */,
++                         global struct poly_heap *heap,
++                         uint64_t index_buffer,
++                         uint32_t index_size_B /* 0 if no index bffer */,
++                         uint32_t index_buffer_range_el,
++                         constant uint *draw,
++                         uint64_t vs_outputs /* Vertex (TES) output mask */,
++                         uint prim /* Input primitive type, mesa_prim */,
++                         uint is_prefix_summing,
++                         uint max_indices,
++                         uint shape /* poly_gs_shape */)
++{
++   poly_gs_setup_indirect(index_buffer, draw, vp, gp, heap, vs_outputs,
++                          index_size_B, index_buffer_range_el, prim,
++                          is_prefix_summing, max_indices, shape);
++}
++#endif
++
++#if PAN_ARCH == 9
++/* Job Manager flavour of panlib_gs_setup_indirect. On top of filling the
++ * vertex and geometry parameters of an indirect draw (see
++ * poly_gs_setup_indirect()), it completes the compute jobs that run the
++ * vertex shader and the geometry shader for that draw: a command stream reads
++ * their size from the parameters when it gets there, a job chain has to be
++ * patched before it does. This saves one patcher per job.
++ *
++ *    vs_job      COMPUTE job of the vertex (or tessellation evaluation)
++ *                shader, dispatched as vp->grid[0..2] workgroups
++ *    gs_job      COMPUTE job of the geometry shader, dispatched as
++ *                gp->grid[0..2] workgroups
++ *    count_job   COMPUTE job of the count variant of the geometry shader,
++ *                dispatched as gp->grid[0..2] workgroups too
++ *    pre_gs_job  COMPUTE job of the pre-GS kernel, whose size is fixed: it
++ *                is only enabled or disabled
++ *    xfb_job     COMPUTE job of the transform feedback variant of the
++ *                geometry shader, dispatched as one workgroup per vertex
++ *                and instance of gp->draw
++ *
++ * Any can be null if the stage has nothing to run. A job with no workgroup
++ * is turned into a Null job, and so are all the jobs if the predicate fails
++ * (see panlib_jm_predicate_pass()). The parameters are left alone then, but
++ * for gp->input_primitives, which is zeroed: panlib_gs_prefix_sum is not
++ * patched, and the count buffer the parameters name belongs to an earlier
++ * run of the batch. Whoever draws from gp->draw is given the same predicate.
++ *
++ * The draw itself is not patched here: gp->draw is a draw command for
++ * panlib_draw_indirect_array_helper, which has to wait for the job that runs
++ * last before the draw anyway.
++ *
++ * The CPU side of the contract is rule 4 of
++ * src/panfrost/vulkan/jm/panvk_cmd_jobs.h: this kernel is queued with
++ * Suppress Prefetch, the jobs it patches come right after it, depend on it
++ * through slot 1, and all but the last have Suppress Prefetch too.
++ * Everything is written, nothing accumulated but the heap bottom, which the
++ * chain resets before it gets here: the kernel can run again when the batch
++ * is submitted again. */
++KERNEL(1)
++panlib_gs_setup_indirect_jm(global struct poly_vertex_params *vp /* output */,
++                            global struct poly_geometry_params *gp /* output */,
++                            global struct poly_heap *heap,
++                            uint64_t index_buffer,
++                            uint32_t index_size_B /* 0 if no index buffer */,
++                            uint32_t index_buffer_range_el,
++                            constant uint *draw,
++                            uint64_t vs_outputs /* Vertex (TES) output mask */,
++                            uint prim /* Input primitive type, mesa_prim */,
++                            uint is_prefix_summing,
++                            uint max_indices,
++                            uint shape /* poly_gs_shape */,
++                            global uint8_t *vs_job,
++                            global uint8_t *gs_job,
++                            global uint8_t *count_job,
++                            global uint8_t *pre_gs_job,
++                            global uint8_t *xfb_job,
++                            uint64_t pred_addr, uint32_t pred_inverted)
++{
++   if (!panlib_jm_predicate_pass(pred_addr, pred_inverted)) {
++      if (vs_job)
++         panlib_jm_job_set_enabled(vs_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (gs_job)
++         panlib_jm_job_set_enabled(gs_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (count_job)
++         panlib_jm_job_set_enabled(count_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (pre_gs_job)
++         panlib_jm_job_set_enabled(pre_gs_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (xfb_job)
++         panlib_jm_job_set_enabled(xfb_job, MALI_JOB_TYPE_COMPUTE, false);
++      gp->input_primitives = 0;
++      return;
++   }
++
++   poly_gs_setup_indirect(index_buffer, draw, vp, gp, heap, vs_outputs,
++                          index_size_B, index_buffer_range_el, prim,
++                          is_prefix_summing, max_indices, shape);
++
++   if (vs_job) {
++      panlib_jm_patch_compute_job(vs_job, vp->grid[0], vp->grid[1],
++                                  vp->grid[2]);
++   }
++
++   if (gs_job) {
++      panlib_jm_patch_compute_job(gs_job, gp->grid[0], gp->grid[1],
++                                  gp->grid[2]);
++   }
++
++   if (count_job) {
++      panlib_jm_patch_compute_job(count_job, gp->grid[0], gp->grid[1],
++                                  gp->grid[2]);
++   }
++
++   if (pre_gs_job)
++      panlib_jm_job_set_enabled(pre_gs_job, MALI_JOB_TYPE_COMPUTE, true);
++
++   if (xfb_job) {
++      panlib_jm_patch_compute_job(xfb_job, gp->draw.vertex_count,
++                                  gp->draw.instance_count, 1);
++   }
++}
++
++/* Workgroup size of panlib_gs_prefix_sum: as many subgroups as a subgroup
++ * has lanes, which is the most poly_work_group_scan_inclusive_add() can
++ * take. */
++#define PANLIB_GS_PREFIX_SUM_WG_SIZE 256
++
++/* Prefix sum of the count buffer of a geometry shader: the count variant
++ * leaves the number of primitives each input primitive emits, the pre-GS
++ * kernel and the transform feedback variant want the number emitted up to
++ * and including each input primitive. Dispatch with one workgroup per word
++ * of a count (poly_gs_info::count_words). An empty draw has no count buffer
++ * and nothing is read; the setup kernel of a draw sized by the GPU makes
++ * the draw empty when its predicate fails. */
++KERNEL(PANLIB_GS_PREFIX_SUM_WG_SIZE)
++panlib_gs_prefix_sum(constant struct poly_geometry_params *gp)
++{
++   local uint scratch[PANLIB_GS_PREFIX_SUM_WG_SIZE / 16];
++
++   poly_prefix_sum(scratch, gp->count_buffer, gp->input_primitives,
++                   gp->count_buffer_stride / 4, cl_group_id.x,
++                   PANLIB_GS_PREFIX_SUM_WG_SIZE);
++}
++#endif
+diff --git a/src/panfrost/libpan/jm_patch.h b/src/panfrost/libpan/jm_patch.h
+new file mode 100644
+index 000000000..640df0163
+--- /dev/null
++++ b/src/panfrost/libpan/jm_patch.h
+@@ -0,0 +1,214 @@
++/*
++ * Copyright © 2026 lexia lim
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * GPU-side job patching for the Job Manager architectures.
++ *
++ * Kernels built from these helpers run as a COMPUTE job (the patcher) queued
++ * ahead of the job(s) they complete. What the CPU side has to do for this to
++ * work (Suppress Prefetch on the patcher, the dependency slot to use) is
++ * written down in src/panfrost/vulkan/jm/panvk_cmd_jobs.h, rule 4.
++ */
++
++#pragma once
++
++#include "compiler/libcl/libcl.h"
++#include "genxml/gen_macros.h"
++#include "draw_helper.h"
++
++#if PAN_ARCH <= 9
++
++/* Whether the jobs guarded by a predicate should run. The predicate is a
++ * 32-bit value in memory: the jobs run if it is non-zero, or if it is zero
++ * when the predicate is inverted (VK_EXT_conditional_rendering semantics).
++ * A null address means there is no predicate.
++ *
++ * Every kernel that patches a job takes a predicate, so that a predicated
++ * indirect draw or dispatch needs no second patcher. */
++static inline bool
++panlib_jm_predicate_pass(uint64_t pred_addr, uint32_t pred_inverted)
++{
++   if (pred_addr == 0)
++      return true;
++
++   const uint32_t value = *(global uint32_t *)pred_addr;
++
++   return (value != 0) != (pred_inverted != 0);
++}
++
++/* Give a job its final type: the type it was meant to have if it is enabled,
++ * Null if it should be skipped. Null jobs keep their place in the chain and
++ * their dependencies, they just complete right away.
++ *
++ * A patcher must always call this, even to enable a job that the CPU queued
++ * with the right type already: a batch can be submitted more than once, and
++ * the previous run may have left a Null job behind. For the same reason the
++ * type is rewritten, never OR-ed in. */
++static inline void
++panlib_jm_job_set_enabled(global uint8_t *job, enum mali_job_type type,
++                          bool enabled)
++{
++   global struct mali_job_header_packed *header =
++      (global struct mali_job_header_packed *)job;
++
++   pan_unpack(header, JOB_HEADER, unpacked_header);
++   pan_pack(header, JOB_HEADER, cfg) {
++      memcpy(&cfg, &unpacked_header, sizeof(cfg));
++      cfg.type = enabled ? type : MALI_JOB_TYPE_NULL;
++   }
++}
++
++#endif /* PAN_ARCH <= 9 */
++
++#if PAN_ARCH == 9
++
++/* Write the number of workgroups of a COMPUTE job (PAYLOAD section). The rest
++ * of the payload (workgroup size, task split, shader environment) was emitted
++ * by the CPU and is kept. The task increment is clamped by the hardware to
++ * the size of the job along the task axis, so it doesn't need to follow. */
++static inline void
++panlib_jm_set_workgroup_count(global uint8_t *job, uint32_t wg_count_x,
++                              uint32_t wg_count_y, uint32_t wg_count_z)
++{
++   global struct mali_compute_payload_packed *payload =
++      (global struct mali_compute_payload_packed *)(job + pan_section_offset(
++                                                             COMPUTE_JOB,
++                                                             PAYLOAD));
++
++   pan_unpack(payload, COMPUTE_PAYLOAD, unpacked_payload);
++   pan_pack(payload, COMPUTE_PAYLOAD, cfg) {
++      memcpy(&cfg, &unpacked_payload, sizeof(cfg));
++      cfg.workgroup_count_x = wg_count_x;
++      cfg.workgroup_count_y = wg_count_y;
++      cfg.workgroup_count_z = wg_count_z;
++   }
++}
++
++/* Fill what the CPU leaves to the GPU in a COMPUTE job whose size is only
++ * known at execution time (panvk_jm_compute_job_info::gpu_wg_count in PanVK):
++ * the job type and the number of workgroups. A job with nothing to run is
++ * turned into a Null job, and false is returned. */
++static inline bool
++panlib_jm_patch_compute_job(global uint8_t *job, uint32_t wg_count_x,
++                            uint32_t wg_count_y, uint32_t wg_count_z)
++{
++   const bool is_no_op = wg_count_x == 0 || wg_count_y == 0 || wg_count_z == 0;
++
++   panlib_jm_job_set_enabled(job, MALI_JOB_TYPE_COMPUTE, !is_no_op);
++
++   if (is_no_op)
++      return false;
++
++   panlib_jm_set_workgroup_count(job, wg_count_x, wg_count_y, wg_count_z);
++   return true;
++}
++
++/* Fill what an indirect draw leaves to the GPU in a MALLOC_VERTEX job: the
++ * job type, the vertex/index count and base vertex (PRIMITIVE section), the
++ * instance count (INSTANCE_COUNT section) and, for indexed draws, the address
++ * of the first index (INDICES section). Everything else was emitted by the
++ * CPU. Pass a null indices address for non-indexed draws.
++ *
++ * Unlike Bifrost, the varying memory is allocated by the tiler, so there's no
++ * need to know the vertex range and nothing else to patch in the job.
++ *
++ * Returns false if the job was turned into a Null job because there's nothing
++ * to draw. */
++static inline bool
++panlib_patch_malloc_vertex_job(global uint8_t *job, uint32_t index_count,
++                               uint32_t instance_count, int32_t vertex_offset,
++                               uint64_t indices)
++{
++   const bool is_no_op = index_count == 0 || instance_count == 0;
++
++   panlib_jm_job_set_enabled(job, MALI_JOB_TYPE_MALLOC_VERTEX, !is_no_op);
++
++   if (is_no_op)
++      return false;
++
++   global struct mali_primitive_packed *prim =
++      (global struct mali_primitive_packed *)(job + pan_section_offset(
++                                                       MALLOC_VERTEX_JOB,
++                                                       PRIMITIVE));
++   pan_unpack(prim, PRIMITIVE, unpacked_prim);
++   pan_pack(prim, PRIMITIVE, cfg) {
++      memcpy(&cfg, &unpacked_prim, sizeof(cfg));
++      cfg.index_count = index_count;
++      cfg.base_vertex_offset = vertex_offset;
++   }
++
++   global struct mali_count_packed *count =
++      (global struct mali_count_packed *)(job + pan_section_offset(
++                                                   MALLOC_VERTEX_JOB,
++                                                   INSTANCE_COUNT));
++   pan_pack(count, COUNT, cfg) {
++      cfg.count = instance_count;
++   }
++
++   if (indices) {
++      global struct mali_indices_packed *ib =
++         (global struct mali_indices_packed *)(job + pan_section_offset(
++                                                        MALLOC_VERTEX_JOB,
++                                                        INDICES));
++      pan_pack(ib, INDICES, cfg) {
++         cfg.address = indices;
++      }
++   }
++
++   return true;
++}
++
++/* How many draws of an indirect draw call are to be drawn: max_draw_count,
++ * limited by the 32-bit count at count_addr if there is a count buffer
++ * (vkCmdDraw*IndirectCount). A null address means there is none. */
++static inline uint32_t
++panlib_jm_draw_count(uint64_t count_addr, uint32_t max_draw_count)
++{
++   if (count_addr == 0)
++      return max_draw_count;
++
++   return min(*(global uint32_t *)count_addr, max_draw_count);
++}
++
++/* Write a 32-bit draw parameter where the shader reads it: offset bytes into
++ * a block of FAUs (the push uniforms of one job). Nothing is written if the
++ * shader doesn't use the parameter (offset is PANLIB_JM_NO_SYSVAL). */
++static inline void
++panlib_jm_write_sysval(global uint8_t *faus, uint32_t offset, uint32_t value)
++{
++   if (offset != PANLIB_JM_NO_SYSVAL)
++      *(global uint32_t *)(faus + offset) = value;
++}
++
++/* Fold the base instance in the offsets of per-instance attributes. The job
++ * instance offset is kept at zero (instance_id has to be zero-based for
++ * divisors to work), so this is how an attribute gets to start at
++ * firstInstance.
++ *
++ * attribs points to the attribute descriptors of the draw (the start of the
++ * VS driver set), infos to a table indexed by attribute location, mask says
++ * which attributes are per-instance.
++ *
++ * The offset is written, not added to what is there: a batch can be submitted
++ * again, and several draws may share the descriptors as long as they agree on
++ * the base instance. */
++static inline void
++panlib_jm_patch_instance_attribs(
++   global uint32_t *attribs, constant struct panlib_jm_instance_attrib *infos,
++   uint32_t mask, uint32_t first_instance)
++{
++   for (uint32_t i = 0; i < 32; i++) {
++      if (!(mask & (1u << i)))
++         continue;
++
++      /* The offset is the third word of the attribute descriptor. */
++      global uint32_t *offset =
++         &attribs[(i * pan_size(ATTRIBUTE) / sizeof(uint32_t)) + 2];
++
++      *offset = infos[i].offset + first_instance * infos[i].stride;
++   }
++}
++
++#endif /* PAN_ARCH == 9 */
+diff --git a/src/panfrost/libpan/meson.build b/src/panfrost/libpan/meson.build
+index dfe40fff9..9ea49e7a6 100644
+--- a/src/panfrost/libpan/meson.build
++++ b/src/panfrost/libpan/meson.build
+@@ -7,6 +7,8 @@ libpan_shader_files = files(
+   'query_pool.cl',
+   'draw_helper.cl',
+   'indirect_dispatch.cl',
++  'geometry.cl',
++  'tessellation.cl',
+ )
+ 
+ idep_libpan_per_arch = {}
+diff --git a/src/panfrost/libpan/tessellation.cl b/src/panfrost/libpan/tessellation.cl
+new file mode 100644
+index 000000000..52f8e85e6
+--- /dev/null
++++ b/src/panfrost/libpan/tessellation.cl
+@@ -0,0 +1,499 @@
++/*
++ * Copyright © 2026 lexia lim
++ *
++ * Derived from src/asahi/libagx/tessellation.cl and geometry.cl
++ * (libagx_tess_setup_indirect, libagx_prefix_sum_tess, libagx_tess_*), which
++ * are:
++ * Copyright 2023 Alyssa Rosenzweig
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "poly/cl/tessellator.h"
++#include "poly/geometry.h"
++#include "poly/tessellator.h"
++#include "jm_patch.h"
++
++/* Tessellation is emulated with compute jobs through src/poly, on the
++ * Valhall GPUs with a Job Manager frontend: the tessellation control shader
++ * runs as a compute job, the kernels below turn the tessellation levels it
++ * wrote into domain points and indices, and the tessellation evaluation
++ * shader is the vertex shader of the indexed draws they generate. The
++ * tessellator itself is the one of src/poly, shared with the other drivers
++ * that emulate the stage (see libagx_tess_* and libagx_prefix_sum_tess in
++ * src/asahi/libagx, which these kernels follow).
++ *
++ * A patch is tessellated in two passes, with a prefix sum in between:
++ *
++ *    panlib_tess_<domain>(POLY_TESS_MODE_COUNT)        indices of each patch
++ *    panlib_tess_prefix_sum                            where they go, and
++ *                                                      the draws
++ *    panlib_tess_<domain>(POLY_TESS_MODE_WITH_COUNTS)  domain points and
++ *                                                      indices
++ *
++ * The domain points and the indices live in the poly heap. The parameters
++ * are an array of struct poly_tess_params that the kernels read and
++ * complete, one for each draw the rasterizer gets: the vertex IDs of
++ * POLY_TES_MAX_PATCHES_PER_DRAW patches fit in the 32 bits of an index, so
++ * that is how many patches a generated draw has at most (see
++ * poly_tess_params::first_patch). The first element of the array is the one
++ * the tessellator works from, and holds all the patches.
++ *
++ * The heap doesn't grow. A draw that doesn't fit in what is left of it is
++ * dropped: the kernels that allocate check first, write empty draws and
++ * leave nothing for the jobs behind them to do. For that to be exact nothing
++ * else may allocate from the heap between a check and the allocations it
++ * covers, which holds because the jobs that use the heap run one after the
++ * other. */
++
++#if PAN_ARCH == 9
++/* What an allocation takes from the heap on top of its size, see
++ * poly_heap_alloc_offs(). */
++#define TESS_HEAP_ALLOC_PAD_B 16
++
++/* Whether allocations that take size_B bytes from the heap in total,
++ * TESS_HEAP_ALLOC_PAD_B of each included, leave it valid. */
++static inline bool
++tess_heap_fits(global struct poly_heap *heap, uint64_t size_B)
++{
++   return (uint64_t)heap->bottom + size_B < (uint64_t)heap->size;
++}
++
++static inline void
++tess_write_empty_draws(global uint32_t *draws, uint32_t nr_draws)
++{
++   const uint32_t draw_words = sizeof(struct poly_indirect_draw) / 4;
++
++   for (uint32_t i = 0; i < nr_draws * draw_words; i++)
++      draws[i] = 0;
++}
++
++/* Tessellate one patch per workgroup: dispatch with
++ * panlib_1d(poly_tess_params::nr_patches). The second pass has nothing to do
++ * when the prefix sum found no room for the draw. */
++KERNEL(1)
++panlib_tess_isoline(constant struct poly_tess_params *p,
++                    enum poly_tess_mode mode__2)
++{
++   if (mode__2 == POLY_TESS_MODE_WITH_COUNTS && !p->index_buffer)
++      return;
++
++   poly_tess_isoline_process(p, cl_global_id.x, mode__2);
++}
++
++KERNEL(1)
++panlib_tess_tri(constant struct poly_tess_params *p,
++                enum poly_tess_mode mode__2)
++{
++   if (mode__2 == POLY_TESS_MODE_WITH_COUNTS && !p->index_buffer)
++      return;
++
++   poly_tess_tri_process(p, cl_global_id.x, mode__2);
++}
++
++KERNEL(1)
++panlib_tess_quad(constant struct poly_tess_params *p,
++                 enum poly_tess_mode mode__2)
++{
++   if (mode__2 == POLY_TESS_MODE_WITH_COUNTS && !p->index_buffer)
++      return;
++
++   poly_tess_quad_process(p, cl_global_id.x, mode__2);
++}
++
++#define TESS_PREFIX_SUM_WG_SIZE 64
++
++/* Turn the index counts of the patches (poly_tess_params::counts, written by
++ * the counting pass) into their inclusive prefix sum, which is where the
++ * second pass finds the indices of each patch, then allocate the index
++ * buffer and write the draws the rasterizer gets to out_draws: nr_draws
++ * VkDrawIndexedIndirectCommand whose firstIndex is an offset in the heap, in
++ * 32-bit indices. Draw i has the patches from i *
++ * POLY_TES_MAX_PATCHES_PER_DRAW on, and is empty if there are none. p is an
++ * array of nr_draws parameters: the first element is the input, and is
++ * copied to the others with the patch their draw starts from and, for a
++ * shader that walks the indices of the draw itself (see
++ * poly_load_tes_index()), where its indices start.
++ *
++ * The threads of the workgroup each take a contiguous share of the patches.
++ * A thread adds its share up, and after all have, starts from what the shares
++ * in front of it add up to. The sums saturate: a total that doesn't fit in
++ * 32 bits doesn't fit in the heap either.
++ *
++ * The second pass takes memory for the domain points of each patch that has
++ * indices. A patch has no more points than indices (each point is referenced
++ * at least once), which bounds what the second pass takes from the heap
++ * before any of it is allocated: if that doesn't fit, the draws are left
++ * empty and the index buffer null, which the second pass takes as nothing to
++ * do.
++ *
++ * Dispatch with panlib_1d(1). */
++KERNEL(TESS_PREFIX_SUM_WG_SIZE)
++panlib_tess_prefix_sum(global struct poly_tess_params *p, uint32_t nr_draws)
++{
++   local uint32_t shares[TESS_PREFIX_SUM_WG_SIZE];
++   global uint32_t *counts = p->counts;
++   const uint32_t nr_patches = p->nr_patches;
++   const uint32_t tid = cl_local_id.x;
++   const uint32_t per_thread =
++      nr_patches / TESS_PREFIX_SUM_WG_SIZE +
++      (nr_patches % TESS_PREFIX_SUM_WG_SIZE != 0 ? 1 : 0);
++   const uint32_t start = min(tid * per_thread, nr_patches);
++   const uint32_t end = min(start + per_thread, nr_patches);
++   uint32_t sum = 0;
++
++   for (uint32_t i = start; i < end; i++)
++      sum = add_sat(sum, counts[i]);
++
++   shares[tid] = sum;
++
++   barrier(CLK_LOCAL_MEM_FENCE);
++
++   sum = 0;
++   for (uint32_t t = 0; t < tid; t++)
++      sum = add_sat(sum, shares[t]);
++
++   for (uint32_t i = start; i < end; i++) {
++      sum = add_sat(sum, counts[i]);
++      counts[i] = sum;
++   }
++
++   /* The draws are cut out of the sums of all the threads. */
++   barrier(CLK_GLOBAL_MEM_FENCE);
++
++   /* The last thread ends on the total. */
++   if (tid != TESS_PREFIX_SUM_WG_SIZE - 1)
++      return;
++
++   global struct poly_heap *heap = p->heap;
++   const uint32_t total = sum;
++   const uint32_t index_size_B = sizeof(uint32_t);
++   const uint64_t index_B = (uint64_t)total * index_size_B;
++   const uint64_t points_B = (uint64_t)total * sizeof(struct poly_tess_point);
++   const uint64_t allocs = (uint64_t)min(total, nr_patches) + 1;
++   const bool fits =
++      tess_heap_fits(heap, index_B + points_B + (allocs * TESS_HEAP_ALLOC_PAD_B));
++
++   global uint32_t *index_buffer = NULL;
++   uint32_t first_index = 0;
++
++   if (fits) {
++      const uint32_t alloc_B = poly_heap_alloc_offs(heap, index_B, 16);
++
++      index_buffer = (global uint32_t *)(heap->base + alloc_B);
++      first_index = alloc_B / index_size_B;
++   }
++
++   p->index_buffer = index_buffer;
++
++   global uint32_t *draws = p->out_draws;
++   const uint32_t draw_words = sizeof(struct poly_indirect_draw) / 4;
++
++   for (uint32_t d = 0; d < nr_draws; d++) {
++      const uint32_t first_patch = d * POLY_TES_MAX_PATCHES_PER_DRAW;
++      uint32_t first_el = 0, end_el = 0;
++
++      if (fits && first_patch < nr_patches) {
++         const uint32_t patches =
++            min(nr_patches - first_patch, POLY_TES_MAX_PATCHES_PER_DRAW);
++
++         if (first_patch > 0)
++            first_el = counts[first_patch - 1];
++
++         end_el = counts[first_patch + patches - 1];
++      }
++
++      global uint32_t *draw = &draws[d * draw_words];
++
++      draw[0] = end_el - first_el;       /* indexCount */
++      draw[1] = 1;                       /* instanceCount */
++      draw[2] = first_index + first_el;  /* firstIndex */
++      draw[3] = 0;                       /* vertexOffset */
++      draw[4] = 0;                       /* firstInstance */
++
++      if (d > 0) {
++         global uint32_t *src = (global uint32_t *)p;
++         global uint32_t *dst = (global uint32_t *)&p[d];
++
++         for (uint32_t w = 0; w < sizeof(struct poly_tess_params) / 4; w++)
++            dst[w] = src[w];
++
++         p[d].first_patch = first_patch;
++         if (fits)
++            p[d].index_buffer = index_buffer + first_el;
++      }
++   }
++}
++
++/* Size a tessellated draw on the GPU: the draw is indirect, so how many
++ * patches it has is only known here. This fills what depends on it in the
++ * vertex and tessellation parameters, takes the buffers of the stages from
++ * the heap, and completes their compute jobs:
++ *
++ *    vs_job          COMPUTE job of the vertex shader, one workgroup per
++ *                    vertex and instance
++ *    tcs_job         COMPUTE job of the tessellation control shader, one
++ *                    workgroup per patch and instance
++ *    count_job       COMPUTE jobs of the two passes of the tessellator, one
++ *    tess_job        workgroup per patch of all the instances
++ *    prefix_sum_job  COMPUTE job of panlib_tess_prefix_sum, whose size is
++ *                    fixed: it is only enabled or disabled
++ *
++ * draw is the VkDraw[Indexed]IndirectCommand of the application, indexed if
++ * index_size_B is not zero. Vertices that don't make a whole patch are
++ * dropped. A job with no workgroup is turned into a Null job, and so are all
++ * the jobs if the predicate fails (see panlib_jm_predicate_pass()); the
++ * parameters are left alone then, and whoever draws from
++ * poly_tess_params::out_draws is given the same predicate.
++ *
++ * nr_draws is how many draws the prefix sum writes, and bounds the patches
++ * the draw may have. A draw with more, or whose buffers don't fit in the
++ * heap, is dropped: all the jobs are turned into Null jobs and the nr_draws
++ * draws are written empty here.
++ *
++ * The prefix sum runs even when there is no patch: it is what writes the
++ * (empty) draws.
++ *
++ * The CPU side of the contract is rule 4 of
++ * src/panfrost/vulkan/jm/panvk_cmd_jobs.h: this kernel is queued with
++ * Suppress Prefetch, the jobs it patches come right after it, depend on it
++ * through slot 1, and all but the last have Suppress Prefetch too.
++ * Everything is written, nothing accumulated but the heap bottom, which the
++ * chain resets before it gets here: the kernel can run again when the batch
++ * is submitted again.
++ *
++ * Dispatch with panlib_1d(1). */
++KERNEL(1)
++panlib_tess_setup_indirect_jm(global struct poly_tess_params *p /* output */,
++                              global struct poly_vertex_params *vp /* output */,
++                              constant uint *draw,
++                              uint64_t index_buffer,
++                              uint32_t index_size_B /* 0 if no index buffer */,
++                              uint32_t index_buffer_range_el,
++                              uint64_t vs_outputs /* Vertex output mask */,
++                              uint32_t nr_draws,
++                              global uint8_t *vs_job,
++                              global uint8_t *tcs_job,
++                              global uint8_t *count_job,
++                              global uint8_t *prefix_sum_job,
++                              global uint8_t *tess_job,
++                              uint64_t pred_addr, uint32_t pred_inverted)
++{
++   const bool pass = panlib_jm_predicate_pass(pred_addr, pred_inverted);
++   const uint32_t instance_count = draw[1];
++   const uint32_t first_vertex = draw[2];
++   const uint32_t in_patches = draw[0] / p->input_patch_size;
++   const uint32_t vertex_count = in_patches * p->input_patch_size;
++   const uint64_t unrolled_patches = (uint64_t)in_patches * instance_count;
++   const uint64_t max_patches =
++      (uint64_t)nr_draws * POLY_TES_MAX_PATCHES_PER_DRAW;
++
++   /* Everything whose size depends on the number of patches, in one
++    * allocation: the outputs of the control shader, then for each patch
++    * where its domain points are and how many indices it has, and the
++    * outputs of the vertex shader. The sizes are 64 bits wide until they
++    * are known to fit in the heap. */
++   const uint64_t patches = min(unrolled_patches, max_patches);
++   const uint64_t tcs_out_offs = 0;
++   const uint64_t coord_allocs_offs =
++      tcs_out_offs + (patches * p->tcs_stride_el * 4);
++   const uint64_t counts_offs = coord_allocs_offs + (patches * 4);
++   const uint64_t vb_offs = (counts_offs + (patches * 4) + 15) & ~(uint64_t)15;
++   const uint64_t alloc_B =
++      vb_offs +
++      (patches * p->input_patch_size * poly_tcs_in_size(1, vs_outputs));
++
++   const bool fits = unrolled_patches <= max_patches &&
++                     tess_heap_fits(p->heap, alloc_B + TESS_HEAP_ALLOC_PAD_B);
++
++   if (!pass || !fits) {
++      if (vs_job)
++         panlib_jm_job_set_enabled(vs_job, MALI_JOB_TYPE_COMPUTE, false);
++      panlib_jm_job_set_enabled(tcs_job, MALI_JOB_TYPE_COMPUTE, false);
++      panlib_jm_job_set_enabled(count_job, MALI_JOB_TYPE_COMPUTE, false);
++      panlib_jm_job_set_enabled(prefix_sum_job, MALI_JOB_TYPE_COMPUTE, false);
++      panlib_jm_job_set_enabled(tess_job, MALI_JOB_TYPE_COMPUTE, false);
++
++      if (pass)
++         tess_write_empty_draws(p->out_draws, nr_draws);
++
++      return;
++   }
++
++   global uchar *blob = poly_heap_alloc(p->heap, alloc_B, 16);
++
++   p->tcs_buffer = (global float *)(blob + tcs_out_offs);
++   p->coord_allocs = (global uint32_t *)(blob + coord_allocs_offs);
++   p->counts = (global uint32_t *)(blob + counts_offs);
++   p->patches_per_instance = in_patches;
++   p->nr_patches = unrolled_patches;
++
++   poly_vertex_params_set_draw(vp, vertex_count, instance_count);
++   vp->output_buffer = (uintptr_t)(blob + vb_offs);
++   vp->outputs = vs_outputs;
++
++   /* The third word of an indexed command is the offset into the index
++    * buffer in elements. Input assembly is done in software here, so it is
++    * applied now. */
++   if (index_size_B) {
++      vp->index_buffer =
++         poly_index_buffer(index_buffer, index_buffer_range_el, first_vertex,
++                           index_size_B, nir_load_ro_sink_address_poly());
++      vp->index_buffer_range_el =
++         poly_index_buffer_range_el(index_buffer_range_el, first_vertex);
++   }
++
++   if (vs_job) {
++      panlib_jm_patch_compute_job(vs_job, vp->grid[0], vp->grid[1],
++                                  vp->grid[2]);
++   }
++
++   panlib_jm_patch_compute_job(tcs_job, in_patches, instance_count, 1);
++   panlib_jm_patch_compute_job(count_job, unrolled_patches, 1, 1);
++   panlib_jm_job_set_enabled(prefix_sum_job, MALI_JOB_TYPE_COMPUTE, true);
++   panlib_jm_patch_compute_job(tess_job, unrolled_patches, 1, 1);
++}
++
++/* Count what a tessellated draw without a geometry shader sends to the
++ * rasterizer: the primitives of the nr_draws draws the prefix sum wrote
++ * (draws, poly_tess_params::out_draws), lists of verts_per_prim vertices
++ * each. The sum is added to the reports of the counters that count them, null
++ * for those that are not counting: the primitives generated, and the
++ * clipping statistics, the clipper being given every primitive. Nothing is
++ * counted when the predicate fails: the draws are not written then.
++ *
++ * The reports are read, added to and written back without any protection:
++ * the job is queued with a job barrier, like the others that add to them.
++ *
++ * Dispatch with panlib_1d(1). */
++KERNEL(1)
++panlib_tess_count_prims(constant uint *draws, uint32_t nr_draws,
++                        uint32_t verts_per_prim,
++                        global uint64_t *prims_generated,
++                        global uint64_t *clipping_invocations,
++                        global uint64_t *clipping_primitives,
++                        uint64_t pred_addr, uint32_t pred_inverted)
++{
++   if (!panlib_jm_predicate_pass(pred_addr, pred_inverted))
++      return;
++
++   const uint32_t draw_words = sizeof(struct poly_indirect_draw) / 4;
++   uint64_t prims = 0;
++
++   for (uint32_t d = 0; d < nr_draws; d++) {
++      const uint32_t index_count = draws[d * draw_words];
++      const uint32_t instance_count = draws[(d * draw_words) + 1];
++
++      prims += (uint64_t)(index_count / verts_per_prim) * instance_count;
++   }
++
++   if (prims_generated)
++      *prims_generated += prims;
++   if (clipping_invocations)
++      *clipping_invocations += prims;
++   if (clipping_primitives)
++      *clipping_primitives += prims;
++}
++
++/* Size the geometry shader stages of a tessellated draw: what
++ * panlib_gs_setup_indirect_jm does for an indirect draw, for one of the
++ * draws the tessellator generated (draw, an element of
++ * poly_tess_params::out_draws). The evaluation shader takes the place of the
++ * vertex shader: vs_job is its COMPUTE job, one workgroup per index of the
++ * draw, and it finds its indices through its tessellation parameters, so
++ * there is no index buffer to set up in the vertex parameters. xfb_job is
++ * the COMPUTE job of the transform feedback variant of the geometry shader,
++ * one workgroup per vertex and instance of gp->draw.
++ *
++ * The buffers of the stages come from the heap, behind what the tessellator
++ * took. If they don't fit, the draw is dropped: the jobs are turned into
++ * Null jobs and gp->draw is left empty. So it is when the predicate fails,
++ * except that gp->draw is left alone then. gp->input_primitives is zeroed
++ * either way. */
++KERNEL(1)
++panlib_tess_gs_setup_jm(global struct poly_vertex_params *vp /* output */,
++                        global struct poly_geometry_params *gp /* output */,
++                        global struct poly_heap *heap,
++                        constant uint *draw,
++                        uint64_t vs_outputs /* TES output mask */,
++                        uint prim /* Input primitive type, mesa_prim */,
++                        uint is_prefix_summing,
++                        uint max_indices,
++                        uint shape /* poly_gs_shape */,
++                        global uint8_t *vs_job,
++                        global uint8_t *gs_job,
++                        global uint8_t *count_job,
++                        global uint8_t *pre_gs_job,
++                        global uint8_t *xfb_job,
++                        uint64_t pred_addr, uint32_t pred_inverted)
++{
++   const bool pass = panlib_jm_predicate_pass(pred_addr, pred_inverted);
++   const uint32_t vertex_count = draw[0];
++   const uint32_t instance_count = draw[1];
++   const uint64_t vertices = (uint64_t)vertex_count * instance_count;
++   const uint64_t prims =
++      (uint64_t)u_decomposed_prims_for_vertices(prim, vertex_count) *
++      instance_count;
++
++   /* What poly_gs_setup_indirect() allocates. */
++   uint64_t heap_B =
++      (vertices * poly_tcs_in_size(1, vs_outputs)) + TESS_HEAP_ALLOC_PAD_B;
++
++   if (is_prefix_summing)
++      heap_B += (prims * gp->count_buffer_stride) + TESS_HEAP_ALLOC_PAD_B;
++
++   if (shape == POLY_GS_SHAPE_DYNAMIC_INDEXED)
++      heap_B += (prims * max_indices * 4) + TESS_HEAP_ALLOC_PAD_B;
++
++   const bool fits = vertices <= UINT32_MAX && tess_heap_fits(heap, heap_B);
++
++   if (!pass || !fits) {
++      if (vs_job)
++         panlib_jm_job_set_enabled(vs_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (gs_job)
++         panlib_jm_job_set_enabled(gs_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (count_job)
++         panlib_jm_job_set_enabled(count_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (pre_gs_job)
++         panlib_jm_job_set_enabled(pre_gs_job, MALI_JOB_TYPE_COMPUTE, false);
++      if (xfb_job)
++         panlib_jm_job_set_enabled(xfb_job, MALI_JOB_TYPE_COMPUTE, false);
++
++      /* panlib_gs_prefix_sum is not patched: it must find nothing to sum. */
++      gp->input_primitives = 0;
++
++      if (pass) {
++         gp->draw.index_count = 0;
++         gp->draw.instance_count = 0;
++      }
++
++      return;
++   }
++
++   poly_gs_setup_indirect(0, draw, vp, gp, heap, vs_outputs, 0, 0, prim,
++                          is_prefix_summing, max_indices, shape);
++
++   if (vs_job) {
++      panlib_jm_patch_compute_job(vs_job, vp->grid[0], vp->grid[1],
++                                  vp->grid[2]);
++   }
++
++   if (gs_job) {
++      panlib_jm_patch_compute_job(gs_job, gp->grid[0], gp->grid[1],
++                                  gp->grid[2]);
++   }
++
++   if (count_job) {
++      panlib_jm_patch_compute_job(count_job, gp->grid[0], gp->grid[1],
++                                  gp->grid[2]);
++   }
++
++   if (pre_gs_job)
++      panlib_jm_job_set_enabled(pre_gs_job, MALI_JOB_TYPE_COMPUTE, true);
++
++   if (xfb_job) {
++      panlib_jm_patch_compute_job(xfb_job, gp->draw.vertex_count,
++                                  gp->draw.instance_count, 1);
++   }
++}
++#endif
+-- 
+2.47.3
+

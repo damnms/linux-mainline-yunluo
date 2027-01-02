@@ -1,0 +1,103 @@
+From 8d3e645b91ab8e46df2cb5d1496e1230bc96672a Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Sat, 5 Dec 2026 19:54:40 +0900
+Subject: [PATCH 26/35] panfrost: make no hardware variant of an evaluation
+ shader before a GS
+
+An evaluation shader linked with a geometry shader has the outputs that
+shader reads, which the linker may trim, gl_Position included, so its
+hardware variant cannot be compiled as the last stage in front of the
+rasterizer. Draws with both stages are not supported yet and are
+skipped, so do not make that variant: the stage has no shader for the
+hardware vertex stage then, and the draw path skips such draws too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit a9272a5ea63c15d2455ee5b1d7e69da8e5133ff3)
+---
+ src/gallium/drivers/panfrost/pan_cmdstream.c |  3 ++-
+ src/gallium/drivers/panfrost/pan_poly.h      |  3 ++-
+ src/gallium/drivers/panfrost/pan_shader.c    | 19 +++++++++++++++++--
+ 3 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 68bd56bc1..2c7f16e11 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3635,7 +3635,8 @@ panfrost_single_draw_tess(struct panfrost_batch *batch,
+ {
+    struct panfrost_context *ctx = batch->ctx;
+ 
+-   if (unlikely(ctx->uncompiled[MESA_SHADER_GEOMETRY])) {
++   if (unlikely(ctx->uncompiled[MESA_SHADER_GEOMETRY] ||
++                !ctx->uncompiled[MESA_SHADER_TESS_EVAL]->tess->variant)) {
+       mesa_loge("tessellated draw with a geometry shader, skipped");
+       return;
+    }
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index 126f74972..4c21f0c84 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -130,7 +130,8 @@ struct panfrost_tess_shader {
+    uint64_t per_vertex_outputs;
+ 
+    /* The compute variant of a control shader, the hardware variant (a
+-    * vertex shader) of an evaluation shader. */
++    * vertex shader) of an evaluation shader. An evaluation shader linked
++    * with a geometry shader has none. */
+    struct panfrost_uncompiled_shader *variant;
+ };
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
+index 8615da377..6e0f7aaeb 100644
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -790,6 +790,12 @@ panfrost_update_shader_variant(struct panfrost_context *ctx,
+       uncompiled = uncompiled->gs->rast;
+    else if (type == MESA_SHADER_TESS_EVAL)
+       uncompiled = uncompiled->tess->variant;
++
++   if (!uncompiled) {
++      ctx->prog[type] = NULL;
++      return;
++   }
++
+    struct panfrost_compiled_shader *compiled = NULL;
+ 
+    simple_mtx_lock(&uncompiled->lock);
+@@ -1165,6 +1171,15 @@ panfrost_create_tess_variant(struct panfrost_context *ctx,
+    } else {
+       assert(nir->info.stage == MESA_SHADER_TESS_EVAL);
+ 
++      /* Linked with a geometry shader, the outputs are those that shader
++       * reads, gl_Position included, and the draws are not supported (see
++       * panfrost_single_draw_tess()): there is no hardware variant. */
++      if (nir->info.next_stage == MESA_SHADER_GEOMETRY) {
++         ralloc_free(nir);
++         so->tess = tess;
++         return;
++      }
++
+       /* The variant is a vertex shader, where the per-vertex inputs of an
+        * evaluation shader are not valid declarations, and nothing refers to
+        * them any more. */
+@@ -1553,7 +1568,7 @@ panfrost_delete_shader_state(struct pipe_context *pctx, void *so)
+    struct panfrost_uncompiled_shader *cso =
+       (struct panfrost_uncompiled_shader *)so;
+ 
+-   if (cso->tess)
++   if (cso->tess && cso->tess->variant)
+       panfrost_delete_shader_state(pctx, cso->tess->variant);
+ 
+    if (cso->gs)
+@@ -1613,7 +1628,7 @@ panfrost_link_shader(struct pipe_context *pctx, void** handles)
+     */
+    if (gs)
+       fs->vs_varying_layout = gs->gs->rast->vs_varying_layout;
+-   else if (tes)
++   else if (tes && tes->tess->variant)
+       fs->vs_varying_layout = tes->tess->variant->vs_varying_layout;
+    else if (vs)
+       fs->vs_varying_layout = vs->vs_varying_layout;
+-- 
+2.47.3
+

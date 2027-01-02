@@ -1,0 +1,1017 @@
+From 81561ba13df2e31e3e0c1897de0975e9f1ed955f Mon Sep 17 00:00:00 2001
+From: lexia lim <limlexia@gmail.com>
+Date: Thu, 3 Dec 2026 23:29:29 +0900
+Subject: [PATCH 07/35] panfrost: run geometry shaders through a job chain on
+ v9
+
+A draw with a geometry shader bound becomes a chain of jobs in the
+vertex/tiler/compute chain of the batch:
+
+   compute VS   COMPUTE, one 1x1x1 workgroup per vertex and instance
+   GS main      COMPUTE, one per input primitive and instance, writes the
+                index buffer of dynamic topologies (left out when the
+                topology is static)
+   draw         MALLOC_VERTEX running the rasterization variant
+
+Each job waits for the one before it, and the first job of a chain waits
+for the last compute or transform feedback job queued in the batch
+(panfrost_jm_batch::last_compute_job). The CPU sizes every buffer of a
+direct draw with 64 bits and takes the vertex outputs and dynamic index
+buffer from the invisible pool of the batch, the vertex and geometry
+parameters from its pool, skipping draws that exceed the 32-bit limits
+of src/poly or fail allocation. Unused parameter pointers go to
+PAN_SHADER_OOB_ADDRESS. The draw that is rasterized is the one
+launch_gs() makes on the CSF backend of PanVK, and the chain follows the
+PanVK Job Manager backend (jm/panvk_vX_cmd_draw_poly.c).
+
+The hardware vertex stage of a draw is then the rasterization variant of
+the geometry shader: it picks the shader program descriptors, resources
+and FAUs of the MALLOC_VERTEX job, the varying layout the fragment
+shader reads, and whether point sizes are written. The compute variants
+of the geometry shader share the resources of the geometry stage and
+have their own constant buffers and FAUs (panfrost_emit_variant_env()).
+Draws without a geometry shader leave the geometry stage dirty bits and
+accumulate 3D dirty state in ctx->poly.dirty_3d until a geometry shader
+draw emits and cleans them.
+
+Batch state that depends on the primitive type (provoking vertex, point
+sprite origin, line smoothing) follows the output primitive of the
+geometry shader. A batch is split before its job indices would wrap: a
+draw with a geometry shader queues more than one job.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+(cherry picked from commit 1f356043565f153613da4d0b3e9a7e3621ec331f)
+---
+ src/gallium/drivers/panfrost/meson.build     |   3 +
+ src/gallium/drivers/panfrost/pan_cmdstream.c | 153 ++++++-
+ src/gallium/drivers/panfrost/pan_cmdstream.h |  21 +-
+ src/gallium/drivers/panfrost/pan_context.c   |   2 +-
+ src/gallium/drivers/panfrost/pan_context.h   |  21 +-
+ src/gallium/drivers/panfrost/pan_jm.c        |  31 +-
+ src/gallium/drivers/panfrost/pan_jm.h        |  24 ++
+ src/gallium/drivers/panfrost/pan_jm_poly.c   | 429 +++++++++++++++++++
+ src/gallium/drivers/panfrost/pan_poly.h      |  25 ++
+ 9 files changed, 679 insertions(+), 30 deletions(-)
+ create mode 100644 src/gallium/drivers/panfrost/pan_jm_poly.c
+
+diff --git a/src/gallium/drivers/panfrost/meson.build b/src/gallium/drivers/panfrost/meson.build
+index fc9247d32..1312fa30b 100644
+--- a/src/gallium/drivers/panfrost/meson.build
++++ b/src/gallium/drivers/panfrost/meson.build
+@@ -96,6 +96,9 @@ foreach ver : panfrost_versions
+   ]
+   if ver in ['4', '5', '6', '7', '9']
+     files_panfrost_vx += ['pan_jm.c']
++  endif
++  if ver == '9'
++    files_panfrost_vx += ['pan_jm_poly.c']
+   elif ver in ['10', '12', '13', '14']
+     files_panfrost_vx += ['pan_csf.c']
+   endif
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 102c88c53..236e7f751 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -37,6 +37,7 @@
+ #include "pan_jm.h"
+ #include "pan_job.h"
+ #include "pan_pool.h"
++#include "pan_poly.h"
+ #include "pan_precomp.h"
+ #include "pan_resource.h"
+ #include "pan_samples.h"
+@@ -3111,7 +3112,7 @@ static uint64_t
+ panfrost_val_emit_varying_descriptors(struct panfrost_batch *batch)
+ {
+    struct panfrost_compiled_shader *vs =
+-      batch->ctx->prog[MESA_SHADER_VERTEX];
++      batch->ctx->prog[panfrost_hw_vs_stage(batch->ctx)];
+    struct panfrost_compiled_shader *fs =
+       batch->ctx->prog[MESA_SHADER_FRAGMENT];
+ 
+@@ -3366,13 +3367,12 @@ panfrost_increase_vertex_count(struct panfrost_batch *batch, uint32_t increment)
+  * because all dirty flags are set there.
+  */
+ static void
+-panfrost_update_active_prim(struct panfrost_context *ctx,
+-                            const struct pipe_draw_info *info)
++panfrost_update_active_prim(struct panfrost_context *ctx, enum mesa_prim prim)
+ {
+    const enum mesa_prim prev_prim = u_reduced_prim(ctx->active_prim);
+-   const enum mesa_prim new_prim = u_reduced_prim(info->mode);
++   const enum mesa_prim new_prim = u_reduced_prim(prim);
+ 
+-   ctx->active_prim = info->mode;
++   ctx->active_prim = prim;
+ 
+    if ((ctx->dirty & PAN_DIRTY_RASTERIZER) ||
+        (prev_prim != new_prim)) {
+@@ -3428,6 +3428,110 @@ panfrost_draw_get_vertex_count(struct panfrost_batch *batch,
+    return vertex_count;
+ }
+ 
++#if PAN_ARCH >= 9
++void
++GENX(panfrost_emit_variant_env)(struct panfrost_batch *batch,
++                                mesa_shader_stage stage,
++                                struct panfrost_compiled_shader *variant,
++                                struct panfrost_variant_env *env)
++{
++   struct panfrost_context *ctx = batch->ctx;
++
++   /* The constant buffers and FAUs depend on the sysvals and pushed uniforms
++    * of the variant, the other resources of the stage don't. Emit them for
++    * the variant and put the ones of the stage back. */
++   struct panfrost_compiled_shader *saved_prog = ctx->prog[stage];
++   const uint64_t saved_ubos = batch->uniform_buffers[stage];
++   const unsigned saved_nr_ubos = batch->nr_uniform_buffers[stage];
++   const uint64_t saved_push = batch->push_uniforms[stage];
++   const unsigned saved_nr_push = batch->nr_push_uniforms[stage];
++
++   ctx->prog[stage] = variant;
++   batch->push_uniforms[stage] = 0;
++   batch->uniform_buffers[stage] = panfrost_emit_const_buf(
++      batch, stage, &batch->nr_uniform_buffers[stage],
++      &batch->push_uniforms[stage], &batch->nr_push_uniforms[stage]);
++
++   *env = (struct panfrost_variant_env){
++      .resources = panfrost_emit_resources(batch, stage),
++      .shader = panfrost_emit_compute_shader_meta(batch, stage),
++      .fau = batch->push_uniforms[stage],
++      .fau_count = DIV_ROUND_UP(batch->nr_push_uniforms[stage], 2),
++   };
++
++   ctx->prog[stage] = saved_prog;
++   batch->uniform_buffers[stage] = saved_ubos;
++   batch->nr_uniform_buffers[stage] = saved_nr_ubos;
++   batch->push_uniforms[stage] = saved_push;
++   batch->nr_push_uniforms[stage] = saved_nr_push;
++}
++#endif
++
++/* The primitive type the rasterizer gets for a draw of this mode */
++static enum mesa_prim
++panfrost_rast_prim(const struct panfrost_context *ctx, enum mesa_prim mode)
++{
++   const struct panfrost_uncompiled_shader *gs =
++      ctx->uncompiled[MESA_SHADER_GEOMETRY];
++
++   return gs ? gs->gs->info.mode : mode;
++}
++
++#if PAN_ARCH == 9
++/* A draw with a geometry shader bound, see pan_poly.h and pan_jm_poly.c */
++static void
++panfrost_single_draw_poly(struct panfrost_batch *batch,
++                          const struct pipe_draw_info *info,
++                          unsigned drawid_offset,
++                          const struct pipe_draw_start_count_bias *draw)
++{
++   struct panfrost_context *ctx = batch->ctx;
++
++   panfrost_update_active_prim(ctx, panfrost_rast_prim(ctx, info->mode));
++
++   ctx->vertex_count = draw->count;
++   ctx->instance_count = info->instance_count;
++   ctx->base_vertex = info->index_size ? draw->index_bias : 0;
++   ctx->base_instance = info->start_instance;
++   ctx->drawid = drawid_offset;
++   ctx->poly.first_vertex = info->index_size ? draw->index_bias : draw->start;
++
++   /* The rasterized vertices are at least as many as the indices of the
++    * application's draw, give or take. */
++   panfrost_increase_vertex_count(batch, draw->count);
++
++   struct panfrost_poly_draw pd;
++   if (!GENX(jm_poly_prepare)(batch, info, draw, &pd))
++      return;
++
++   /* The sysvals of the emulated stages point to parameters of their own
++    * for each draw. */
++   ctx->dirty |= PAN_DIRTY_PARAMS;
++
++   panfrost_update_state_3d(batch);
++   panfrost_update_shader_state(batch, MESA_SHADER_VERTEX);
++
++   /* The geometry stage also sees the 3D state that changed while draws
++    * without a geometry shader cleaned it. */
++   const enum pan_dirty_3d dirty_3d = ctx->dirty;
++   ctx->dirty |= ctx->poly.dirty_3d;
++   panfrost_update_shader_state(batch, MESA_SHADER_GEOMETRY);
++   ctx->dirty = dirty_3d;
++
++   panfrost_update_shader_state(batch, MESA_SHADER_FRAGMENT);
++   panfrost_clean_state_3d(ctx);
++   ctx->poly.dirty_3d = 0;
++   ctx->dirty_shader[MESA_SHADER_GEOMETRY] = 0;
++
++   /* Nothing in front of the rasterizer has side effects */
++   if (panfrost_batch_skip_rasterization(batch))
++      return;
++
++   GENX(jm_poly_launch)(batch, &pd);
++   batch->draw_count++;
++}
++#endif
++
+ static void
+ panfrost_single_draw_direct(struct panfrost_batch *batch,
+                             const struct pipe_draw_info *info,
+@@ -3439,7 +3543,14 @@ panfrost_single_draw_direct(struct panfrost_batch *batch,
+ 
+    struct panfrost_context *ctx = batch->ctx;
+ 
+-   panfrost_update_active_prim(ctx, info);
++#if PAN_ARCH == 9
++   if (ctx->uncompiled[MESA_SHADER_GEOMETRY]) {
++      panfrost_single_draw_poly(batch, info, drawid_offset, draw);
++      return;
++   }
++#endif
++
++   panfrost_update_active_prim(ctx, info->mode);
+ 
+    /* Take into account a negative bias */
+    ctx->vertex_count =
+@@ -3521,7 +3632,7 @@ panfrost_compatible_batch_state(struct panfrost_batch *batch,
+ }
+ 
+ static struct panfrost_batch *
+-prepare_draw(struct pipe_context *pipe, const struct pipe_draw_info *info)
++prepare_draw(struct pipe_context *pipe, enum mesa_prim prim)
+ {
+    struct panfrost_context *ctx = pan_context(pipe);
+    struct panfrost_device *dev = pan_device(pipe->screen);
+@@ -3543,7 +3654,17 @@ prepare_draw(struct pipe_context *pipe, const struct pipe_draw_info *info)
+          return NULL;
+    }
+ 
+-   enum mesa_prim reduced_prim = u_reduced_prim(info->mode);
++#if PAN_ARCH <= 9
++   /* Jobs are numbered with 16 bits. A draw with a geometry shader queues a
++    * chain of jobs (pan_jm_poly.c), which draw_count doesn't see. */
++   if (unlikely(batch->jm.jobs.vtc_jc.job_index > UINT16_MAX - 64)) {
++      batch = panfrost_get_fresh_batch_for_fbo(ctx, "Too many jobs");
++      if (!batch)
++         return NULL;
++   }
++#endif
++
++   enum mesa_prim reduced_prim = u_reduced_prim(prim);
+ 
+    if (unlikely(!panfrost_compatible_batch_state(batch, reduced_prim))) {
+       batch = panfrost_get_fresh_batch_for_fbo(ctx, "State change");
+@@ -3587,7 +3708,7 @@ panfrost_draw_indirect(struct pipe_context *pipe,
+       return;
+    }
+ 
+-   struct panfrost_batch *batch = prepare_draw(pipe, info);
++   struct panfrost_batch *batch = prepare_draw(pipe, info->mode);
+    if (!batch) {
+       mesa_loge("prepare_draw failed");
+       return;
+@@ -3598,7 +3719,7 @@ panfrost_draw_indirect(struct pipe_context *pipe,
+    panfrost_batch_read_rsrc(batch, pan_resource(indirect->buffer),
+                             MESA_SHADER_VERTEX);
+ 
+-   panfrost_update_active_prim(ctx, &tmp_info);
++   panfrost_update_active_prim(ctx, tmp_info.mode);
+ 
+    ctx->drawid = drawid_offset;
+ 
+@@ -3642,7 +3763,8 @@ panfrost_multi_draw_direct(struct pipe_context *pipe,
+                            unsigned num_draws)
+ {
+    struct panfrost_context *ctx = pan_context(pipe);
+-   struct panfrost_batch *batch = prepare_draw(pipe, info);
++   struct panfrost_batch *batch =
++      prepare_draw(pipe, panfrost_rast_prim(ctx, info->mode));
+    if (!batch) {
+       mesa_loge("prepare_draw failed");
+       return;
+@@ -3652,6 +3774,15 @@ panfrost_multi_draw_direct(struct pipe_context *pipe,
+    unsigned drawid = drawid_offset;
+ 
+    for (unsigned i = 0; i < num_draws; i++) {
++      /* Each draw with a geometry shader may need a new batch */
++      if (i > 0 && ctx->uncompiled[MESA_SHADER_GEOMETRY]) {
++         batch = prepare_draw(pipe, panfrost_rast_prim(ctx, info->mode));
++         if (!batch) {
++            mesa_loge("prepare_draw failed");
++            return;
++         }
++      }
++
+       panfrost_single_draw_direct(batch, &tmp_info, drawid, &draws[i]);
+ 
+       if (tmp_info.increment_draw_id) {
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.h b/src/gallium/drivers/panfrost/pan_cmdstream.h
+index 2c0f5aa84..2e10cd3ee 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.h
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.h
+@@ -234,7 +234,7 @@ panfrost_get_position_shader(struct panfrost_batch *batch,
+                              const struct pipe_draw_info *info)
+ {
+    /* IDVS/points vertex shader */
+-   uint64_t vs_ptr = batch->rsd[MESA_SHADER_VERTEX];
++   uint64_t vs_ptr = batch->rsd[panfrost_hw_vs_stage(batch->ctx)];
+ 
+    /* IDVS/triangle vertex shader */
+    if (vs_ptr && info->mode != MESA_PRIM_POINTS)
+@@ -247,7 +247,8 @@ panfrost_get_position_shader(struct panfrost_batch *batch,
+ static inline uint64_t
+ panfrost_get_varying_shader(struct panfrost_batch *batch)
+ {
+-   return batch->rsd[MESA_SHADER_VERTEX] + (2 * pan_size(SHADER_PROGRAM));
++   return batch->rsd[panfrost_hw_vs_stage(batch->ctx)] +
++          (2 * pan_size(SHADER_PROGRAM));
+ }
+ #endif
+ 
+@@ -300,9 +301,23 @@ panfrost_emit_resources(struct panfrost_batch *batch,
+ 
+    return T.gpu | nr_tables;
+ }
++
++/* What a job needs to run a compiled shader of a stage: its resource table,
++ * shader program descriptor and FAUs (64-bit words). */
++struct panfrost_variant_env {
++   uint64_t resources;
++   uint64_t shader;
++   uint64_t fau;
++   unsigned fau_count;
++};
++
++void GENX(panfrost_emit_variant_env)(struct panfrost_batch *batch,
++                                     mesa_shader_stage stage,
++                                     struct panfrost_compiled_shader *variant,
++                                     struct panfrost_variant_env *env);
+ #endif /* PAN_ARCH >= 9 */
+ 
+-static bool
++static inline bool
+ allow_rotating_primitives(const struct panfrost_compiled_shader *fs,
+                           const struct pipe_draw_info *info)
+ {
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index f8425d4cd..4b4c79557 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -82,7 +82,7 @@ panfrost_clear(struct pipe_context *pipe, unsigned buffers,
+ bool
+ panfrost_writes_point_size(struct panfrost_context *ctx)
+ {
+-   struct panfrost_compiled_shader *vs = ctx->prog[MESA_SHADER_VERTEX];
++   struct panfrost_compiled_shader *vs = ctx->prog[panfrost_hw_vs_stage(ctx)];
+    assert(vs != NULL);
+ 
+    return vs->info.vs.writes_point_size && ctx->active_prim == MESA_PRIM_POINTS;
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index e778f1dae..95273a762 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -182,6 +182,10 @@ struct panfrost_context {
+       uint64_t vertex_params;
+       uint64_t geometry_params;
+       int32_t first_vertex;
++
++      /* 3D state that changed since a draw last emitted the state of the
++       * geometry stage, which only draws with a geometry shader do. */
++      enum pan_dirty_3d dirty_3d;
+    } poly;
+ 
+    struct panfrost_constant_buffer constant_buffer[MESA_SHADER_STAGES];
+@@ -588,14 +592,29 @@ panfrost_dirty_state_all(struct panfrost_context *ctx)
+ static inline void
+ panfrost_clean_state_3d(struct panfrost_context *ctx)
+ {
++   /* The state of the geometry stage is only emitted by draws with a
++    * geometry shader, which clean it themselves (see
++    * panfrost_single_draw_poly()). Until then, what changed stays dirty for
++    * it. */
++   ctx->poly.dirty_3d |= ctx->dirty;
+    ctx->dirty = (enum pan_dirty_3d)0;
+ 
+    for (unsigned i = 0; i < MESA_SHADER_STAGES; ++i) {
+-      if (i != MESA_SHADER_COMPUTE)
++      if (i != MESA_SHADER_COMPUTE && i != MESA_SHADER_GEOMETRY)
+          ctx->dirty_shader[i] = (enum pan_dirty_shader)0;
+    }
+ }
+ 
++/* The stage whose compiled shader the hardware vertex stage runs: the
++ * rasterization variant of the geometry shader if there is one (see
++ * pan_poly.h), else the vertex shader. */
++static inline mesa_shader_stage
++panfrost_hw_vs_stage(const struct panfrost_context *ctx)
++{
++   return ctx->uncompiled[MESA_SHADER_GEOMETRY] ? MESA_SHADER_GEOMETRY
++                                                : MESA_SHADER_VERTEX;
++}
++
+ static inline bool
+ panfrost_occlusion_query_active(struct panfrost_context *ctx)
+ {
+diff --git a/src/gallium/drivers/panfrost/pan_jm.c b/src/gallium/drivers/panfrost/pan_jm.c
+index ef3648b3b..b79c7df29 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.c
++++ b/src/gallium/drivers/panfrost/pan_jm.c
+@@ -509,9 +509,10 @@ GENX(jm_launch_grid)(struct panfrost_batch *batch,
+    }
+ #endif
+ 
+-   pan_jc_add_job(&batch->jm.jobs.vtc_jc,
+-                  info->indirect ? MALI_JOB_TYPE_NOT_STARTED : MALI_JOB_TYPE_COMPUTE,
+-                  true, false, indirect_dep, 0, &t, false);
++   batch->jm.last_compute_job = pan_jc_add_job(
++      &batch->jm.jobs.vtc_jc,
++      info->indirect ? MALI_JOB_TYPE_NOT_STARTED : MALI_JOB_TYPE_COMPUTE, true,
++      false, indirect_dep, 0, &t, false);
+ }
+ 
+ #if PAN_ARCH >= 6
+@@ -877,14 +878,15 @@ jm_emit_primitive(struct panfrost_batch *batch,
+ }
+ 
+ #if PAN_ARCH == 9
+-static void
+-jm_emit_malloc_vertex_job(struct panfrost_batch *batch,
+-                          const struct pipe_draw_info *info,
+-                          const struct pipe_draw_start_count_bias *draw,
+-                          bool secondary_shader, void *job)
++void
++GENX(jm_emit_malloc_vertex_job)(struct panfrost_batch *batch,
++                                const struct pipe_draw_info *info,
++                                const struct pipe_draw_start_count_bias *draw,
++                                bool secondary_shader, void *job)
+ {
+    struct panfrost_context *ctx = batch->ctx;
+-   struct panfrost_compiled_shader *vs = ctx->prog[MESA_SHADER_VERTEX];
++   const mesa_shader_stage vs_stage = panfrost_hw_vs_stage(ctx);
++   struct panfrost_compiled_shader *vs = ctx->prog[vs_stage];
+    struct panfrost_compiled_shader *fs = ctx->prog[MESA_SHADER_FRAGMENT];
+ 
+    bool fs_required = panfrost_fs_required(
+@@ -934,7 +936,7 @@ jm_emit_malloc_vertex_job(struct panfrost_batch *batch,
+                       fs_required, u_reduced_prim(info->mode));
+ 
+    pan_section_pack(job, MALLOC_VERTEX_JOB, POSITION, cfg) {
+-      jm_emit_shader_env(batch, &cfg, MESA_SHADER_VERTEX,
++      jm_emit_shader_env(batch, &cfg, vs_stage,
+                          panfrost_get_position_shader(batch, info));
+    }
+ 
+@@ -946,7 +948,7 @@ jm_emit_malloc_vertex_job(struct panfrost_batch *batch,
+       if (!secondary_shader)
+          continue;
+ 
+-      jm_emit_shader_env(batch, &cfg, MESA_SHADER_VERTEX,
++      jm_emit_shader_env(batch, &cfg, vs_stage,
+                          panfrost_get_varying_shader(batch));
+    }
+ }
+@@ -1035,8 +1037,8 @@ GENX(jm_launch_xfb)(struct panfrost_batch *batch,
+ #if PAN_ARCH <= 5
+    job_type = MALI_JOB_TYPE_VERTEX;
+ #endif
+-   pan_jc_add_job(&batch->jm.jobs.vtc_jc, job_type, true, false, 0, 0, &t,
+-                  false);
++   batch->jm.last_compute_job = pan_jc_add_job(
++      &batch->jm.jobs.vtc_jc, job_type, true, false, 0, 0, &t, false);
+ }
+ 
+ #if PAN_ARCH < 9
+@@ -1115,7 +1117,8 @@ GENX(jm_launch_draw)(struct panfrost_batch *batch,
+ #if PAN_ARCH == 9
+    assert(idvs && "Memory allocated IDVS required on Valhall");
+ 
+-   jm_emit_malloc_vertex_job(batch, info, draw, secondary_shader, tiler.cpu);
++   GENX(jm_emit_malloc_vertex_job)(batch, info, draw, secondary_shader,
++                                   tiler.cpu);
+ 
+    pan_jc_add_job(&batch->jm.jobs.vtc_jc, MALI_JOB_TYPE_MALLOC_VERTEX, false,
+                   false, 0, 0, &tiler, false);
+diff --git a/src/gallium/drivers/panfrost/pan_jm.h b/src/gallium/drivers/panfrost/pan_jm.h
+index b753142dd..fde600cc6 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.h
++++ b/src/gallium/drivers/panfrost/pan_jm.h
+@@ -49,6 +49,13 @@ struct panfrost_jm_batch {
+       /* Fragment job, only one per batch. */
+       uint64_t frag;
+    } jobs;
++
++   /* Index of the job that the first job of a chain of compute jobs waits
++    * for (see pan_jm_poly.c): the last transform feedback or compute job,
++    * which is queued with the barrier bit and so waits for every job before
++    * it, or the last compute job of a geometry shader chain, whichever came
++    * last. Zero if there is none. */
++   unsigned last_compute_job;
+ };
+ 
+ #if defined(PAN_ARCH) && PAN_ARCH < 10
+@@ -109,6 +116,23 @@ void GENX(jm_emit_write_timestamp)(struct panfrost_batch *batch,
+                                    struct panfrost_resource *dst,
+                                    unsigned offset);
+ 
++#if PAN_ARCH == 9
++void GENX(jm_emit_malloc_vertex_job)(struct panfrost_batch *batch,
++                                     const struct pipe_draw_info *info,
++                                     const struct pipe_draw_start_count_bias *draw,
++                                     bool secondary_shader, void *job);
++
++struct panfrost_poly_draw;
++
++bool GENX(jm_poly_prepare)(struct panfrost_batch *batch,
++                           const struct pipe_draw_info *info,
++                           const struct pipe_draw_start_count_bias *draw,
++                           struct panfrost_poly_draw *pd);
++
++void GENX(jm_poly_launch)(struct panfrost_batch *batch,
++                          struct panfrost_poly_draw *pd);
++#endif
++
+ #endif /* PAN_ARCH < 10 */
+ 
+ #endif
+diff --git a/src/gallium/drivers/panfrost/pan_jm_poly.c b/src/gallium/drivers/panfrost/pan_jm_poly.c
+new file mode 100644
+index 000000000..fd95b2ada
+--- /dev/null
++++ b/src/gallium/drivers/panfrost/pan_jm_poly.c
+@@ -0,0 +1,429 @@
++/*
++ * Copyright © 2024 Collabora Ltd.
++ * Copyright © 2026 lexia lim
++ *
++ * Derived from src/panfrost/vulkan/jm/panvk_vX_cmd_draw_poly.c, which follows
++ * csf/panvk_vX_cmd_draw.c (prepare_poly(), launch_gs()).
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * Geometry shaders on Valhall GPUs with a Job Manager frontend (v9), see
++ * pan_poly.h for the shaders. A draw with a geometry shader becomes a chain
++ * of jobs in the vertex/tiler/compute chain of the batch:
++ *
++ *    compute VS     COMPUTE, one workgroup per vertex and instance, writes
++ *                   the vertex outputs to poly_vertex_params::output_buffer
++ *    GS main        COMPUTE, one workgroup per input primitive and instance,
++ *                   writes the index buffer of dynamic topologies
++ *    draw           MALLOC_VERTEX running the rasterization variant
++ *
++ * Each job waits for the one before it (dependency slot 2 for the compute
++ * jobs, slot 1 for the MALLOC_VERTEX job, whose slot 2 chains the tiler
++ * jobs), and the first job of a chain waits for the last compute job queued
++ * before it in the batch (panfrost_jm_batch::last_compute_job): the job
++ * manager doesn't promise to run independent jobs in the order they were
++ * queued, and the chain may read what a transform feedback or compute job
++ * wrote.
++ *
++ * Memory: the CPU sizes every buffer of a draw with 64 bits and takes it
++ * from the invisible pool of the batch, the parameters from its pool. The
++ * shaders and kernels of src/poly compute these sizes and offsets with 32
++ * bits, and a draw that doesn't fit in them is left out (poly_size_draw()).
++ */
++
++#include "genxml/gen_macros.h"
++
++#include "pan_cmdstream.h"
++#include "pan_context.h"
++#include "pan_desc.h"
++#include "pan_jm.h"
++#include "pan_job.h"
++#include "pan_pool.h"
++#include "pan_poly.h"
++
++#include "util/u_math.h"
++
++#if PAN_ARCH != 9
++#error "Only Valhall with a Job Manager emulates geometry shaders with job chains"
++#endif
++
++/* The shaders of the emulated stages run as 1x1x1 workgroups and rely on
++ * workgroup merging, which poly_nir_lower_gs() and the compute variant of the
++ * vertex shader allow by construction. */
++static const uint32_t poly_wg_size[3] = {1, 1, 1};
++
++/* What the emulation of a draw allocates, in bytes */
++struct poly_draw_size {
++   uint64_t vertex_outputs;
++
++   /* Index buffer the main variant writes for a dynamic topology */
++   uint64_t gs_indices;
++};
++
++/* Size what the emulation of a draw allocates, with 64 bits. The shaders
++ * and kernels of src/poly compute these sizes and the offsets in the
++ * buffers, the number of input primitives and the vertex IDs and instances
++ * of the rasterized draw with 32 bits: returns false when one of them
++ * doesn't fit. */
++static bool
++poly_size_draw(const struct panfrost_poly_draw *pd, uint64_t vs_outputs,
++               struct poly_draw_size *size)
++{
++   const struct pipe_draw_info *info = pd->info;
++   const struct poly_gs_info *gsi = &pd->gs->info;
++   const uint64_t limit = UINT32_MAX;
++   const uint64_t alloc_limit = INT32_MAX;
++
++   *size = (struct poly_draw_size){0};
++
++   if (pd->draw->count > INT32_MAX)
++      return false;
++
++   /* Primitives of an instance, and vertices the vertex shader runs for */
++   const uint64_t prims =
++      u_decomposed_prims_for_vertices(info->mode, pd->draw->count);
++   const uint64_t instances = info->instance_count;
++   const uint64_t vertices = pd->draw->count;
++
++   if ((prims && instances > limit / prims) ||
++       (vertices && instances > limit / vertices))
++      return false;
++
++   const uint64_t total_prims = prims * instances;
++   const uint64_t total_verts = vertices * instances;
++
++   size->vertex_outputs = total_verts * util_bitcount64(vs_outputs) * 16;
++
++   uint64_t rast_vertices = 0, rast_instances = 1;
++
++   switch (gsi->shape) {
++   case POLY_GS_SHAPE_DYNAMIC_INDEXED:
++      size->gs_indices = total_prims * gsi->max_indices * sizeof(uint32_t);
++
++      /* The largest vertex ID the main variant writes, see
++       * calc_unrolled_index_id() in poly_nir_lower_gs.c */
++      if (prims && gsi->max_indices) {
++         const uint64_t per_instance =
++            util_next_power_of_two64(prims) *
++            util_next_power_of_two64(gsi->max_indices);
++
++         if (per_instance >= limit || instances > (limit - 1) / per_instance)
++            return false;
++
++         rast_vertices = instances * per_instance;
++      }
++      break;
++   case POLY_GS_SHAPE_STATIC_INDEXED:
++   case POLY_GS_SHAPE_STATIC_PER_PRIM:
++      rast_instances = total_prims;
++      break;
++   case POLY_GS_SHAPE_STATIC_PER_INSTANCE:
++      rast_vertices = prims * gsi->max_indices;
++      break;
++   }
++
++   return size->vertex_outputs <= alloc_limit &&
++          size->gs_indices <= alloc_limit && rast_vertices < limit &&
++          rast_instances <= limit;
++}
++
++static bool
++poly_prepare_vertex_params(struct panfrost_batch *batch,
++                           struct panfrost_poly_draw *pd, uint64_t vs_outputs,
++                           const struct poly_draw_size *size)
++{
++   const struct pipe_draw_info *info = pd->info;
++   const struct pipe_draw_start_count_bias *draw = pd->draw;
++   struct poly_vertex_params *vp = &pd->vp;
++
++   poly_vertex_params_init(vp, vs_outputs, poly_wg_size);
++
++   if (info->index_size) {
++      /* The address is that of the first index of the draw */
++      vp->index_buffer = panfrost_get_index_buffer(batch, info, draw);
++      vp->index_size_B = info->index_size;
++      vp->index_buffer_range_el = draw->count;
++   }
++
++   poly_vertex_params_set_draw(vp, draw->count, info->instance_count);
++
++   if (size->vertex_outputs) {
++      vp->output_buffer =
++         pan_pool_alloc_aligned(&batch->invisible_pool.base,
++                                size->vertex_outputs, 16)
++            .gpu;
++      if (!vp->output_buffer)
++         return false;
++   } else {
++      /* Nothing to write, and whatever reads it reads from the sink */
++      vp->output_buffer = PAN_SHADER_OOB_ADDRESS;
++   }
++
++   return true;
++}
++
++static bool
++poly_prepare_geometry_params(struct panfrost_batch *batch,
++                             struct panfrost_poly_draw *pd,
++                             const struct poly_draw_size *size)
++{
++   const struct poly_gs_info *gsi = &pd->gs->info;
++   const struct pipe_draw_info *info = pd->info;
++   const struct pipe_draw_start_count_bias *draw = pd->draw;
++   struct poly_geometry_params *gp = &pd->gp;
++   const unsigned index_size = poly_gs_index_size(gsi->shape);
++
++   poly_geometry_params_init(gp, info->mode, poly_wg_size);
++
++   /* What nothing provides goes to the sink: transform feedback captures
++    * nothing from geometry shaders (panfrost_create_gs_variants()). */
++   gp->count_buffer = PAN_SHADER_OOB_ADDRESS;
++
++   for (unsigned i = 0; i < POLY_MAX_VERTEX_STREAMS; i++) {
++      gp->prims_generated_counter[i] = PAN_SHADER_OOB_ADDRESS;
++      gp->xfb_prims_generated_counter[i] = PAN_SHADER_OOB_ADDRESS;
++      gp->xfb_overflow[i] = PAN_SHADER_OOB_ADDRESS;
++   }
++   gp->xfb_any_overflow = PAN_SHADER_OOB_ADDRESS;
++
++   for (unsigned i = 0; i < POLY_MAX_SO_BUFFERS; i++) {
++      gp->xfb_offs_ptrs[i] = PAN_SHADER_OOB_ADDRESS;
++      gp->xfb_base_original[i] = PAN_SHADER_OOB_ADDRESS;
++      gp->xfb_base[i] = PAN_SHADER_OOB_ADDRESS;
++   }
++
++   poly_geometry_params_set_draw(gp, info->mode, gsi->shape, gsi->max_indices,
++                                 draw->count, info->instance_count);
++
++   if (gsi->shape == POLY_GS_SHAPE_STATIC_INDEXED) {
++      gp->output_index_buffer =
++         pan_pool_upload_aligned(&batch->pool.base, gsi->topology,
++                                 gsi->max_indices * index_size, index_size);
++      if (!gp->output_index_buffer)
++         return false;
++   } else if (gsi->shape == POLY_GS_SHAPE_DYNAMIC_INDEXED && size->gs_indices) {
++      /* Written by the main variant, padded with restart indices */
++      gp->output_index_buffer =
++         pan_pool_alloc_aligned(&batch->invisible_pool.base, size->gs_indices,
++                                index_size)
++            .gpu;
++      if (!gp->output_index_buffer)
++         return false;
++   }
++
++   return true;
++}
++
++/* The draw the rasterization variant runs on. It is the draw that
++ * launch_gs() makes on CSF, see poly_gs_shape for what the vertex and
++ * instance IDs of each shape stand for. */
++static void
++poly_prepare_rast_draw(struct panfrost_poly_draw *pd)
++{
++   const struct poly_gs_info *gsi = &pd->gs->info;
++   const struct poly_geometry_params *gp = &pd->gp;
++   const unsigned index_size = poly_gs_index_size(gsi->shape);
++   const bool indexed = poly_gs_indexed(gsi->shape);
++
++   pd->rast_info = (struct pipe_draw_info){
++      .mode = gsi->mode,
++      .index_size = index_size,
++      .instance_count = gp->draw.instance_count,
++   };
++
++   if (indexed) {
++      /* Strips are separated by restart indices */
++      pd->rast_info.primitive_restart = true;
++      pd->rast_info.restart_index = u_uintN_max(index_size * 8);
++
++      pd->rast_draw = (struct pipe_draw_start_count_bias){
++         .count = gp->draw.index_count,
++      };
++      pd->rast_indices = (uint64_t)gp->output_index_buffer +
++                         (uint64_t)gp->draw.first_index * index_size;
++   } else {
++      pd->rast_draw = (struct pipe_draw_start_count_bias){
++         .start = gp->draw.first_vertex,
++         .count = gp->draw.vertex_count,
++      };
++      pd->rast_indices = 0;
++   }
++}
++
++bool
++GENX(jm_poly_prepare)(struct panfrost_batch *batch,
++                      const struct pipe_draw_info *info,
++                      const struct pipe_draw_start_count_bias *draw,
++                      struct panfrost_poly_draw *pd)
++{
++   struct panfrost_context *ctx = batch->ctx;
++
++   *pd = (struct panfrost_poly_draw){
++      .info = info,
++      .draw = draw,
++      .gs = ctx->uncompiled[MESA_SHADER_GEOMETRY]->gs,
++   };
++
++   /* The compute variant of the vertex shader writes the outputs the vertex
++    * shader writes, packed in location order (poly_vertex_output_address()).
++    */
++   const uint64_t vs_outputs =
++      ctx->uncompiled[MESA_SHADER_VERTEX]->nir->info.outputs_written;
++
++   struct poly_draw_size size;
++   if (!poly_size_draw(pd, vs_outputs, &size)) {
++      mesa_loge("jm_poly_prepare: draw too large for the geometry shader "
++                "emulation, skipped");
++      return false;
++   }
++
++   if (!poly_prepare_vertex_params(batch, pd, vs_outputs, &size) ||
++       !poly_prepare_geometry_params(batch, pd, &size)) {
++      mesa_loge("jm_poly_prepare: out of memory for the geometry shader "
++                "emulation");
++      return false;
++   }
++
++   poly_prepare_rast_draw(pd);
++
++   if (pd->rast_draw.count == 0 || pd->rast_info.instance_count == 0)
++      return false;
++
++   pd->vp_addr = pan_pool_upload_aligned(&batch->pool.base, &pd->vp,
++                                         sizeof(pd->vp), 8);
++   pd->gp_addr = pan_pool_upload_aligned(&batch->pool.base, &pd->gp,
++                                         sizeof(pd->gp), 8);
++
++   ctx->poly.vertex_params = pd->vp_addr;
++   ctx->poly.geometry_params = pd->gp_addr;
++
++   return true;
++}
++
++/* Fill the COMPUTE job of a compute variant: one 1x1x1 workgroup per item.
++ * The resources, FAUs and shader program descriptor are emitted for the
++ * variant (see panfrost_emit_variant_env()). */
++static void
++poly_fill_compute_job(struct panfrost_batch *batch,
++                      const struct panfrost_compiled_shader *cs,
++                      const struct panfrost_variant_env *env,
++                      struct pan_compute_dim grid, void *job)
++{
++   struct panfrost_device *dev = pan_device(batch->ctx->base.screen);
++   const struct pan_compute_dim local_size = {1, 1, 1};
++
++   pan_section_pack(job, COMPUTE_JOB, PAYLOAD, cfg) {
++      cfg.workgroup_size_x = poly_wg_size[0];
++      cfg.workgroup_size_y = poly_wg_size[1];
++      cfg.workgroup_size_z = poly_wg_size[2];
++      cfg.allow_merging_workgroups = cs->info.cs.allow_merging_workgroups;
++
++      /* Split along X, the vertices or primitives of an instance, in tasks
++       * of as many workgroups as a task can run threads. */
++      cfg.task_axis = MALI_TASK_AXIS_X;
++      cfg.task_increment =
++         pan_calc_workgroups_per_task(&local_size, &dev->kmod.dev->props);
++
++      cfg.workgroup_count_x = grid.x;
++      cfg.workgroup_count_y = grid.y;
++      cfg.workgroup_count_z = grid.z;
++
++      cfg.compute.resources = env->resources;
++      cfg.compute.shader = env->shader;
++      cfg.compute.thread_storage = batch->tls.gpu;
++      cfg.compute.fau = env->fau;
++      cfg.compute.fau_count = env->fau_count;
++   }
++
++   /* The local storage descriptor of the batch serves these jobs too */
++   batch->stack_size = MAX2(batch->stack_size, cs->info.tls_size);
++   batch->compute_count++;
++}
++
++/* Allocate and fill the job of the compute variant of the vertex shader. Its
++ * descriptors are those of the vertex stage, attributes included, which the
++ * draw prepared. Returns a null pointer if the variant does nothing. */
++static struct pan_ptr
++poly_prepare_vs_job(struct panfrost_batch *batch,
++                    struct panfrost_poly_draw *pd)
++{
++   struct panfrost_compiled_shader *vs = batch->ctx->prog[MESA_SHADER_VERTEX];
++   assert(vs->key.vs.compute);
++
++   if (!vs->bin.gpu)
++      return (struct pan_ptr){0};
++
++   const struct panfrost_variant_env env = {
++      .resources = panfrost_emit_resources(batch, MESA_SHADER_VERTEX),
++      .shader = batch->rsd[MESA_SHADER_VERTEX],
++      .fau = batch->push_uniforms[MESA_SHADER_VERTEX],
++      .fau_count = DIV_ROUND_UP(batch->nr_push_uniforms[MESA_SHADER_VERTEX], 2),
++   };
++
++   const struct pan_compute_dim grid = {pd->vp.grid[0], pd->vp.grid[1],
++                                        pd->vp.grid[2]};
++
++   struct pan_ptr job = pan_pool_alloc_desc(&batch->pool.base, COMPUTE_JOB);
++   poly_fill_compute_job(batch, vs, &env, grid, job.cpu);
++   return job;
++}
++
++/* Same for a compute variant of the geometry shader, which shares the
++ * resources of the geometry stage. */
++static struct pan_ptr
++poly_prepare_gs_job(struct panfrost_batch *batch,
++                    struct panfrost_poly_draw *pd,
++                    enum panfrost_gs_variant variant)
++{
++   struct panfrost_compiled_shader *cs =
++      panfrost_gs_compute_variant(pd->gs, variant);
++
++   if (!cs || !cs->bin.gpu)
++      return (struct pan_ptr){0};
++
++   struct panfrost_variant_env env;
++   GENX(panfrost_emit_variant_env)(batch, MESA_SHADER_GEOMETRY, cs, &env);
++
++   const struct pan_compute_dim grid = {pd->gp.grid[0], pd->gp.grid[1],
++                                        pd->gp.grid[2]};
++
++   struct pan_ptr job = pan_pool_alloc_desc(&batch->pool.base, COMPUTE_JOB);
++   poly_fill_compute_job(batch, cs, &env, grid, job.cpu);
++   return job;
++}
++
++void
++GENX(jm_poly_launch)(struct panfrost_batch *batch,
++                     struct panfrost_poly_draw *pd)
++{
++   struct pan_jc *jc = &batch->jm.jobs.vtc_jc;
++   unsigned dep = batch->jm.last_compute_job;
++
++   struct pan_ptr jobs[] = {
++      poly_prepare_vs_job(batch, pd),
++      poly_prepare_gs_job(batch, pd, PANFROST_GS_VARIANT_MAIN),
++   };
++
++   for (unsigned i = 0; i < ARRAY_SIZE(jobs); i++) {
++      if (jobs[i].gpu) {
++         dep = pan_jc_add_job(jc, MALI_JOB_TYPE_COMPUTE, false, false, 0, dep,
++                              &jobs[i], false);
++      }
++   }
++
++   batch->jm.last_compute_job = dep;
++
++   struct panfrost_compiled_shader *rast =
++      batch->ctx->prog[MESA_SHADER_GEOMETRY];
++   struct pan_ptr job =
++      pan_pool_alloc_desc(&batch->pool.base, MALLOC_VERTEX_JOB);
++
++   batch->indices = pd->rast_indices;
++   GENX(jm_emit_malloc_vertex_job)(batch, &pd->rast_info, &pd->rast_draw,
++                                   rast->info.vs.secondary_enable, job.cpu);
++
++   pan_jc_add_job(jc, MALI_JOB_TYPE_MALLOC_VERTEX, false, false, dep, 0, &job,
++                  false);
++}
+diff --git a/src/gallium/drivers/panfrost/pan_poly.h b/src/gallium/drivers/panfrost/pan_poly.h
+index d9c8abdee..cb4ccb08f 100644
+--- a/src/gallium/drivers/panfrost/pan_poly.h
++++ b/src/gallium/drivers/panfrost/pan_poly.h
+@@ -6,7 +6,9 @@
+ #ifndef PAN_POLY_H
+ #define PAN_POLY_H
+ 
++#include "pipe/p_state.h"
+ #include "poly/nir/poly_nir.h"
++#include "poly/geometry.h"
+ 
+ struct panfrost_context;
+ struct panfrost_compiled_shader;
+@@ -59,6 +61,29 @@ struct panfrost_gs_shader {
+    struct panfrost_uncompiled_shader *cs[PANFROST_GS_NUM_COMPUTE_VARIANTS];
+ };
+ 
++/* One draw of the application with a geometry shader bound, on its way
++ * through the job chain (pan_jm_poly.c). */
++struct panfrost_poly_draw {
++   /* The draw of the application */
++   const struct pipe_draw_info *info;
++   const struct pipe_draw_start_count_bias *draw;
++
++   const struct panfrost_gs_shader *gs;
++
++   /* Vertex and geometry parameters of the draw, and their GPU copies, which
++    * the sysvals of the emulated stages point to. */
++   struct poly_vertex_params vp;
++   struct poly_geometry_params gp;
++   uint64_t vp_addr;
++   uint64_t gp_addr;
++
++   /* The draw that gets rasterized: what the rasterization variant of the
++    * geometry shader runs on. */
++   struct pipe_draw_info rast_info;
++   struct pipe_draw_start_count_bias rast_draw;
++   uint64_t rast_indices;
++};
++
+ /* The compiled compute variant of a geometry shader, NULL if there is none. */
+ struct panfrost_compiled_shader *
+ panfrost_gs_compute_variant(const struct panfrost_gs_shader *gs,
+-- 
+2.47.3
+
